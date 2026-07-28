@@ -1,0 +1,73 @@
+<div class="erp-auth-card">
+  <div class="erp-auth-brand">
+    <span class="material-icons">business_center</span>
+    <span data-erp-brand></span>
+  </div>
+  <div class="erp-auth-title">Welcome back</div>
+  <div class="erp-auth-subtitle">Sign in to continue.</div>
+
+  <form id="erp-login-form" novalidate>
+    <div class="mb-3">
+      <label for="erp-login-email" class="form-label">Email</label>
+      <input
+        type="email"
+        class="form-control"
+        id="erp-login-email"
+        name="email"
+        autocomplete="username"
+        required
+      />
+      <div class="invalid-feedback" data-field-error="email"></div>
+    </div>
+
+    <div class="mb-3">
+      <div class="d-flex justify-content-between align-items-center">
+        <label for="erp-login-password" class="form-label mb-0">Password</label>
+        <a href="#/forgot" class="small text-decoration-none">Forgot?</a>
+      </div>
+      <div class="input-group mt-1">
+        <input
+          type="password"
+          class="form-control"
+          id="erp-login-password"
+          name="password"
+          autocomplete="current-password"
+          required
+        />
+        <button
+          type="button"
+          class="btn btn-outline-secondary"
+          data-toggle-visibility="erp-login-password"
+          tabindex="-1"
+          aria-label="Show password"
+        >
+          <span class="material-icons">visibility</span>
+        </button>
+      </div>
+      <div class="invalid-feedback d-block" data-field-error="password"></div>
+    </div>
+
+    <div class="form-check mb-3">
+      <input
+        class="form-check-input"
+        type="checkbox"
+        id="erp-login-remember"
+        name="remember"
+      />
+      <label class="form-check-label" for="erp-login-remember">
+        Keep me signed in for 30 days
+      </label>
+    </div>
+
+    <div class="alert alert-danger py-2 px-3 d-none" id="erp-login-alert" role="alert"></div>
+
+    <button type="submit" class="btn btn-primary w-100" id="erp-login-submit">
+      <span class="material-icons align-middle me-2" style="font-size: 20px;">login</span>
+      Sign in
+    </button>
+  </form>
+
+  <div class="erp-auth-footer">
+    Trouble signing in? Contact <a href="mailto:" data-erp-support></a>
+  </div>
+</div>

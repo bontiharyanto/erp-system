@@ -1,0 +1,36 @@
+<div class="erp-auth-card">
+  <div class="erp-auth-brand">
+    <span class="material-icons">business_center</span>
+    <span data-erp-brand></span>
+  </div>
+  <div class="erp-auth-title">Reset your password</div>
+  <div class="erp-auth-subtitle">
+    Enter your email and we'll send you a link to choose a new password.
+  </div>
+
+  <form id="erp-forgot-form" novalidate>
+    <div class="mb-3">
+      <label for="erp-forgot-email" class="form-label">Email</label>
+      <input
+        type="email"
+        class="form-control"
+        id="erp-forgot-email"
+        name="email"
+        autocomplete="username"
+        required
+      />
+      <div class="invalid-feedback" data-field-error="email"></div>
+    </div>
+
+    <div class="alert alert-success py-2 px-3 d-none" id="erp-forgot-alert-success" role="alert"></div>
+    <div class="alert alert-danger py-2 px-3 d-none" id="erp-forgot-alert" role="alert"></div>
+
+    <button type="submit" class="btn btn-primary w-100" id="erp-forgot-submit">
+      Send reset link
+    </button>
+  </form>
+
+  <div class="erp-auth-footer">
+    Remembered it? <a href="#/login" class="text-decoration-none">Back to sign in</a>
+  </div>
+</div>
