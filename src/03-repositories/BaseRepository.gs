@@ -54,14 +54,23 @@ BaseRepository.prototype._headers = function () {
 BaseRepository.prototype._rowToObject = function (row, headers) {
   const obj = {};
   for (let i = 0; i < headers.length; i++) {
-    obj[headers[i]] = row[i];
+    const v = row[i];
+    // Google Sheets auto-parses date-like strings ("2025-06-01", ISO stamps,
+    // etc.) into JavaScript Date objects on read. Date instances are illegal
+    // return values for google.script.run and cause the transport to silently
+    // return null ("No response."). Normalize every date cell to an ISO string
+    // here so callers — and, ultimately, the client — always see a string.
+    obj[headers[i]] = v instanceof Date ? v.toISOString() : v;
   }
   return this.postDeserialize(obj);
 };
 
 BaseRepository.prototype._objectToRow = function (obj, headers) {
   return headers.map(function (h) {
-    return obj[h] !== undefined && obj[h] !== null ? obj[h] : '';
+    const v = obj[h];
+    if (v === undefined || v === null) return '';
+    if (v instanceof Date) return v.toISOString();
+    return v;
   });
 };
 

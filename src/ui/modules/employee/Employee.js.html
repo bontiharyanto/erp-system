@@ -47,16 +47,24 @@
       return arr.join(', ');
     }
 
+    function hasActiveFilters() {
+      var f = STATE.filters || {};
+      return !!(f.query || f.departmentId || f.availabilityStatus || f.employmentStatus);
+    }
+
     function renderTable() {
       var tbody = document.getElementById('erp-emp-tbody');
       var footer = document.getElementById('erp-emp-footer');
       if (!tbody) return;
 
       if (!STATE.rows.length) {
+        var msg = hasActiveFilters()
+          ? 'No employees match the current filters.'
+          : 'No employees yet. Click <b>New employee</b> to add one.';
         tbody.innerHTML =
           '<tr><td colspan="7" class="text-center text-muted py-5">' +
           '<span class="material-icons d-block mb-2" style="font-size:36px;">group_off</span>' +
-          'No employees match the current filters.</td></tr>';
+          msg + '</td></tr>';
         if (footer) footer.textContent = '0 employees';
         return;
       }
@@ -105,10 +113,22 @@
       };
       return ERP.api('employee.list', payload)
         .then(function (rows) {
-          STATE.rows = rows || [];
-          renderTable();
+          if (window.console) console.log('[Employee.list]', payload, '→', rows);
+          STATE.rows = Array.isArray(rows) ? rows : [];
+          try {
+            renderTable();
+          } catch (renderErr) {
+            if (window.console) console.error('[Employee.renderTable] failed', renderErr, STATE.rows);
+            if (tbody) {
+              tbody.innerHTML =
+                '<tr><td colspan="7" class="text-danger text-center py-4">' +
+                'Render failed: ' + ERP.escapeHtml(String(renderErr && renderErr.message || renderErr)) +
+                '</td></tr>';
+            }
+          }
         })
         .catch(function (err) {
+          if (window.console) console.error('[Employee.list] error', err);
           if (tbody) {
             tbody.innerHTML =
               '<tr><td colspan="7" class="text-danger text-center py-4">' +
