@@ -26,11 +26,18 @@ function registerRoute(action, handler) {
 }
 
 /**
+ * clasp `rootDir: "."` preserves the local `src/…` prefix in Apps Script,
+ * so every HtmlService lookup must include it. Centralize the base path
+ * here so a future clasp rootDir change is a one-line edit.
+ */
+const UI_BASE = 'src/ui/';
+
+/**
  * Web App entry — returns the SPA shell.
  * @param {GoogleAppsScript.Events.DoGet} e
  */
 function doGet(e) {
-  const template = HtmlService.createTemplateFromFile('ui/layouts/AppShell');
+  const template = HtmlService.createTemplateFromFile(UI_BASE + 'layouts/AppShell');
   template.appName = Config.COMPANY_NAME;
   template.version = Config.VERSION;
   template.env = Config.ENV;
@@ -48,7 +55,7 @@ function doGet(e) {
  * @param {string} path relative to src/ui, without extension
  */
 function include(path) {
-  return HtmlService.createHtmlOutputFromFile('ui/' + path).getContent();
+  return HtmlService.createHtmlOutputFromFile(UI_BASE + path).getContent();
 }
 
 /**
