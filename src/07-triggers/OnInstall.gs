@@ -386,3 +386,44 @@ const OnInstall = (function () {
     _SCHEMA: SCHEMA,
   };
 })();
+
+// ---------------------------------------------------------------------------
+// Top-level wrappers exposed to the Apps Script "Run" dropdown.
+//
+// Apps Script's Run menu only lists top-level function declarations, not
+// methods returned from an IIFE. These thin wrappers make the OnInstall entry
+// points invokable directly from the editor without exposing the module's
+// private helpers.
+// ---------------------------------------------------------------------------
+
+function setupSpreadsheet() {
+  return OnInstall.setupSpreadsheet();
+}
+
+function setupDriveRoot() {
+  return OnInstall.setupDriveRoot();
+}
+
+function setupScriptProperties() {
+  return OnInstall.setupScriptProperties();
+}
+
+function seedRoles() {
+  return OnInstall.seedRoles();
+}
+
+function seedPermissions() {
+  return OnInstall.seedPermissions();
+}
+
+function seedBudgetCategories() {
+  return OnInstall.seedBudgetCategories();
+}
+
+function seedDefaultAdmin() {
+  return OnInstall.seedDefaultAdmin();
+}
+
+function seedAll() {
+  return OnInstall.seedAll();
+}

@@ -1,0 +1,320 @@
+/**
+ * AuthService — the only place the codebase touches passwords.
+ *
+ * All state-changing operations acquire a script lock so parallel login /
+ * reset attempts cannot race on the user row (which stores failedLoginCount
+ * and passwordResetToken).
+ *
+ * Public surface:
+ *   - login(payload, ctx)          → { session, user, permissions }
+ *   - logout(payload, ctx)         → { ok: true }
+ *   - forgot(payload, ctx)         → { ok: true }  (silent on non-existent email)
+ *   - reset(payload, ctx)          → { ok: true }
+ *   - changePassword(payload, ctx) → { ok: true, requireReLogin: true }
+ *   - me(ctx)                      → { user, permissions }
+ */
+
+const AuthService = (function () {
+  const RESET_TOKEN_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
+  function _generateResetToken() {
+    // 48-hex = 192 bits of entropy. More than sufficient for a single-use link.
+    const a = Utilities.getUuid().replace(/-/g, '');
+    const b = Utilities.getUuid().replace(/-/g, '');
+    return (a + b).slice(0, 48);
+  }
+
+  function _webAppBaseUrl() {
+    try {
+      return ScriptApp.getService().getUrl() || '';
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function _publicUserView(user) {
+    if (!user) return null;
+    const role = user.roleId ? RoleRepository.findById(user.roleId) : null;
+    return {
+      id: user.id,
+      email: user.email,
+      roleId: user.roleId,
+      roleCode: role ? role.code : null,
+      roleName: role ? role.name : null,
+      employeeId: user.employeeId || null,
+      status: user.status,
+      lastLoginAt: user.lastLoginAt || null,
+    };
+  }
+
+  function _requireActive(user) {
+    if (!user) throw AuthError('Invalid email or password.');
+    if (user.status === USER_STATUS.LOCKED) {
+      throw AuthError('Account locked after too many failed attempts. Contact your administrator.');
+    }
+    if (user.status === USER_STATUS.INACTIVE) {
+      throw AuthError('Account is inactive. Contact your administrator.');
+    }
+  }
+
+  // ---------- login ----------
+
+  function login(payload, ctx) {
+    AuthValidator.validateLogin(payload);
+    const email = String(payload.email || '').trim().toLowerCase();
+
+    return LockHelper.withLock(function () {
+      const user = UserRepository.findByEmail(email);
+
+      // Uniform error to prevent user enumeration.
+      const genericFail = AuthError('Invalid email or password.');
+
+      if (!user) {
+        AuditService.log(
+          { action: AUDIT_ACTION.LOGIN_FAILED, module: AUDIT_MODULE.AUTH, newValue: { email: email, reason: 'unknown_email' } },
+          { userId: 'anonymous', ip: ctx && ctx.ip, ua: ctx && ctx.ua }
+        );
+        throw genericFail;
+      }
+
+      if (user.status === USER_STATUS.LOCKED) {
+        AuditService.log(
+          { action: AUDIT_ACTION.LOGIN_FAILED, module: AUDIT_MODULE.AUTH, entityId: user.id, newValue: { reason: 'locked' } },
+          { userId: user.id, userEmail: user.email }
+        );
+        throw AuthError('Account locked after too many failed attempts. Contact your administrator.');
+      }
+      if (user.status === USER_STATUS.INACTIVE) {
+        throw AuthError('Account is inactive. Contact your administrator.');
+      }
+
+      const ok = Hasher.verify(payload.password, user.passwordHash);
+      if (!ok) {
+        UserRepository.recordFailedLogin(user.id, { userId: 'system' });
+        AuditService.log(
+          { action: AUDIT_ACTION.LOGIN_FAILED, module: AUDIT_MODULE.AUTH, entityId: user.id, newValue: { reason: 'bad_password' } },
+          { userId: user.id, userEmail: user.email }
+        );
+        throw genericFail;
+      }
+
+      // Success. Bump lastLoginAt, clear failure counter.
+      UserRepository.recordSuccessfulLogin(user.id, { userId: 'system' });
+
+      const role = RoleRepository.findById(user.roleId);
+      if (!role) {
+        throw AuthError('Your account has no role assigned. Contact your administrator.');
+      }
+
+      const created = SessionStore.create(
+        user.id,
+        role.code,
+        user.employeeId || null,
+        !!payload.remember,
+        { ip: ctx && ctx.ip, ua: ctx && ctx.ua }
+      );
+
+      AuditService.log(
+        { action: AUDIT_ACTION.LOGIN, module: AUDIT_MODULE.AUTH, entityId: user.id },
+        { userId: user.id, userEmail: user.email }
+      );
+
+      return Response.ok({
+        session: {
+          token: created.token,
+          expiresAt: created.payload.expiresAt,
+          remember: created.payload.remember,
+        },
+        user: _publicUserView(user),
+        permissions: PermissionService.listForRole(role.code),
+      });
+    });
+  }
+
+  // ---------- logout ----------
+
+  function logout(_payload, ctx) {
+    if (ctx && ctx.sessionToken) {
+      SessionStore.destroy(ctx.sessionToken);
+      AuditService.log(
+        { action: AUDIT_ACTION.LOGOUT, module: AUDIT_MODULE.AUTH, entityId: ctx.userId || null },
+        ctx
+      );
+    }
+    return Response.ok({ ok: true });
+  }
+
+  // ---------- forgot password ----------
+
+  /**
+   * Silent-on-unknown-email: we return ok regardless of whether the email
+   * exists to prevent enumeration. If the user does exist, we generate a
+   * short-lived reset token and email them a link.
+   */
+  function forgot(payload, ctx) {
+    AuthValidator.validateForgot(payload);
+    const email = String(payload.email).trim().toLowerCase();
+
+    LockHelper.withLock(function () {
+      const user = UserRepository.findByEmail(email);
+      if (!user) {
+        Log.info('auth.forgot.unknown_email', { email: email });
+        return;
+      }
+      if (user.status === USER_STATUS.INACTIVE) {
+        Log.info('auth.forgot.inactive', { userId: user.id });
+        return;
+      }
+
+      const token = _generateResetToken();
+      const expiryIso = new Date(Date.now() + RESET_TOKEN_TTL_MS).toISOString();
+      UserRepository.setResetToken(user.id, token, expiryIso, { userId: 'system' });
+
+      const base = _webAppBaseUrl();
+      const resetLink =
+        base +
+        (base.indexOf('?') === -1 ? '?' : '&') +
+        'route=reset&token=' +
+        encodeURIComponent(token) +
+        '&email=' +
+        encodeURIComponent(user.email);
+
+      try {
+        EmailService.sendPasswordReset({
+          email: user.email,
+          resetLink: resetLink,
+          expiryMs: RESET_TOKEN_TTL_MS,
+        });
+      } catch (e) {
+        Log.error('auth.forgot.email_failed', { userId: user.id, err: String(e) });
+      }
+
+      AuditService.log(
+        { action: AUDIT_ACTION.PASSWORD_RESET, module: AUDIT_MODULE.AUTH, entityId: user.id, newValue: { stage: 'requested' } },
+        { userId: user.id, userEmail: user.email, ip: ctx && ctx.ip }
+      );
+    });
+
+    return Response.ok({
+      ok: true,
+      message: 'If an account with that email exists, a reset link has been sent.',
+    });
+  }
+
+  // ---------- reset password ----------
+
+  function reset(payload, ctx) {
+    AuthValidator.validateReset(payload);
+    const email = String(payload.email).trim().toLowerCase();
+
+    return LockHelper.withLock(function () {
+      const user = UserRepository.findByEmail(email);
+      if (!user || !user.passwordResetToken) {
+        throw AuthError('Invalid or expired reset link.');
+      }
+      if (!Hasher_.constantTimeEqual_(String(user.passwordResetToken), String(payload.token))) {
+        throw AuthError('Invalid or expired reset link.');
+      }
+      const expiry = user.passwordResetExpiry ? new Date(user.passwordResetExpiry) : null;
+      if (!expiry || isNaN(expiry.getTime()) || expiry.getTime() < Date.now()) {
+        throw AuthError('Invalid or expired reset link.');
+      }
+
+      const newHash = Hasher.hash(payload.newPassword);
+      UserRepository.updatePassword(user.id, newHash, { userId: 'system' });
+      SessionStore.destroyForUser(user.id);
+
+      try {
+        EmailService.sendPasswordChangedNotice(user.email);
+      } catch (e) {
+        Log.warn('auth.reset.notice_email_failed', { err: String(e) });
+      }
+
+      AuditService.log(
+        { action: AUDIT_ACTION.PASSWORD_RESET, module: AUDIT_MODULE.AUTH, entityId: user.id, newValue: { stage: 'completed' } },
+        { userId: user.id, userEmail: user.email, ip: ctx && ctx.ip }
+      );
+
+      return Response.ok({ ok: true });
+    });
+  }
+
+  // ---------- change password (authenticated) ----------
+
+  function changePassword(payload, ctx) {
+    if (!ctx || !ctx.userId) throw AuthError('Not authenticated.');
+    AuthValidator.validateChangePassword(payload);
+
+    return LockHelper.withLock(function () {
+      const user = UserRepository.findById(ctx.userId);
+      if (!user) throw AuthError('Session is stale. Please sign in again.');
+
+      const ok = Hasher.verify(payload.oldPassword, user.passwordHash);
+      if (!ok) {
+        AuditService.log(
+          { action: AUDIT_ACTION.LOGIN_FAILED, module: AUDIT_MODULE.AUTH, entityId: user.id, newValue: { reason: 'bad_old_password_during_change' } },
+          ctx
+        );
+        throw ValidationError('Current password is incorrect.', {
+          oldPassword: 'Current password is incorrect.',
+        });
+      }
+
+      const newHash = Hasher.hash(payload.newPassword);
+      UserRepository.updatePassword(user.id, newHash, ctx);
+      SessionStore.destroyForUser(user.id);
+
+      try {
+        EmailService.sendPasswordChangedNotice(user.email);
+      } catch (e) {
+        Log.warn('auth.change.notice_email_failed', { err: String(e) });
+      }
+
+      AuditService.log(
+        { action: AUDIT_ACTION.PASSWORD_CHANGE, module: AUDIT_MODULE.AUTH, entityId: user.id },
+        ctx
+      );
+
+      return Response.ok({ ok: true, requireReLogin: true });
+    });
+  }
+
+  // ---------- me (session bootstrap) ----------
+
+  function me(_payload, ctx) {
+    if (!ctx || !ctx.userId) throw AuthError('Not authenticated.');
+    const user = UserRepository.findById(ctx.userId);
+    if (!user) throw AuthError('Session is stale. Please sign in again.');
+    return Response.ok({
+      user: _publicUserView(user),
+      permissions: PermissionService.listForRole(ctx.roleCode),
+    });
+  }
+
+  return {
+    login: login,
+    logout: logout,
+    forgot: forgot,
+    reset: reset,
+    changePassword: changePassword,
+    me: me,
+  };
+})();
+
+/**
+ * Private helper — constant-time string equality for reset tokens.
+ * Lives on a Hasher_ shim so we don't expand the public Hasher API just for
+ * this use.
+ */
+const Hasher_ = (function () {
+  function constantTimeEqual_(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string') return false;
+    if (a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) {
+      diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    }
+    return diff === 0;
+  }
+  return { constantTimeEqual_: constantTimeEqual_ };
+})();

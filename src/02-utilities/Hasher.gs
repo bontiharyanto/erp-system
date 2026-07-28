@@ -46,7 +46,15 @@ const Hasher = (function () {
     return p;
   }
 
+  function stringToBytes(s) {
+    // UTF-8 encode via Blob; Apps Script has no native TextEncoder.
+    return Utilities.newBlob(s).getBytes();
+  }
+
   function hmacSha256(keyBytes, messageBytes) {
+    // computeHmacSignature accepts either (algo, string, string) or
+    // (algo, byte[], byte[]); mixing types throws at runtime. We normalize
+    // both operands to byte[].
     return Utilities.computeHmacSignature(
       Utilities.MacAlgorithm.HMAC_SHA_256,
       messageBytes,
@@ -55,11 +63,11 @@ const Hasher = (function () {
   }
 
   function stretch(passwordStr, saltBytes, iterations) {
-    // Iterate: h_0 = HMAC(salt+pepper, password); h_{i+1} = HMAC(h_i, password)
-    const key = passwordStr + pepper();
+    // Iterate: h_0 = HMAC(pw+pepper, salt); h_{i+1} = HMAC(pw+pepper, h_i)
+    const keyBytes = stringToBytes(passwordStr + pepper());
     let block = saltBytes.slice();
     for (let i = 0; i < iterations; i++) {
-      block = hmacSha256(key, block);
+      block = hmacSha256(keyBytes, block);
     }
     return block;
   }

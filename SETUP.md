@@ -104,11 +104,22 @@ Click **Deploy**, authorize, and copy the Web App URL.
 
 ## 10. Verify
 
-Open the Web App URL in a browser. You should see:
-- The ERP shell (sidebar, navbar, empty content area)
-- A JS console message: `[ERP] backend healthy { env: 'dev', version: '0.1.0', ... }`
+Open the Web App URL in a browser. You should see one of two states:
 
-If the health check fails, open the Apps Script editor's Executions view for the error.
+**If no session yet (fresh browser / cleared localStorage):**
+- The **Sign in** page (from Phase 1a) with the ERP brand + email/password form.
+- Sign in with the admin email you set as `Config.SUPPORT_EMAIL` and the temp password from step 8.
+- On success you land on the empty dashboard; a toast confirms "Signed in as …".
+- Click your avatar → **Change password** to set a permanent password (recommended).
+- Click **Sign out** to test the logout flow.
+
+**If you already have a session token in localStorage:**
+- The ERP shell (sidebar, navbar, "Coming soon" placeholder).
+- Open DevTools console: `[ERP] backend healthy { env: 'dev', version: '0.1.0', ... }` (skipped once auth.me succeeds).
+
+Password recovery: from the sign-in page, click **Forgot?** → enter the admin email → check the inbox for a reset link → follow it to choose a new password.
+
+If any of these fail, open the Apps Script editor's **Executions** view for the server-side error.
 
 ---
 
@@ -143,10 +154,21 @@ In the Apps Script editor, **Deploy → Manage deployments → Edit → Version 
 - Base UI shell (sidebar, navbar, empty content root) served by `doGet`
 - Health check route: `system.health`
 
-## What Phase 1a adds (next)
+## What ships in Phase 1a
 
-- `UserRepository`, `RoleRepository`, `PermissionRepository`
-- `AuthService`, `PermissionService`
-- `AuthController` with `auth.login`, `auth.logout`, `auth.forgot`, `auth.reset`, `auth.changePassword`, `auth.me`
-- Real login screen
-- Session middleware in the Router
+- Repositories: `UserRepository`, `RoleRepository`, `PermissionRepository`, `AuditLogRepository`
+- Services: `AuthService`, `PermissionService`, `AuditService`, `EmailService`
+- Validators: `AuthValidator`
+- Controllers: `AuthController` — 6 RPC routes:
+  - `auth.login` (public) → `{ session, user, permissions }`
+  - `auth.logout` (auth) → destroys session + audit
+  - `auth.forgot` (public) → emails a 30-minute reset link
+  - `auth.reset` (public) → validates token + resets password + invalidates all sessions
+  - `auth.changePassword` (auth) → verifies old password + invalidates all sessions
+  - `auth.me` (auth) → refreshes user + permissions from server
+- UI pages: `Login`, `Forgot`, `ResetPassword`, `ChangePassword`
+- Client-side session-aware SPA router in `assets/app.js.html`:
+  - shell-mode toggle (auth vs. app), auth guards, deep-linking from email reset URL
+  - `ERP.can(resource, action, scope)` helper for role-based UI affordances
+- Audit logging for login / logout / login_failed / password_change / password_reset / permission_denied
+- Password reset + password-changed notice emails

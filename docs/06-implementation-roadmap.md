@@ -21,43 +21,47 @@ Estimasi berbasis single senior dev bekerja part-time (~15 jam/minggu). Sesuaika
 
 **Total Phase 1 (MVP): ~14 minggu (~3.5 bulan)**.
 
-### 12.2 Phase 0 — Foundation (Week 1)
+### 12.2 Phase 0 — Foundation (Week 1) ✅ DONE
 
 **Goal**: Sistem base ready untuk development modul.
 
 Tasks:
-- [ ] Setup Google Apps Script project
-- [ ] Buat Google Sheet database dengan 18 sheets (per section 3.4)
-- [ ] Setup clasp + local repo + `.clasp.json`
-- [ ] `package.json`, `.gitignore`, ESLint config
-- [ ] `appsscript.json` manifest (timezone, oauth scopes)
-- [ ] Buat root Drive folder untuk file storage
-- [ ] `00__Config.gs` — SPREADSHEET_ID, DRIVE_ROOT_FOLDER_ID, thresholds
-- [ ] `00__Constants.gs`, `00__Enums.gs`, `00__Permissions.gs`
-- [ ] `01__Router.gs`, `01__Session.gs`, `01__Response.gs`, `01__Errors.gs`, `01__Logger.gs`
-- [ ] `02__IdGenerator.gs`, `02__Hasher.gs`, `02__DateUtil.gs`, `02__ValidatorUtil.gs`, `02__CacheHelper.gs`, `02__LockHelper.gs`, `02__DriveHelper.gs`
-- [ ] `03__BaseRepository.gs` — abstract CRUD atas sheet
-- [ ] `07__OnInstall.gs` — seed Roles, BudgetCategories, admin user
-- [ ] Test manual: install → seed berhasil → login admin default
+- [x] Setup Google Apps Script project
+- [x] Buat Google Sheet database dengan 18 sheets (per section 3.4)
+- [x] Setup clasp + local repo + `.clasp.json`
+- [x] `package.json`, `.gitignore`, ESLint config
+- [x] `appsscript.json` manifest (timezone, oauth scopes)
+- [x] Buat root Drive folder untuk file storage
+- [x] `00__Config.gs` — SPREADSHEET_ID, DRIVE_ROOT_FOLDER_ID, thresholds
+- [x] `00__Constants.gs`, `00__Enums.gs`, `00__Permissions.gs`
+- [x] `01__Router.gs`, `01__Session.gs`, `01__Response.gs`, `01__Errors.gs`, `01__Logger.gs`
+- [x] `02__IdGenerator.gs`, `02__Hasher.gs`, `02__DateUtil.gs`, `02__ValidatorUtil.gs`, `02__CacheHelper.gs`, `02__LockHelper.gs`, `02__DriveHelper.gs`
+- [x] `03__BaseRepository.gs` — abstract CRUD atas sheet
+- [x] `07__OnInstall.gs` — seed Roles, BudgetCategories, admin user
+- [x] Test manual: install → seed berhasil → shell rendered via /dev URL
 
-Definition of Done: bisa run `onInstall()` sekali sukses, sheet ter-populate seed data.
+Definition of Done: bisa run `onInstall()` sekali sukses, sheet ter-populate seed data. **Achieved 2026-07-28.**
 
-### 12.3 Phase 1a — Auth + RBAC (Weeks 2–3)
+### 12.3 Phase 1a — Auth + RBAC (Weeks 2–3) ✅ DONE
 
 Tasks:
-- [ ] `UserRepository`, `RoleRepository`, `PermissionRepository`
-- [ ] `AuthService` (login, logout, forgot, reset, changePassword)
-- [ ] `PermissionService` (can, require, scoped queries)
-- [ ] `AuthController`
-- [ ] Seed 7 roles + permission matrix
-- [ ] UI: Login page, Forgot page, Reset page
-- [ ] UI: AppShell layout + Sidebar + Navbar (empty content)
-- [ ] Session middleware di Router (setiap request cek auth kecuali public routes)
-- [ ] AuditLog untuk login/logout/failed
-- [ ] Email template: password reset
-- [ ] Manual test: 7 roles login sukses, forgot password flow, permission denied UI
+- [x] `UserRepository`, `RoleRepository`, `PermissionRepository`, `AuditLogRepository`
+- [x] `AuthService` (login, logout, forgot, reset, changePassword, me)
+- [x] `PermissionService` (can, require, scoped queries, listForRole)
+- [x] `AuditService` (sensitive-field masking, immutable append)
+- [x] `EmailService` (password-reset + password-changed notice)
+- [x] `AuthValidator` (login / forgot / reset / changePassword)
+- [x] `AuthController` — 6 RPC routes: `auth.{login, logout, forgot, reset, changePassword, me}`
+- [x] Seed 7 roles + permission matrix (already delivered in Phase 0)
+- [x] UI: Login, Forgot, ResetPassword, ChangePassword pages
+- [x] UI: AppShell layout + Sidebar + Navbar (empty content shell)
+- [x] Client-side session-aware router: shell-mode toggle, auth guards, `ERP.can()` helper
+- [x] Session middleware di Router (setiap request cek auth kecuali PUBLIC_ACTIONS)
+- [x] AuditLog untuk login / logout / login_failed / password_change / password_reset / permission_denied
+- [x] Email template: password reset + password-changed notice
+- [ ] Manual test: 7 roles login sukses, forgot password flow, permission denied UI (**pending — first login via `/exec` URL**)
 
-Definition of Done: 7 role user bisa login, dashboard placeholder tampil, permission check kerja server-side.
+Definition of Done: 7 role user bisa login, dashboard placeholder tampil, permission check kerja server-side. **Code delivered 2026-07-28; awaiting end-to-end user test.**
 
 ### 12.4 Phase 1b — Employee & Master Data (Weeks 4–5)
 

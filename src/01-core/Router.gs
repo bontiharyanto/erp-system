@@ -26,15 +26,39 @@ function registerRoute(action, handler) {
 }
 
 /**
+ * clasp `rootDir: "."` preserves the local `src/…` prefix in Apps Script,
+ * so every HtmlService lookup must include it. Centralize the base path
+ * here so a future clasp rootDir change is a one-line edit.
+ */
+const UI_BASE = 'src/ui/';
+
+/**
+ * Per-request template context. doGet() populates it from `e.parameter`;
+ * include() reads it so nested partials (in particular assets/app.js) see
+ * the same initialRoute / token / email that arrived on the URL.
+ *
+ * Apps Script executions are single-threaded within a script, so mutating
+ * a global here between doGet() and its own include() calls is race-free.
+ */
+const _RequestContext = { initialRoute: '', initialToken: '', initialEmail: '' };
+
+/**
  * Web App entry — returns the SPA shell.
  * @param {GoogleAppsScript.Events.DoGet} e
  */
 function doGet(e) {
-  const template = HtmlService.createTemplateFromFile('ui/layouts/AppShell');
+  _RequestContext.initialRoute = (e && e.parameter && e.parameter.route) || '';
+  _RequestContext.initialToken = (e && e.parameter && e.parameter.token) || '';
+  _RequestContext.initialEmail = (e && e.parameter && e.parameter.email) || '';
+
+  const template = HtmlService.createTemplateFromFile(UI_BASE + 'layouts/AppShell');
   template.appName = Config.COMPANY_NAME;
+  template.supportEmail = Config.SUPPORT_EMAIL;
   template.version = Config.VERSION;
   template.env = Config.ENV;
-  template.initialRoute = (e && e.parameter && e.parameter.route) || '';
+  template.initialRoute = _RequestContext.initialRoute;
+  template.initialToken = _RequestContext.initialToken;
+  template.initialEmail = _RequestContext.initialEmail;
   const html = template
     .evaluate()
     .setTitle(Config.COMPANY_NAME + ' ERP')
@@ -45,10 +69,30 @@ function doGet(e) {
 
 /**
  * Server-side partial include used by templates: <?!= include('shared/Modal') ?>
+ *
+ * Nested partials must be **template-evaluated** so their own scriptlets
+ * (including recursive include() calls and <?= appName ?> interpolations)
+ * are processed. createHtmlOutputFromFile() would return the raw source
+ * with scriptlets un-executed, which is what caused the shell to render
+ * literal "<?= appName ?>" text on the page.
+ *
+ * We re-inject the common template variables here so child partials see
+ * the same appName/version/env that the top-level AppShell received.
+ *
  * @param {string} path relative to src/ui, without extension
  */
 function include(path) {
-  return HtmlService.createHtmlOutputFromFile('ui/' + path).getContent();
+  const t = HtmlService.createTemplateFromFile(UI_BASE + path);
+  t.appName = Config.COMPANY_NAME;
+  t.supportEmail = Config.SUPPORT_EMAIL;
+  t.version = Config.VERSION;
+  t.env = Config.ENV;
+  // Forward the per-request URL params from doGet() so nested partials
+  // (specifically assets/app.js) can inject them into the client bundle.
+  t.initialRoute = _RequestContext.initialRoute;
+  t.initialToken = _RequestContext.initialToken;
+  t.initialEmail = _RequestContext.initialEmail;
+  return t.evaluate().getContent();
 }
 
 /**

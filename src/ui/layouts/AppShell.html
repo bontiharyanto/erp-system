@@ -19,6 +19,17 @@
 
     <div class="erp-toast-container"></div>
 
+    <!--
+      Server-rendered partials stashed as hidden templates. app.js pulls them
+      out and injects them into the DOM as routes are entered. This avoids
+      embedding partials as JS-string literals (which would break on
+      unescaped newlines/quotes) and keeps templating server-side.
+    -->
+    <template id="erp-tpl-login"><?!= include('modules/auth/Login') ?></template>
+    <template id="erp-tpl-forgot"><?!= include('modules/auth/Forgot') ?></template>
+    <template id="erp-tpl-reset"><?!= include('modules/auth/ResetPassword') ?></template>
+    <template id="erp-tpl-change"><?!= include('modules/auth/ChangePassword') ?></template>
+
     <?!= include('assets/app.js') ?>
   </body>
 </html>

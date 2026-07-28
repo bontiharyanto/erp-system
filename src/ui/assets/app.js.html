@@ -1,25 +1,29 @@
 <script>
   /**
-   * Minimal client-side runtime for the ERP web app.
+   * Client-side runtime for the ERP web app.
    *
-   * Responsibilities in Phase 0:
-   *   - Session token persistence (localStorage)
+   * Responsibilities:
+   *   - Session token persistence in localStorage
    *   - RPC wrapper: ERP.api(action, payload) → Promise
-   *   - Basic hash router: #/dashboard, #/employees, etc.
+   *   - Hash router with authentication guards
+   *   - Auth flows: login / logout / forgot / reset / change-password
    *   - Sidebar collapse on mobile
    *
-   * Later phases will attach module-specific views to window.ERP.views.
+   * Module views register themselves into ERP.routes at load time; each
+   * handler receives (contentEl, params) and renders into `contentEl`.
    */
   (function () {
     'use strict';
 
     var SESSION_KEY = 'erp.session';
     var USER_KEY = 'erp.user';
+    var PERMS_KEY = 'erp.permissions';
 
     var ERP = (window.ERP = {
       env: '<?= env ?>',
       version: '<?= version ?>',
       appName: '<?= appName ?>',
+      supportEmail: '<?= supportEmail ?>',
       routes: {},
       views: {},
     });
@@ -54,20 +58,29 @@
           else localStorage.removeItem(USER_KEY);
         } catch (_e) {}
       },
+      getPermissions: function () {
+        try {
+          var raw = localStorage.getItem(PERMS_KEY);
+          return raw ? JSON.parse(raw) : [];
+        } catch (_e) {
+          return [];
+        }
+      },
+      setPermissions: function (perms) {
+        try {
+          if (perms) localStorage.setItem(PERMS_KEY, JSON.stringify(perms));
+          else localStorage.removeItem(PERMS_KEY);
+        } catch (_e) {}
+      },
       clear: function () {
         this.set(null);
         this.setUser(null);
+        this.setPermissions(null);
       },
     };
 
     // ---------- RPC ----------
 
-    /**
-     * Call a server action.
-     * @param {string} action e.g. 'employee.list'
-     * @param {Object} payload
-     * @returns {Promise<Object>} resolves with `data`, rejects with envelope error.
-     */
     ERP.api = function (action, payload) {
       return new Promise(function (resolve, reject) {
         var token = ERP.session.get();
@@ -80,13 +93,25 @@
             resolve(envelope.data);
           })
           .withFailureHandler(function (err) {
-            reject({ code: 'TRANSPORT_ERROR', message: err && err.message ? err.message : String(err) });
+            reject({
+              code: 'TRANSPORT_ERROR',
+              message: err && err.message ? err.message : String(err),
+            });
           })
           .api(action, payload || {}, token);
       });
     };
 
-    // ---------- Toast ----------
+    // ---------- Helpers ----------
+
+    function escapeHtml(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+    ERP.escapeHtml = escapeHtml;
 
     ERP.toast = function (message, type) {
       var container = document.querySelector('.erp-toast-container');
@@ -113,13 +138,117 @@
       }, 4500);
     };
 
-    function escapeHtml(s) {
-      return String(s == null ? '' : s)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+    function showFieldErrors(errors, formEl) {
+      if (!errors || !formEl) return;
+      formEl.querySelectorAll('[data-field-error]').forEach(function (el) {
+        el.textContent = '';
+      });
+      Object.keys(errors).forEach(function (name) {
+        var slot = formEl.querySelector('[data-field-error="' + name + '"]');
+        if (slot) slot.textContent = errors[name];
+      });
     }
+
+    function clearAlerts(scopeEl) {
+      if (!scopeEl) return;
+      scopeEl.querySelectorAll('.alert').forEach(function (a) {
+        a.classList.add('d-none');
+        a.textContent = '';
+      });
+    }
+
+    function setAlert(el, message, type) {
+      if (!el) return;
+      el.classList.remove('d-none', 'alert-success', 'alert-danger', 'alert-warning');
+      el.classList.add('alert-' + (type || 'danger'));
+      el.textContent = message || '';
+    }
+
+    function wirePasswordToggle(scope) {
+      (scope || document).querySelectorAll('[data-toggle-visibility]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var inputId = btn.getAttribute('data-toggle-visibility');
+          var input = document.getElementById(inputId);
+          if (!input) return;
+          var isPwd = input.type === 'password';
+          input.type = isPwd ? 'text' : 'password';
+          var icon = btn.querySelector('.material-icons');
+          if (icon) icon.textContent = isPwd ? 'visibility_off' : 'visibility';
+        });
+      });
+    }
+
+    // ---------- Permissions ----------
+
+    ERP.can = function (resource, action, scope) {
+      var required = scope || 'own';
+      var rank = { all: 3, team: 2, own: 1 };
+      var perms = ERP.session.getPermissions();
+      for (var i = 0; i < perms.length; i++) {
+        var p = perms[i];
+        var resOk = p.resource === '*' || p.resource === resource;
+        var actOk = p.action === '*' || p.action === action;
+        if (!resOk || !actOk) continue;
+        var effectiveScope = p.resource === '*' || p.action === '*' ? 'all' : p.scope;
+        if ((rank[effectiveScope] || 0) >= (rank[required] || 1)) return true;
+      }
+      return false;
+    };
+
+    // ---------- Shell mode ----------
+
+    // The DOM contains BOTH the app-shell (sidebar/navbar/content) AND an
+    // auth wrapper mounted on demand. Switching modes is a matter of toggling
+    // which is visible.
+    function ensureAuthWrapper() {
+      var el = document.getElementById('erp-auth-wrapper');
+      if (el) return el;
+      el = document.createElement('div');
+      el.id = 'erp-auth-wrapper';
+      el.className = 'erp-auth-wrapper';
+      document.body.appendChild(el);
+      return el;
+    }
+
+    function setShellMode(mode) {
+      var app = document.querySelector('.erp-app');
+      var authWrap = ensureAuthWrapper();
+      if (mode === 'auth') {
+        if (app) app.style.display = 'none';
+        authWrap.style.display = 'flex';
+      } else {
+        if (app) app.style.display = '';
+        authWrap.style.display = 'none';
+      }
+    }
+
+    function templateHtml(id) {
+      var tpl = document.getElementById(id);
+      if (!tpl) return '<div class="erp-auth-card">Missing template: ' + escapeHtml(id) + '</div>';
+      // <template>.innerHTML preserves the raw markup without executing scripts.
+      return tpl.innerHTML;
+    }
+
+    function renderAuthView(templateId) {
+      setShellMode('auth');
+      var wrap = ensureAuthWrapper();
+      wrap.innerHTML = templateHtml(templateId);
+      bindPartialAffordances(wrap);
+    }
+
+    function bindPartialAffordances(scope) {
+      scope.querySelectorAll('[data-erp-brand]').forEach(function (n) {
+        n.textContent = ERP.appName;
+      });
+      var supportEmail = ERP.supportEmail || '';
+      scope.querySelectorAll('[data-erp-support]').forEach(function (n) {
+        n.textContent = supportEmail;
+        n.setAttribute('href', 'mailto:' + supportEmail);
+      });
+      wirePasswordToggle(scope);
+    }
+
+    ERP.renderAuthView = renderAuthView;
 
     // ---------- Router ----------
 
@@ -127,28 +256,77 @@
       ERP.routes[name] = handler;
     };
 
-    function currentRoute() {
-      var hash = window.location.hash || '#/dashboard';
-      var path = hash.replace(/^#\/?/, '');
-      var parts = path.split('/');
-      return { name: parts[0] || 'dashboard', params: parts.slice(1) };
+    // Server-injected initial route + parameters from Apps Script URL query
+    // (Apps Script strips the top-level query from window.location, so the
+    // Router captures it and forwards via templating).
+    ERP.initialRoute = '<?= initialRoute ?>';
+    ERP.initialQuery = {
+      token: '<?= (typeof initialToken !== "undefined") ? initialToken : "" ?>',
+      email: '<?= (typeof initialEmail !== "undefined") ? initialEmail : "" ?>',
+    };
+
+    function initialQueryParams() {
+      var params = new URLSearchParams();
+      if (ERP.initialQuery.token) params.set('token', ERP.initialQuery.token);
+      if (ERP.initialQuery.email) params.set('email', ERP.initialQuery.email);
+      return params;
     }
+
+    function currentRoute() {
+      var hash = window.location.hash;
+      // First navigation to a reset link arrives without a hash; honour the
+      // server-supplied initialRoute so the reset page can pick up the token.
+      if (!hash && ERP.initialRoute) {
+        return { name: ERP.initialRoute, params: [], query: initialQueryParams() };
+      }
+      var path = (hash || '#/dashboard').replace(/^#\/?/, '');
+      var parts = path.split('/');
+      return { name: parts[0] || 'dashboard', params: parts.slice(1), query: null };
+    }
+
+    var PUBLIC_ROUTES = { login: 1, forgot: 1, reset: 1 };
 
     function render() {
       var route = currentRoute();
+      var user = ERP.session.getUser();
+      var isAuthed = !!(user && ERP.session.get());
+
+      // Access control:
+      //  - Public routes are visible whether or not signed in.
+      //  - Signed-out users on a private route → redirect to login.
+      //  - Signed-in users on a public route → redirect to dashboard.
+      if (!isAuthed && !PUBLIC_ROUTES[route.name]) {
+        window.location.hash = '#/login';
+        return;
+      }
+      if (isAuthed && PUBLIC_ROUTES[route.name] && route.name !== 'reset') {
+        window.location.hash = '#/dashboard';
+        return;
+      }
+
+      if (PUBLIC_ROUTES[route.name]) {
+        var handler = ERP.routes[route.name];
+        if (handler) handler(null, route);
+        else renderAuthView('<div class="erp-auth-card">Missing view: ' + escapeHtml(route.name) + '</div>');
+        return;
+      }
+
+      // Signed-in view — inside the app shell.
+      setShellMode('app');
+      applyRoleAffordances();
+
       var content = document.getElementById('erp-content-root');
       if (!content) return;
 
-      // Update sidebar active state
       document.querySelectorAll('#erp-nav .nav-link').forEach(function (link) {
         var name = link.getAttribute('data-route');
         link.classList.toggle('active', name === route.name);
       });
 
-      var handler = ERP.routes[route.name];
-      if (handler) {
+      var view = ERP.routes[route.name];
+      if (view) {
         try {
-          handler(content, route.params);
+          view(content, route);
         } catch (e) {
           console.error(e);
           ERP.toast('Failed to render view: ' + e.message, 'danger');
@@ -164,71 +342,257 @@
       }
     }
 
+    function applyRoleAffordances() {
+      var user = ERP.session.getUser();
+      // Hide nav items the user's role can't touch.
+      document.querySelectorAll('[data-role]').forEach(function (el) {
+        var required = el.getAttribute('data-role');
+        el.style.display = user && user.roleCode === required ? '' : 'none';
+      });
+      // Hide feature-flagged nav items when the client can't access them.
+      // For MVP we keep them visible; individual views enforce authz at the
+      // API layer. This block is here so per-role hiding is easy to layer on.
+      var email = document.getElementById('erp-user-email');
+      if (email && user && user.email) email.textContent = user.email;
+    }
+
     window.addEventListener('hashchange', render);
 
-    // ---------- Auth guards ----------
+    // ---------- Auth views ----------
 
-    ERP.requireLogin = function () {
-      var user = ERP.session.getUser();
-      if (!user || !ERP.session.get()) {
-        renderLogin();
-        return false;
+    ERP.registerRoute('login', function (_content, _route) {
+      renderAuthView('erp-tpl-login');
+      var form = document.getElementById('erp-login-form');
+      var alertEl = document.getElementById('erp-login-alert');
+      var btn = document.getElementById('erp-login-submit');
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        clearAlerts(form.parentElement);
+        showFieldErrors({}, form);
+        var payload = {
+          email: form.email.value.trim(),
+          password: form.password.value,
+          remember: form.remember.checked,
+        };
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Signing in…';
+        ERP.api('auth.login', payload)
+          .then(function (data) {
+            ERP.session.set(data.session.token);
+            ERP.session.setUser(data.user);
+            ERP.session.setPermissions(data.permissions || []);
+            window.location.hash = '#/dashboard';
+            render();
+            ERP.toast('Signed in as ' + data.user.email, 'success');
+          })
+          .catch(function (err) {
+            if (err && err.details && err.details.fields) {
+              showFieldErrors(err.details.fields, form);
+            } else {
+              setAlert(alertEl, (err && err.message) || 'Sign-in failed. Please try again.');
+            }
+          })
+          .then(function () {
+            btn.disabled = false;
+            btn.innerHTML =
+              '<span class="material-icons align-middle me-2" style="font-size:20px;">login</span>Sign in';
+          });
+      });
+    });
+
+    ERP.registerRoute('forgot', function (_content, _route) {
+      renderAuthView('erp-tpl-forgot');
+      var form = document.getElementById('erp-forgot-form');
+      var alertEl = document.getElementById('erp-forgot-alert');
+      var successEl = document.getElementById('erp-forgot-alert-success');
+      var btn = document.getElementById('erp-forgot-submit');
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        clearAlerts(form.parentElement);
+        showFieldErrors({}, form);
+        var payload = { email: form.email.value.trim() };
+        btn.disabled = true;
+        btn.textContent = 'Sending…';
+        ERP.api('auth.forgot', payload)
+          .then(function (data) {
+            setAlert(successEl, data && data.message
+              ? data.message
+              : 'If an account exists, a reset link has been sent.', 'success');
+            form.reset();
+          })
+          .catch(function (err) {
+            if (err && err.details && err.details.fields) {
+              showFieldErrors(err.details.fields, form);
+            } else {
+              setAlert(alertEl, (err && err.message) || 'Could not send reset link.');
+            }
+          })
+          .then(function () {
+            btn.disabled = false;
+            btn.textContent = 'Send reset link';
+          });
+      });
+    });
+
+    ERP.registerRoute('reset', function (_content, route) {
+      renderAuthView('erp-tpl-reset');
+      var form = document.getElementById('erp-reset-form');
+      var alertEl = document.getElementById('erp-reset-alert');
+      var btn = document.getElementById('erp-reset-submit');
+
+      // Prefill email + token from the URL query (email link) or from user
+      // params (e.g. deep link).
+      var qs = route && route.query ? route.query : new URLSearchParams(window.location.search || '');
+      if (qs) {
+        var emailFromUrl = qs.get('email');
+        var tokenFromUrl = qs.get('token');
+        if (emailFromUrl) form.email.value = emailFromUrl;
+        if (tokenFromUrl) form.token.value = tokenFromUrl;
       }
-      return true;
-    };
 
-    function renderLogin() {
-      // Placeholder Phase 0: real login UI comes in Phase 1a.
-      var content = document.getElementById('erp-content-root');
-      if (!content) return;
-      content.innerHTML =
-        '<div class="erp-empty-state">' +
-        '<span class="material-icons">lock</span>' +
-        '<h5 class="mt-3">Authentication not yet implemented</h5>' +
-        '<p>Phase 1a will replace this placeholder with a real login screen.<br>' +
-        'For now, the shell is served but you cannot sign in.</p></div>';
-    }
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        clearAlerts(form.parentElement);
+        showFieldErrors({}, form);
+
+        var np = form.newPassword.value;
+        var cp = form.confirmPassword.value;
+        if (np !== cp) {
+          showFieldErrors({ confirmPassword: 'Passwords do not match.' }, form);
+          return;
+        }
+
+        var payload = {
+          email: form.email.value.trim(),
+          token: form.token.value,
+          newPassword: np,
+        };
+        btn.disabled = true;
+        btn.textContent = 'Saving…';
+        ERP.api('auth.reset', payload)
+          .then(function () {
+            ERP.toast('Password updated. Please sign in with your new password.', 'success');
+            ERP.session.clear();
+            window.location.hash = '#/login';
+            render();
+          })
+          .catch(function (err) {
+            if (err && err.details && err.details.fields) {
+              showFieldErrors(err.details.fields, form);
+            } else {
+              setAlert(alertEl, (err && err.message) || 'Could not reset password.');
+            }
+          })
+          .then(function () {
+            btn.disabled = false;
+            btn.textContent = 'Set new password';
+          });
+      });
+    });
+
+    ERP.registerRoute('change-password', function (content, _route) {
+      content.innerHTML = templateHtml('erp-tpl-change');
+      var form = document.getElementById('erp-change-form');
+      var alertEl = document.getElementById('erp-change-alert');
+      var btn = document.getElementById('erp-change-submit');
+      bindPartialAffordances(content);
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        clearAlerts(form.parentElement);
+        showFieldErrors({}, form);
+
+        var np = form.newPassword.value;
+        var cp = form.confirmPassword.value;
+        if (np !== cp) {
+          showFieldErrors({ confirmPassword: 'Passwords do not match.' }, form);
+          return;
+        }
+
+        var payload = { oldPassword: form.oldPassword.value, newPassword: np };
+        btn.disabled = true;
+        btn.textContent = 'Saving…';
+        ERP.api('auth.changePassword', payload)
+          .then(function () {
+            ERP.toast('Password updated. Please sign in again.', 'success');
+            ERP.session.clear();
+            window.location.hash = '#/login';
+            render();
+          })
+          .catch(function (err) {
+            if (err && err.details && err.details.fields) {
+              showFieldErrors(err.details.fields, form);
+            } else {
+              setAlert(alertEl, (err && err.message) || 'Could not update password.');
+            }
+          })
+          .then(function () {
+            btn.disabled = false;
+            btn.textContent = 'Update password';
+          });
+      });
+    });
 
     // ---------- Bootstrap ----------
 
-    document.addEventListener('DOMContentLoaded', function () {
-      // Sidebar toggle (mobile)
+    function bindLogout() {
+      var logoutBtn = document.getElementById('erp-logout-btn');
+      if (!logoutBtn || logoutBtn.dataset.bound) return;
+      logoutBtn.dataset.bound = '1';
+      logoutBtn.addEventListener('click', function (e) {
+        e.preventDefault();
+        ERP.api('auth.logout').catch(function () {}).then(function () {
+          ERP.session.clear();
+          window.location.hash = '#/login';
+          render();
+          ERP.toast('You have been signed out.', 'secondary');
+        });
+      });
+    }
+
+    function bindSidebarToggle() {
       var toggle = document.getElementById('erp-sidebar-toggle');
       var sidebar = document.getElementById('erp-sidebar');
-      if (toggle && sidebar) {
+      if (toggle && sidebar && !toggle.dataset.bound) {
+        toggle.dataset.bound = '1';
         toggle.addEventListener('click', function () {
           sidebar.classList.toggle('open');
         });
       }
+    }
 
-      // Logout
-      var logoutBtn = document.getElementById('erp-logout-btn');
-      if (logoutBtn) {
-        logoutBtn.addEventListener('click', function (e) {
-          e.preventDefault();
-          ERP.api('auth.logout').finally(function () {
-            ERP.session.clear();
-            window.location.hash = '#/login';
+    document.addEventListener('DOMContentLoaded', function () {
+      bindSidebarToggle();
+      bindLogout();
+
+      // Auto-refresh the session bootstrap if we hold a token.
+      var token = ERP.session.get();
+      if (token) {
+        ERP.api('auth.me')
+          .then(function (data) {
+            ERP.session.setUser(data.user);
+            ERP.session.setPermissions(data.permissions || []);
+          })
+          .catch(function (err) {
+            if (err && err.code === 'UNAUTHENTICATED') {
+              ERP.session.clear();
+            }
+          })
+          .then(function () {
             render();
           });
-        });
+      } else {
+        ERP.api('system.health')
+          .then(function (info) {
+            console.info('[ERP] backend healthy', info);
+          })
+          .catch(function (err) {
+            ERP.toast('Backend unreachable: ' + (err && err.message), 'danger');
+          });
+        render();
       }
-
-      // User label in navbar
-      var user = ERP.session.getUser();
-      var email = document.getElementById('erp-user-email');
-      if (email && user && user.email) email.textContent = user.email;
-
-      // Health-check the deployment so the operator knows the shell is wired up.
-      ERP.api('system.health')
-        .then(function (info) {
-          console.info('[ERP] backend healthy', info);
-        })
-        .catch(function (err) {
-          ERP.toast('Backend unreachable: ' + (err && err.message), 'danger');
-        });
-
-      render();
     });
   })();
 </script>
