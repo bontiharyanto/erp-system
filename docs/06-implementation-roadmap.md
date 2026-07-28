@@ -80,21 +80,23 @@ Tasks:
 - [x] Auto-created Drive folder per employee under `<root>/employees/<employeeNumber>`
 - [ ] Manual test: CRUD employee, filter, search, department transfer (**pending user validation**)
 
-### 12.5 Phase 1c — Client & Project (Weeks 6–7)
+### 12.5 Phase 1c — Client & Project (Weeks 6–7) ✅ DONE
 
 Tasks:
-- [ ] `ClientRepository`, `ClientService`, `ClientController`, `ClientValidator`
-- [ ] UI Client: List + Form
-- [ ] `ProjectRepository`, `MilestoneRepository`
-- [ ] `ProjectService`, `ProjectValidator`
-- [ ] `ProjectController`
-- [ ] Auto-generate projectNumber (`PRJ-YYYY-NNNN` dengan LockService untuk sequence)
-- [ ] Drive folder auto-create per project
-- [ ] UI Project: List, Form (multi-step: Info → Timeline → Milestones)
-- [ ] UI Project Detail (tabbed): Overview, Milestones (Team/Budget/Expenses tabs placeholder)
-- [ ] Milestone CRUD + completion tracking
-- [ ] Project progress auto-calc dari milestones
-- [ ] Manual test: create project, milestones, mark complete, check progress
+- [x] `ClientRepository`, `ClientService`, `ClientController`, `ClientValidator` (6 RPC routes)
+- [x] UI Client: List (search + industry filter) + Form modal
+- [x] `ProjectRepository`, `MilestoneRepository` (with by-project cache index)
+- [x] `ProjectService`, `MilestoneService` (progress auto-recompute after every milestone mutation)
+- [x] `ProjectValidator`, `MilestoneValidator`
+- [x] `ProjectController` (13 routes: 7 project + 6 milestone)
+- [x] Auto-generate `projectNumber` (`PRJ-YYYY-####` via IdGenerator.nextSequential + LockHelper.withLock)
+- [x] Drive folder auto-create per project (`<root>/projects/<PRJ-####> - <Client> - <Name>/{contracts,receipts,photos,reports}`)
+- [x] UI Project: List (5 filters), Form (multi-step wizard: Info → Timeline → Milestones), Detail (tabbed)
+- [x] UI Project Detail: Overview + Milestones (Team/Budget/Expenses tabs shown as placeholders — enabled in Phase 1d/1e)
+- [x] Milestone CRUD + one-click "Complete" (auto-stamps `completedAt`)
+- [x] Project progress auto-calc from milestones (weighted average when weights are set, evenly averaged otherwise)
+- [x] Referential integrity: client cannot be deactivated while any project references it
+- [ ] Manual test: create project, milestones, mark complete, check progress (**pending user validation**)
 
 ### 12.6 Phase 1d — Assignment Engine (Weeks 8–9)
 
