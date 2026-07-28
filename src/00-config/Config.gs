@@ -18,7 +18,7 @@ const Config = Object.freeze({
    * @todo Replace after running OnInstall.setupSpreadsheet() for the first time.
    *       The install script prints the ID; paste it here and redeploy.
    */
-  SPREADSHEET_ID: '1IGKDzh_3tuw2Erwk-61SwJI7sERKTQRKOZqZ-B3Wpol',
+  SPREADSHEET_ID: '1IGKDzh_3tuw2Erwk-61SwJI7sERKTQRKOZqZ-B3WpoI',
 
   /**
    * Drive folder where per-project subfolders (contracts, receipts, photos) live.
