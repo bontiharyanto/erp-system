@@ -18,13 +18,13 @@ const Config = Object.freeze({
    * @todo Replace after running OnInstall.setupSpreadsheet() for the first time.
    *       The install script prints the ID; paste it here and redeploy.
    */
-  SPREADSHEET_ID: 'REPLACE_WITH_PRIMARY_SPREADSHEET_ID',
+  SPREADSHEET_ID: '1IGKDzh_3tuw2Erwk-61SwJI7sERKTQRKOZqZ-B3Wpol',
 
   /**
    * Drive folder where per-project subfolders (contracts, receipts, photos) live.
    * @todo Replace after running OnInstall.setupDriveRoot() for the first time.
    */
-  DRIVE_ROOT_FOLDER_ID: 'REPLACE_WITH_DRIVE_ROOT_FOLDER_ID',
+  DRIVE_ROOT_FOLDER_ID: '1PMygBRanFnnGBwfo7YWHpawyLIh6Q0An',
 
   /** Default locale + timezone. */
   DEFAULT_LOCALE: 'id-ID',
