@@ -1,0 +1,188 @@
+<script>
+  /**
+   * Settings module — CRUD for Departments and Positions.
+   * Registers the 'settings' route into ERP.routes.
+   * Admin-only UI; the server enforces via PermissionService.
+   */
+  (function () {
+    'use strict';
+
+    if (!window.ERP) return;
+
+    var STATE = { departments: [], positions: [], modal: null };
+
+    function rowHtml(kind, r) {
+      var actions =
+        '<button class="btn btn-sm btn-outline-secondary me-1" data-action="edit" title="Edit">' +
+        '<span class="material-icons" style="font-size:16px;">edit</span></button>' +
+        '<button class="btn btn-sm btn-outline-danger" data-action="delete" title="Delete">' +
+        '<span class="material-icons" style="font-size:16px;">delete</span></button>';
+
+      if (kind === 'department') {
+        return (
+          '<tr data-id="' + ERP.escapeHtml(r.id) + '">' +
+            '<td><code class="small">' + ERP.escapeHtml(r.code || '') + '</code></td>' +
+            '<td>' + ERP.escapeHtml(r.name || '') + '</td>' +
+            '<td class="text-end">' + actions + '</td>' +
+          '</tr>'
+        );
+      }
+      return (
+        '<tr data-id="' + ERP.escapeHtml(r.id) + '">' +
+          '<td><code class="small">' + ERP.escapeHtml(r.code || '') + '</code></td>' +
+          '<td>' + ERP.escapeHtml(r.name || '') + '</td>' +
+          '<td><span class="badge text-bg-light border">' + ERP.escapeHtml(r.level || '—') + '</span></td>' +
+          '<td class="text-end">' + actions + '</td>' +
+        '</tr>'
+      );
+    }
+
+    function renderDeptTable() {
+      var tbody = document.getElementById('erp-dept-tbody');
+      if (!tbody) return;
+      if (!STATE.departments.length) {
+        tbody.innerHTML = '<tr><td colspan="3" class="text-center text-muted py-4">No departments yet.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = STATE.departments.map(function (d) { return rowHtml('department', d); }).join('');
+    }
+
+    function renderPosTable() {
+      var tbody = document.getElementById('erp-pos-tbody');
+      if (!tbody) return;
+      if (!STATE.positions.length) {
+        tbody.innerHTML = '<tr><td colspan="4" class="text-center text-muted py-4">No positions yet.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = STATE.positions.map(function (p) { return rowHtml('position', p); }).join('');
+    }
+
+    function loadDepts() {
+      return ERP.api('department.list', {})
+        .then(function (rows) { STATE.departments = rows || []; renderDeptTable(); });
+    }
+
+    function loadPositions() {
+      return ERP.api('position.list', {})
+        .then(function (rows) { STATE.positions = rows || []; renderPosTable(); });
+    }
+
+    function openModal(kind, record) {
+      var form = document.getElementById('erp-master-form');
+      var title = document.getElementById('erp-master-modal-title');
+      var levelWrap = document.getElementById('erp-master-level-wrap');
+      form.reset();
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      document.getElementById('erp-master-alert').classList.add('d-none');
+
+      document.getElementById('erp-master-kind').value = kind;
+      if (kind === 'department') {
+        title.textContent = record ? 'Edit department' : 'New department';
+        levelWrap.hidden = true;
+      } else {
+        title.textContent = record ? 'Edit position' : 'New position';
+        levelWrap.hidden = false;
+      }
+
+      if (record) {
+        form.id.value = record.id;
+        form.code.value = record.code || '';
+        form.code.readOnly = true; // code is a stable natural key
+        form.name.value = record.name || '';
+        if (kind === 'position') form.level.value = record.level || '';
+      } else {
+        form.id.value = '';
+        form.code.readOnly = false;
+      }
+
+      if (!STATE.modal) {
+        STATE.modal = new bootstrap.Modal(document.getElementById('erp-master-modal'));
+      }
+      STATE.modal.show();
+    }
+
+    function submitForm(e) {
+      e.preventDefault();
+      var form = e.currentTarget;
+      var kind = form._kind.value;
+      var alertEl = document.getElementById('erp-master-alert');
+      var btn = document.getElementById('erp-master-save');
+
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      alertEl.classList.add('d-none');
+      alertEl.textContent = '';
+
+      var payload = {
+        code: form.code.value.trim().toUpperCase(),
+        name: form.name.value.trim(),
+      };
+      if (kind === 'position') payload.level = form.level.value || '';
+      var id = form.id.value;
+      if (id) payload.id = id;
+      var action = kind + (id ? '.update' : '.create');
+
+      btn.disabled = true;
+      btn.textContent = 'Saving…';
+
+      ERP.api(action, payload)
+        .then(function () {
+          STATE.modal.hide();
+          ERP.toast(kind === 'department' ? 'Department saved.' : 'Position saved.', 'success');
+          return kind === 'department' ? loadDepts() : loadPositions();
+        })
+        .catch(function (err) {
+          if (err && err.details && err.details.fields) {
+            Object.keys(err.details.fields).forEach(function (name) {
+              var slot = form.querySelector('[data-field-error="' + name + '"]');
+              if (slot) slot.textContent = err.details.fields[name];
+            });
+          } else {
+            alertEl.textContent = (err && err.message) || 'Save failed.';
+            alertEl.classList.remove('d-none');
+          }
+        })
+        .then(function () {
+          btn.disabled = false;
+          btn.textContent = 'Save';
+        });
+    }
+
+    function handleAction(kind, e) {
+      var btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      var tr = btn.closest('tr[data-id]');
+      if (!tr) return;
+      var id = tr.getAttribute('data-id');
+      var list = kind === 'department' ? STATE.departments : STATE.positions;
+      var row = list.find(function (r) { return r.id === id; });
+      if (!row) return;
+
+      if (btn.getAttribute('data-action') === 'edit') {
+        openModal(kind, row);
+      } else if (btn.getAttribute('data-action') === 'delete') {
+        if (!confirm('Delete ' + kind + ' "' + row.name + '"?')) return;
+        ERP.api(kind + '.delete', { id: id })
+          .then(function () {
+            ERP.toast(kind.charAt(0).toUpperCase() + kind.slice(1) + ' deleted.', 'success');
+            return kind === 'department' ? loadDepts() : loadPositions();
+          })
+          .catch(function (err) {
+            ERP.toast((err && err.message) || 'Delete failed.', 'danger');
+          });
+      }
+    }
+
+    ERP.registerRoute('settings', function (content) {
+      content.innerHTML = document.getElementById('erp-tpl-settings').innerHTML;
+
+      document.getElementById('erp-dept-new-btn').addEventListener('click', function () { openModal('department', null); });
+      document.getElementById('erp-pos-new-btn').addEventListener('click', function () { openModal('position', null); });
+      document.getElementById('erp-master-form').addEventListener('submit', submitForm);
+      document.getElementById('erp-dept-tbody').addEventListener('click', function (e) { handleAction('department', e); });
+      document.getElementById('erp-pos-tbody').addEventListener('click', function (e) { handleAction('position', e); });
+
+      loadDepts();
+      loadPositions();
+    });
+  })();
+</script>

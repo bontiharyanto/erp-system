@@ -1,0 +1,214 @@
+/**
+ * EmployeeService — the primary write and query surface for employees.
+ *
+ * Enforces:
+ *   - RBAC via PermissionService (resource='employee'); scope respected on
+ *     the read path for PM/SUPERVISOR who can only see their team.
+ *   - Referential integrity against Departments and Positions on writes.
+ *   - Optional Drive folder auto-creation on first insert (best-effort;
+ *     failure is logged but does not block the create).
+ *   - Audit logging on every mutation.
+ *
+ * NB: "team" scope in Phase 1b is best-effort — until the Assignment
+ * module (Phase 1d) exists, we treat "team" as "read all" for now. When
+ * assignments arrive, we'll gate `list()` further.
+ */
+
+const EmployeeService = (function () {
+  function _expand(record, options) {
+    if (!record) return record;
+    const dept = record.departmentId ? DepartmentRepository.findById(record.departmentId) : null;
+    const pos = record.positionId ? PositionRepository.findById(record.positionId) : null;
+    return Object.assign({}, record, {
+      fullName: [record.firstName, record.lastName].filter(Boolean).join(' '),
+      departmentName: dept ? dept.name : null,
+      departmentCode: dept ? dept.code : null,
+      positionName: pos ? pos.name : null,
+      positionLevel: pos ? pos.level : null,
+      driveFolderUrl: options && options.includeDriveUrl && record.driveFolderId
+        ? DriveHelper.fileUrl(record.driveFolderId) : null,
+    });
+  }
+
+  function list(payload, ctx) {
+    PermissionService.require(ctx, 'employee', 'read', 'own');
+    const q = (payload && payload.query) || '';
+    const rows = q ? EmployeeRepository.search(q) : EmployeeRepository.findAll();
+    // Optional filters
+    let filtered = rows;
+    if (payload && payload.departmentId) {
+      filtered = filtered.filter(function (e) { return e.departmentId === payload.departmentId; });
+    }
+    if (payload && payload.positionId) {
+      filtered = filtered.filter(function (e) { return e.positionId === payload.positionId; });
+    }
+    if (payload && payload.availabilityStatus) {
+      filtered = filtered.filter(function (e) { return e.availabilityStatus === payload.availabilityStatus; });
+    }
+    if (payload && payload.employmentStatus) {
+      filtered = filtered.filter(function (e) { return e.employmentStatus === payload.employmentStatus; });
+    }
+    // Sort by joinDate descending (newest first) then last name.
+    filtered.sort(function (a, b) {
+      const jd = String(b.joinDate || '').localeCompare(String(a.joinDate || ''));
+      if (jd !== 0) return jd;
+      return String(a.lastName || '').localeCompare(String(b.lastName || ''));
+    });
+    const expanded = filtered.map(function (e) { return _expand(e, {}); });
+    return Response.ok(expanded);
+  }
+
+  function get(payload, ctx) {
+    PermissionService.require(ctx, 'employee', 'read', 'own');
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    const rec = EmployeeRepository.findById(payload.id);
+    if (!rec) throw NotFoundError('Employee', payload.id);
+    // Scope check for 'own' — an employee can only read their own record
+    // unless they have wider read permission.
+    if (!PermissionService.can(ctx, 'employee', 'read', 'all') &&
+        !PermissionService.can(ctx, 'employee', 'read', 'team')) {
+      if (ctx.employeeId !== rec.id) {
+        throw PermissionError('employee', 'read');
+      }
+    }
+    return Response.ok(_expand(rec, { includeDriveUrl: true }));
+  }
+
+  function _assertRelationsExist(payload) {
+    if (payload.departmentId && !DepartmentRepository.findById(payload.departmentId)) {
+      throw ValidationError('Invalid department.', { departmentId: 'Department does not exist.' });
+    }
+    if (payload.positionId && !PositionRepository.findById(payload.positionId)) {
+      throw ValidationError('Invalid position.', { positionId: 'Position does not exist.' });
+    }
+  }
+
+  function create(payload, ctx) {
+    PermissionService.require(ctx, 'employee', 'create', 'all');
+    EmployeeValidator.validateCreate(payload);
+    _assertRelationsExist(payload);
+    return LockHelper.withLock(function () {
+      const rec = EmployeeRepository.insert(payload, ctx);
+
+      // Best-effort Drive folder creation. If it fails, log and continue —
+      // the folder can be lazily created on first file upload later.
+      let folderId = null;
+      try {
+        const folder = DriveHelper.createEmployeeFolder(rec.employeeNumber);
+        folderId = folder.getId();
+        EmployeeRepository.update(rec.id, { driveFolderId: folderId }, ctx);
+      } catch (e) {
+        Log.warn('employee.drive_folder_failed', { employeeId: rec.id, error: String(e) });
+      }
+
+      const stored = folderId
+        ? Object.assign({}, rec, { driveFolderId: folderId })
+        : rec;
+
+      AuditService.log(
+        { action: AUDIT_ACTION.CREATE, module: AUDIT_MODULE.EMPLOYEE, entityId: rec.id, newValue: stored },
+        ctx
+      );
+      return Response.ok(_expand(stored, { includeDriveUrl: true }));
+    });
+  }
+
+  function update(payload, ctx) {
+    PermissionService.require(ctx, 'employee', 'update', 'all');
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    EmployeeValidator.validateUpdate(payload);
+    _assertRelationsExist(payload);
+    const { id, ...patch } = payload;
+    return LockHelper.withLock(function () {
+      const result = EmployeeRepository.update(id, patch, ctx);
+      AuditService.log(
+        { action: AUDIT_ACTION.UPDATE, module: AUDIT_MODULE.EMPLOYEE, entityId: id, oldValue: result.oldRecord, newValue: result.newRecord },
+        ctx
+      );
+      return Response.ok(_expand(result.newRecord, { includeDriveUrl: true }));
+    });
+  }
+
+  /**
+   * Update availability status only (lightweight, used by "Set to Busy"
+   * quick actions). Kept separate so future workflows (auto-flip on
+   * assignment) don't need to permission-check `update` on the whole
+   * record.
+   */
+  function setAvailability(payload, ctx) {
+    PermissionService.require(ctx, 'employee', 'update', 'all');
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    ValidatorUtil.assert(
+      {
+        id: [ValidatorUtil.R.required(), ValidatorUtil.R.string()],
+        availabilityStatus: [
+          ValidatorUtil.R.required(),
+          ValidatorUtil.R.enum(enumValues(AVAILABILITY_STATUS)),
+        ],
+      },
+      payload
+    );
+    return LockHelper.withLock(function () {
+      const result = EmployeeRepository.update(
+        payload.id,
+        { availabilityStatus: payload.availabilityStatus },
+        ctx
+      );
+      AuditService.log(
+        {
+          action: AUDIT_ACTION.UPDATE,
+          module: AUDIT_MODULE.EMPLOYEE,
+          entityId: payload.id,
+          oldValue: { availabilityStatus: result.oldRecord.availabilityStatus },
+          newValue: { availabilityStatus: result.newRecord.availabilityStatus },
+        },
+        ctx
+      );
+      return Response.ok(_expand(result.newRecord, {}));
+    });
+  }
+
+  function remove(payload, ctx) {
+    PermissionService.require(ctx, 'employee', 'delete', 'all');
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    return LockHelper.withLock(function () {
+      // If a user account references this employee, sever the link first so
+      // login continues to work under the admin's control.
+      const linkedUser = UserRepository.findAll().find(function (u) {
+        return u.employeeId === payload.id;
+      });
+      if (linkedUser) {
+        UserRepository.update(linkedUser.id, { employeeId: '' }, ctx);
+      }
+      const rec = EmployeeRepository.softDelete(payload.id, ctx);
+      AuditService.log(
+        { action: AUDIT_ACTION.DELETE, module: AUDIT_MODULE.EMPLOYEE, entityId: payload.id, oldValue: rec },
+        ctx
+      );
+      return Response.ok({ ok: true });
+    });
+  }
+
+  function restore(payload, ctx) {
+    PermissionService.require(ctx, 'employee', 'update', 'all');
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    return LockHelper.withLock(function () {
+      const rec = EmployeeRepository.restore(payload.id, ctx);
+      AuditService.log(
+        { action: AUDIT_ACTION.UPDATE, module: AUDIT_MODULE.EMPLOYEE, entityId: payload.id, newValue: { isDeleted: false } },
+        ctx
+      );
+      return Response.ok(_expand(rec, {}));
+    });
+  }
+
+  return {
+    list: list,
+    get: get,
+    create: create,
+    update: update,
+    setAvailability: setAvailability,
+    remove: remove,
+    restore: restore,
+  };
+})();

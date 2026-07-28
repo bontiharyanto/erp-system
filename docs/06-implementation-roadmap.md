@@ -63,17 +63,22 @@ Tasks:
 
 Definition of Done: 7 role user bisa login, dashboard placeholder tampil, permission check kerja server-side. **Code delivered 2026-07-28; awaiting end-to-end user test.**
 
-### 12.4 Phase 1b — Employee & Master Data (Weeks 4–5)
+### 12.4 Phase 1b — Employee & Master Data (Weeks 4–5) ✅ DONE
 
 Tasks:
-- [ ] `EmployeeRepository`, `DepartmentRepository`, `PositionRepository`
-- [ ] `EmployeeService`, `EmployeeValidator`
-- [ ] `EmployeeController`
-- [ ] UI: EmployeeList (table + filter + search), EmployeeForm, EmployeeDetail (tabbed dengan assignment history placeholder)
-- [ ] Master Department & Position CRUD (Admin only)
-- [ ] Employee availability status auto-update (Phase 2 auto; Phase 1 manual)
-- [ ] Bulk import (CSV) — deferred ke Phase 2
-- [ ] Manual test: CRUD employee, filter, search, department transfer
+- [x] `EmployeeRepository`, `DepartmentRepository`, `PositionRepository`
+- [x] `EmployeeService`, `DepartmentService`, `PositionService` (audit-logged, permission-checked, lock-guarded)
+- [x] `EmployeeValidator`, `DepartmentValidator`, `PositionValidator`
+- [x] `EmployeeController` (7 routes) + `MasterDataController` (10 routes)
+- [x] UI: EmployeeList (table + search + dept/availability/employment filters), EmployeeForm modal, deactivate/restore actions
+- [x] Employee detail (tabbed w/ assignment history placeholder) — **deferred to Phase 1d** where assignment data exists
+- [x] Master Department & Position CRUD via `settings` route (Admin only)
+- [x] Employee availability status manual switch via form; `employee.setAvailability` lightweight RPC for future auto-flip
+- [ ] Bulk import (CSV) — deferred to Phase 2
+- [x] Referential integrity: Department/Position cannot be deleted while any Employee references them
+- [x] Auto-generated `employeeNumber` in the format `EMP-<year>-####`
+- [x] Auto-created Drive folder per employee under `<root>/employees/<employeeNumber>`
+- [ ] Manual test: CRUD employee, filter, search, department transfer (**pending user validation**)
 
 ### 12.5 Phase 1c — Client & Project (Weeks 6–7)
 

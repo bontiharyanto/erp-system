@@ -1,0 +1,112 @@
+<div class="mb-3">
+  <h4 class="mb-1">Settings</h4>
+  <p class="text-muted small mb-0">Master data used across the ERP. Only administrators can modify these.</p>
+</div>
+
+<ul class="nav nav-tabs" id="erp-settings-tabs" role="tablist">
+  <li class="nav-item" role="presentation">
+    <button class="nav-link active" data-bs-toggle="tab" data-bs-target="#erp-tab-depts" type="button" role="tab">
+      <span class="material-icons align-middle me-1" style="font-size:18px;">business</span>Departments
+    </button>
+  </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link" data-bs-toggle="tab" data-bs-target="#erp-tab-positions" type="button" role="tab">
+      <span class="material-icons align-middle me-1" style="font-size:18px;">work</span>Positions
+    </button>
+  </li>
+</ul>
+
+<div class="tab-content pt-3">
+  <div class="tab-pane fade show active" id="erp-tab-depts" role="tabpanel">
+    <div class="d-flex align-items-center justify-content-between mb-3">
+      <div class="text-muted small">Logical grouping of employees — Engineering, Finance, PM, etc.</div>
+      <button class="btn btn-primary btn-sm" id="erp-dept-new-btn">
+        <span class="material-icons align-middle me-1" style="font-size:16px;">add</span>New department
+      </button>
+    </div>
+    <div class="card">
+      <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0" id="erp-dept-table">
+          <thead class="table-light">
+            <tr>
+              <th style="width:120px;">Code</th>
+              <th>Name</th>
+              <th style="width:120px;" class="text-end">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="erp-dept-tbody">
+            <tr><td colspan="3" class="text-center text-muted py-4">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="tab-pane fade" id="erp-tab-positions" role="tabpanel">
+    <div class="d-flex align-items-center justify-content-between mb-3">
+      <div class="text-muted small">Job titles — Senior Engineer, PM, DevOps, etc.</div>
+      <button class="btn btn-primary btn-sm" id="erp-pos-new-btn">
+        <span class="material-icons align-middle me-1" style="font-size:16px;">add</span>New position
+      </button>
+    </div>
+    <div class="card">
+      <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0" id="erp-pos-table">
+          <thead class="table-light">
+            <tr>
+              <th style="width:140px;">Code</th>
+              <th>Name</th>
+              <th style="width:120px;">Level</th>
+              <th style="width:120px;" class="text-end">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="erp-pos-tbody">
+            <tr><td colspan="4" class="text-center text-muted py-4">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal fade" tabindex="-1" id="erp-master-modal" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="erp-master-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title" id="erp-master-modal-title">Item</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" name="id" id="erp-master-id" />
+        <input type="hidden" name="_kind" id="erp-master-kind" />
+        <div class="alert alert-danger d-none" id="erp-master-alert" role="alert"></div>
+
+        <div class="mb-3">
+          <label class="form-label">Code <span class="text-danger">*</span></label>
+          <input type="text" class="form-control text-uppercase" name="code" required
+            pattern="^[A-Z][A-Z0-9_]{1,19}$" maxlength="20" />
+          <div class="form-text">2–20 chars: uppercase letters, digits, underscore. Start with a letter.</div>
+          <div class="invalid-feedback d-block" data-field-error="code"></div>
+        </div>
+        <div class="mb-3">
+          <label class="form-label">Name <span class="text-danger">*</span></label>
+          <input type="text" class="form-control" name="name" required maxlength="100" />
+          <div class="invalid-feedback d-block" data-field-error="name"></div>
+        </div>
+
+        <div class="mb-3" id="erp-master-level-wrap" hidden>
+          <label class="form-label">Level</label>
+          <select class="form-select" name="level">
+            <option value="">—</option>
+            <option>Junior</option><option>Mid</option><option>Senior</option>
+            <option>Lead</option><option>Head</option><option>Executive</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="erp-master-save">Save</button>
+      </div>
+    </form>
+  </div>
+</div>
