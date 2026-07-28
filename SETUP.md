@@ -234,6 +234,7 @@ In the Apps Script editor, **Deploy → Manage deployments → Edit → Version 
   - `ALLOCATION_OVER_100` — employee already at N% during the window; adding this pushes them over 100%
   - `DUPLICATE_ROLE` — same employee already has an active assignment on this project + role in the same window
   - `OUTSIDE_PROJECT_WINDOW` — assignment dates fall outside the parent project's dates
+  - `SINGLE_PROJECT_VIOLATION` — role is not in `Config.MULTI_PROJECT_ROLES` (default: `ProjectManager`, `OperationManager`) and the employee already has an active assignment on another project in the overlap window; matches "1 project at a time for line staff" — transfers stay explicit (complete/cancel the old assignment, then create the new one)
 - **Historical assignments preserved**: `assignment.cancel` is a status transition to `Cancelled`, not a soft delete. The row stays visible under the "History" section on the employee timeline and the "Cancelled" filter on the by-project view. `assignment.complete` behaves the same way for the `Completed` status.
 - **Bulk create**: staff a whole team on a project in one lock window — one shared role/allocation/date range applied to N selected employees; per-employee warnings are returned in a keyed map so the UI can show a per-row summary.
 - **Audit log with field diff**: `AuditService.log` records both `oldValue` and `newValue` on update plus a computed `diff`, so anyone reading the AuditLogs sheet can reconstruct exactly which columns changed and when.

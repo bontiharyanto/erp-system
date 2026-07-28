@@ -126,6 +126,43 @@ const AssignmentService = (function () {
       }
     }
 
+    // Single-project policy — for roles NOT in Config.MULTI_PROJECT_ROLES
+    // (i.e. everyone except PM / OperationManager by default), warn if the
+    // employee is already active on any other project in the overlap
+    // window. Company practice is 1 project at a time for line staff, with
+    // switching handled as an explicit action; this surfaces the conflict
+    // so the caller can back out or knowingly override.
+    const multiOk = (Config.MULTI_PROJECT_ROLES || []).indexOf(payload.role) !== -1;
+    if (!multiOk) {
+      const otherProjectActive = overlaps.filter(function (a) {
+        return a.projectId !== payload.projectId;
+      });
+      if (otherProjectActive.length) {
+        const conflicts = otherProjectActive.map(function (a) {
+          const p = ProjectRepository.findById(a.projectId);
+          return {
+            id: a.id,
+            projectId: a.projectId,
+            projectName: p ? p.name : null,
+            projectNumber: p ? p.projectNumber : null,
+            role: a.role,
+            startDate: a.startDate,
+            endDate: a.endDate,
+          };
+        });
+        warnings.push({
+          code: 'SINGLE_PROJECT_VIOLATION',
+          message: 'This employee is already on ' + conflicts.length +
+            ' other active project' + (conflicts.length === 1 ? '' : 's') +
+            ' in this window. Company policy is 1 project at a time for ' +
+            payload.role + ' — cancel or complete the existing assignment ' +
+            'first if you\'re transferring them.',
+          role: payload.role,
+          conflicts: conflicts,
+        });
+      }
+    }
+
     return warnings;
   }
 
