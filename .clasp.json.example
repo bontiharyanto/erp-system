@@ -25,12 +25,22 @@
     "src/03-repositories/RoleRepository.gs",
     "src/03-repositories/PermissionRepository.gs",
     "src/03-repositories/AuditLogRepository.gs",
+    "src/03-repositories/DepartmentRepository.gs",
+    "src/03-repositories/PositionRepository.gs",
+    "src/03-repositories/EmployeeRepository.gs",
     "src/04-services/AuditService.gs",
     "src/04-services/PermissionService.gs",
     "src/04-services/EmailService.gs",
     "src/04-services/AuthService.gs",
+    "src/04-services/DepartmentService.gs",
+    "src/04-services/PositionService.gs",
+    "src/04-services/EmployeeService.gs",
     "src/05-validators/AuthValidator.gs",
+    "src/05-validators/MasterDataValidator.gs",
+    "src/05-validators/EmployeeValidator.gs",
     "src/06-controllers/AuthController.gs",
+    "src/06-controllers/MasterDataController.gs",
+    "src/06-controllers/EmployeeController.gs",
     "src/07-triggers/OnInstall.gs"
   ]
 }

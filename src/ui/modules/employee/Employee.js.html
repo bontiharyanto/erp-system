@@ -1,0 +1,320 @@
+<script>
+  /**
+   * Employee module — list, create, edit, deactivate.
+   * Registers the 'employees' route into ERP.routes.
+   */
+  (function () {
+    'use strict';
+
+    if (!window.ERP) return;
+
+    var STATE = {
+      rows: [],
+      departments: [],
+      positions: [],
+      filters: { query: '', departmentId: '', availabilityStatus: '', employmentStatus: '' },
+      modal: null,
+    };
+
+    var AVAIL_BADGES = {
+      Available: 'success',
+      Busy: 'warning',
+      OnLeave: 'info',
+      Unavailable: 'secondary',
+    };
+
+    function fmt(v, fallback) {
+      return v == null || v === '' ? (fallback || '—') : ERP.escapeHtml(v);
+    }
+
+    function fmtSkills(arr) {
+      if (!Array.isArray(arr) || !arr.length) return '';
+      return arr
+        .map(function (s) { return '<span class="badge text-bg-light border me-1">' + ERP.escapeHtml(s) + '</span>'; })
+        .join('');
+    }
+
+    function csvToArray(str) {
+      if (!str) return [];
+      return String(str)
+        .split(',')
+        .map(function (s) { return s.trim(); })
+        .filter(Boolean);
+    }
+
+    function arrayToCsv(arr) {
+      if (!Array.isArray(arr)) return '';
+      return arr.join(', ');
+    }
+
+    function renderTable() {
+      var tbody = document.getElementById('erp-emp-tbody');
+      var footer = document.getElementById('erp-emp-footer');
+      if (!tbody) return;
+
+      if (!STATE.rows.length) {
+        tbody.innerHTML =
+          '<tr><td colspan="7" class="text-center text-muted py-5">' +
+          '<span class="material-icons d-block mb-2" style="font-size:36px;">group_off</span>' +
+          'No employees match the current filters.</td></tr>';
+        if (footer) footer.textContent = '0 employees';
+        return;
+      }
+
+      var html = STATE.rows.map(function (e) {
+        var badge = AVAIL_BADGES[e.availabilityStatus] || 'secondary';
+        return (
+          '<tr data-id="' + ERP.escapeHtml(e.id) + '">' +
+            '<td><code class="small">' + fmt(e.employeeNumber) + '</code></td>' +
+            '<td><div class="fw-medium">' + fmt(e.fullName) + '</div>' +
+              (e.phone ? '<div class="text-muted small">' + fmt(e.phone) + '</div>' : '') +
+            '</td>' +
+            '<td>' + fmt(e.email) + '</td>' +
+            '<td>' + fmt(e.departmentName) +
+              (e.departmentCode ? ' <span class="text-muted small">(' + fmt(e.departmentCode) + ')</span>' : '') +
+            '</td>' +
+            '<td>' + fmt(e.positionName) +
+              (e.positionLevel ? ' <span class="text-muted small">· ' + fmt(e.positionLevel) + '</span>' : '') +
+            '</td>' +
+            '<td><span class="badge text-bg-' + badge + '">' + fmt(e.availabilityStatus) + '</span></td>' +
+            '<td class="text-end">' +
+              '<button type="button" class="btn btn-sm btn-outline-secondary me-1" data-action="edit" title="Edit">' +
+                '<span class="material-icons" style="font-size:16px;">edit</span></button>' +
+              '<button type="button" class="btn btn-sm btn-outline-danger" data-action="delete" title="Deactivate">' +
+                '<span class="material-icons" style="font-size:16px;">person_off</span></button>' +
+            '</td>' +
+          '</tr>'
+        );
+      }).join('');
+      tbody.innerHTML = html;
+      if (footer) footer.textContent = STATE.rows.length + ' employee' + (STATE.rows.length === 1 ? '' : 's');
+    }
+
+    function loadRows() {
+      var tbody = document.getElementById('erp-emp-tbody');
+      if (tbody) {
+        tbody.innerHTML =
+          '<tr><td colspan="7" class="text-center text-muted py-4">' +
+          '<div class="spinner-border spinner-border-sm me-2"></div>Loading…</td></tr>';
+      }
+      var payload = {
+        query: STATE.filters.query || undefined,
+        departmentId: STATE.filters.departmentId || undefined,
+        availabilityStatus: STATE.filters.availabilityStatus || undefined,
+        employmentStatus: STATE.filters.employmentStatus || undefined,
+      };
+      return ERP.api('employee.list', payload)
+        .then(function (rows) {
+          STATE.rows = rows || [];
+          renderTable();
+        })
+        .catch(function (err) {
+          if (tbody) {
+            tbody.innerHTML =
+              '<tr><td colspan="7" class="text-danger text-center py-4">' +
+              ERP.escapeHtml((err && err.message) || 'Failed to load.') +
+              '</td></tr>';
+          }
+        });
+    }
+
+    function loadRefData() {
+      return Promise.all([
+        ERP.api('department.list', {}).catch(function () { return []; }),
+        ERP.api('position.list', {}).catch(function () { return []; }),
+      ]).then(function (results) {
+        STATE.departments = results[0] || [];
+        STATE.positions = results[1] || [];
+        populateFilterDropdowns();
+      });
+    }
+
+    function populateFilterDropdowns() {
+      var filterDept = document.getElementById('erp-emp-filter-dept');
+      if (filterDept) {
+        filterDept.innerHTML = '<option value="">All departments</option>' +
+          STATE.departments.map(function (d) {
+            return '<option value="' + ERP.escapeHtml(d.id) + '">' + ERP.escapeHtml(d.name) + '</option>';
+          }).join('');
+      }
+
+      var formDept = document.getElementById('erp-emp-form-dept');
+      if (formDept) {
+        formDept.innerHTML = '<option value="">Select department…</option>' +
+          STATE.departments.map(function (d) {
+            return '<option value="' + ERP.escapeHtml(d.id) + '">' + ERP.escapeHtml(d.name) +
+              ' (' + ERP.escapeHtml(d.code) + ')</option>';
+          }).join('');
+      }
+
+      var formPos = document.getElementById('erp-emp-form-pos');
+      if (formPos) {
+        formPos.innerHTML = '<option value="">Select position…</option>' +
+          STATE.positions.map(function (p) {
+            return '<option value="' + ERP.escapeHtml(p.id) + '">' + ERP.escapeHtml(p.name) +
+              (p.level ? ' · ' + ERP.escapeHtml(p.level) : '') + '</option>';
+          }).join('');
+      }
+    }
+
+    function openModal(record) {
+      var form = document.getElementById('erp-emp-form');
+      var title = document.getElementById('erp-emp-modal-title');
+      var meta = document.getElementById('erp-emp-meta');
+      form.reset();
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      document.getElementById('erp-emp-alert').classList.add('d-none');
+
+      if (record) {
+        title.textContent = 'Edit employee';
+        form.id.value = record.id || '';
+        form.firstName.value = record.firstName || '';
+        form.lastName.value = record.lastName || '';
+        form.email.value = record.email || '';
+        form.phone.value = record.phone || '';
+        form.departmentId.value = record.departmentId || '';
+        form.positionId.value = record.positionId || '';
+        form.joinDate.value = record.joinDate || '';
+        form.employmentStatus.value = record.employmentStatus || 'Permanent';
+        form.availabilityStatus.value = record.availabilityStatus || 'Available';
+        form.skills.value = arrayToCsv(record.skills);
+        form.certificates.value = arrayToCsv(record.certificates);
+        form.emergencyContactName.value = record.emergencyContactName || '';
+        form.emergencyContactPhone.value = record.emergencyContactPhone || '';
+        form.notes.value = record.notes || '';
+        meta.textContent = record.employeeNumber ? '#' + record.employeeNumber : '';
+      } else {
+        title.textContent = 'New employee';
+        form.id.value = '';
+        form.employmentStatus.value = 'Permanent';
+        form.availabilityStatus.value = 'Available';
+        meta.textContent = '';
+      }
+
+      if (!STATE.modal) {
+        STATE.modal = new bootstrap.Modal(document.getElementById('erp-emp-modal'));
+      }
+      STATE.modal.show();
+    }
+
+    function submitForm(e) {
+      e.preventDefault();
+      var form = e.currentTarget;
+      var alertEl = document.getElementById('erp-emp-alert');
+      var btn = document.getElementById('erp-emp-save');
+
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      alertEl.classList.add('d-none');
+      alertEl.textContent = '';
+
+      var payload = {
+        firstName: form.firstName.value.trim(),
+        lastName: form.lastName.value.trim(),
+        email: form.email.value.trim(),
+        phone: form.phone.value.trim(),
+        departmentId: form.departmentId.value,
+        positionId: form.positionId.value,
+        joinDate: form.joinDate.value,
+        employmentStatus: form.employmentStatus.value,
+        availabilityStatus: form.availabilityStatus.value,
+        skills: csvToArray(form.skills.value),
+        certificates: csvToArray(form.certificates.value),
+        emergencyContactName: form.emergencyContactName.value.trim(),
+        emergencyContactPhone: form.emergencyContactPhone.value.trim(),
+        notes: form.notes.value.trim(),
+      };
+
+      var id = form.id.value;
+      var action = id ? 'employee.update' : 'employee.create';
+      if (id) payload.id = id;
+
+      btn.disabled = true;
+      btn.textContent = 'Saving…';
+
+      ERP.api(action, payload)
+        .then(function () {
+          STATE.modal.hide();
+          ERP.toast(id ? 'Employee updated.' : 'Employee created.', 'success');
+          return loadRows();
+        })
+        .catch(function (err) {
+          if (err && err.details && err.details.fields) {
+            Object.keys(err.details.fields).forEach(function (name) {
+              var slot = form.querySelector('[data-field-error="' + name + '"]');
+              if (slot) slot.textContent = err.details.fields[name];
+            });
+          } else {
+            alertEl.textContent = (err && err.message) || 'Save failed.';
+            alertEl.classList.remove('d-none');
+          }
+        })
+        .then(function () {
+          btn.disabled = false;
+          btn.textContent = 'Save';
+        });
+    }
+
+    function handleRowAction(e) {
+      var btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      var tr = btn.closest('tr[data-id]');
+      if (!tr) return;
+      var id = tr.getAttribute('data-id');
+      var row = STATE.rows.find(function (r) { return r.id === id; });
+      if (!row) return;
+
+      if (btn.getAttribute('data-action') === 'edit') {
+        // Fetch fresh copy for editing (in case list is stale).
+        ERP.api('employee.get', { id: id })
+          .then(function (rec) { openModal(rec); })
+          .catch(function (err) {
+            ERP.toast((err && err.message) || 'Failed to load employee.', 'danger');
+          });
+      } else if (btn.getAttribute('data-action') === 'delete') {
+        if (!confirm('Deactivate ' + (row.fullName || 'this employee') + '?\n\n' +
+            'They can be restored later, but their user account will be unlinked.')) return;
+        ERP.api('employee.delete', { id: id })
+          .then(function () {
+            ERP.toast('Employee deactivated.', 'success');
+            return loadRows();
+          })
+          .catch(function (err) {
+            ERP.toast((err && err.message) || 'Delete failed.', 'danger');
+          });
+      }
+    }
+
+    function bindFilters() {
+      var q = document.getElementById('erp-emp-search');
+      var debounceTimer = null;
+      if (q) {
+        q.addEventListener('input', function () {
+          STATE.filters.query = q.value;
+          clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(loadRows, 250);
+        });
+      }
+      ['erp-emp-filter-dept', 'erp-emp-filter-avail', 'erp-emp-filter-empl'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener('change', function () {
+          if (id === 'erp-emp-filter-dept') STATE.filters.departmentId = el.value;
+          if (id === 'erp-emp-filter-avail') STATE.filters.availabilityStatus = el.value;
+          if (id === 'erp-emp-filter-empl') STATE.filters.employmentStatus = el.value;
+          loadRows();
+        });
+      });
+    }
+
+    ERP.registerRoute('employees', function (content) {
+      content.innerHTML = document.getElementById('erp-tpl-employees').innerHTML;
+
+      document.getElementById('erp-emp-new-btn').addEventListener('click', function () { openModal(null); });
+      document.getElementById('erp-emp-form').addEventListener('submit', submitForm);
+      document.getElementById('erp-emp-tbody').addEventListener('click', handleRowAction);
+      bindFilters();
+
+      loadRefData().then(loadRows);
+    });
+  })();
+</script>

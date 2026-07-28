@@ -83,7 +83,15 @@ In the Apps Script editor, run `OnInstall.setupScriptProperties`. This generates
 
 ## 8. Seed reference data + default admin
 
-Run `OnInstall.seedAll`. The log will print:
+Run `OnInstall.seedAll`. This is idempotent (safe to re-run after upgrading) and seeds:
+- 7 roles (ADMIN, DIRECTOR, FINANCE, PM, OM, SUPERVISOR, EMPLOYEE)
+- The RBAC permission matrix (~120 rows)
+- 7 default departments (EXEC, FINANCE, ENG, PM, OPS, HR, SALES)
+- 15 default positions (Director → Junior Engineer)
+- 9 budget categories (SALARY, TOOLS, CLOUD, etc.)
+- 1 default admin user
+
+The log will print:
 
 ```
 DEFAULT ADMIN CREATED
@@ -92,6 +100,8 @@ Password: <12-char temp password>
 ```
 
 Save the temp password.
+
+> **Upgrading from Phase 0/1a**: if your DB already has data, `seedAll()` will only insert the *new* seed rows (departments + positions in Phase 1b) — existing rows are skipped. You can also run `OnInstall.seedDepartments` and `OnInstall.seedPositions` individually.
 
 ## 9. Deploy the Web App
 
@@ -172,3 +182,20 @@ In the Apps Script editor, **Deploy → Manage deployments → Edit → Version 
   - `ERP.can(resource, action, scope)` helper for role-based UI affordances
 - Audit logging for login / logout / login_failed / password_change / password_reset / permission_denied
 - Password reset + password-changed notice emails
+
+## What ships in Phase 1b
+
+- Repositories: `EmployeeRepository`, `DepartmentRepository`, `PositionRepository`
+- Services: `EmployeeService`, `DepartmentService`, `PositionService` (permission-checked, audited, lock-protected)
+- Validators: `EmployeeValidator`, `DepartmentValidator`, `PositionValidator`
+- Controllers: `EmployeeController` (7 routes) + `MasterDataController` (10 routes)
+  - `employee.list / .get / .create / .update / .setAvailability / .delete / .restore`
+  - `department.list / .get / .create / .update / .delete`
+  - `position.list / .get / .create / .update / .delete`
+- UI pages:
+  - **Employees**: full CRUD table with search + dept/availability/employment filters, create/edit modal with all fields (skills + certificates as comma-separated tags), row-level Edit + Deactivate
+  - **Settings** (admin-only): Departments and Positions tabs with inline create/edit/delete
+- Referential integrity: Department + Position cannot be deleted if any Employee still references them
+- Auto-generated `employeeNumber` in the format `EMP-<year>-####`
+- Best-effort per-employee Drive folder (under `<root>/employees/<employeeNumber>`)
+- Skills and certificates stored as JSON arrays in single cells; repository transparently parses on read and stringifies on write

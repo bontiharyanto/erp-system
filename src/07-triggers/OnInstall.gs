@@ -267,6 +267,66 @@ const OnInstall = (function () {
     console.log('Permissions seeded: ' + rows.length + ' rows.');
   }
 
+  function seedDepartments() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName(SHEETS.DEPARTMENTS);
+    const departments = [
+      { code: 'EXEC', name: 'Executive', description: 'Directors and executive leadership' },
+      { code: 'FINANCE', name: 'Finance', description: 'Accounting, budgeting, and treasury' },
+      { code: 'ENG', name: 'Engineering', description: 'Software and systems engineering' },
+      { code: 'PM', name: 'Project Management', description: 'Project managers and coordinators' },
+      { code: 'OPS', name: 'Operations', description: 'Operational excellence and field ops' },
+      { code: 'HR', name: 'Human Resources', description: 'People operations, recruiting, training' },
+      { code: 'SALES', name: 'Sales & Marketing', description: 'Business development and marketing' },
+    ];
+    const now = DateUtil.nowIso();
+    const created = [];
+    departments.forEach(function (d) {
+      if (_findByCode(SHEETS.DEPARTMENTS, d.code)) return;
+      sheet.appendRow([
+        IdGenerator.generate(ID_PREFIX.DEPARTMENT),
+        d.code, d.name, '',
+        now, 'system', now, 'system', false,
+      ]);
+      created.push(d.code);
+    });
+    console.log('Departments seeded: ' + (created.join(', ') || '(no new departments)'));
+  }
+
+  function seedPositions() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName(SHEETS.POSITIONS);
+    const positions = [
+      { code: 'DIRECTOR', name: 'Director', level: 'Executive' },
+      { code: 'FIN_MGR', name: 'Finance Manager', level: 'Head' },
+      { code: 'FIN_STAFF', name: 'Finance Staff', level: 'Mid' },
+      { code: 'PM_LEAD', name: 'Lead Project Manager', level: 'Lead' },
+      { code: 'PM', name: 'Project Manager', level: 'Senior' },
+      { code: 'OM', name: 'Operation Manager', level: 'Senior' },
+      { code: 'SUPERVISOR', name: 'Site Supervisor', level: 'Mid' },
+      { code: 'SR_ENG', name: 'Senior Engineer', level: 'Senior' },
+      { code: 'ENG', name: 'Engineer', level: 'Mid' },
+      { code: 'JR_ENG', name: 'Junior Engineer', level: 'Junior' },
+      { code: 'DEVOPS', name: 'DevOps Engineer', level: 'Senior' },
+      { code: 'QA', name: 'QA Engineer', level: 'Mid' },
+      { code: 'DESIGNER', name: 'UI/UX Designer', level: 'Mid' },
+      { code: 'HR_MGR', name: 'HR Manager', level: 'Head' },
+      { code: 'ADMIN_STAFF', name: 'Admin Staff', level: 'Junior' },
+    ];
+    const now = DateUtil.nowIso();
+    const created = [];
+    positions.forEach(function (p) {
+      if (_findByCode(SHEETS.POSITIONS, p.code)) return;
+      sheet.appendRow([
+        IdGenerator.generate(ID_PREFIX.POSITION),
+        p.code, p.name, p.level,
+        now, 'system', now, 'system', false,
+      ]);
+      created.push(p.code);
+    });
+    console.log('Positions seeded: ' + (created.join(', ') || '(no new positions)'));
+  }
+
   function seedBudgetCategories() {
     const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
     const sheet = ss.getSheetByName(SHEETS.BUDGET_CATEGORIES);
@@ -367,6 +427,8 @@ const OnInstall = (function () {
     }
     seedRoles();
     seedPermissions();
+    seedDepartments();
+    seedPositions();
     seedBudgetCategories();
     seedDefaultAdmin();
     console.log('----------------------------------------------------------');
@@ -380,6 +442,8 @@ const OnInstall = (function () {
     setupScriptProperties: setupScriptProperties,
     seedRoles: seedRoles,
     seedPermissions: seedPermissions,
+    seedDepartments: seedDepartments,
+    seedPositions: seedPositions,
     seedBudgetCategories: seedBudgetCategories,
     seedDefaultAdmin: seedDefaultAdmin,
     seedAll: seedAll,
@@ -414,6 +478,14 @@ function seedRoles() {
 
 function seedPermissions() {
   return OnInstall.seedPermissions();
+}
+
+function seedDepartments() {
+  return OnInstall.seedDepartments();
+}
+
+function seedPositions() {
+  return OnInstall.seedPositions();
 }
 
 function seedBudgetCategories() {
