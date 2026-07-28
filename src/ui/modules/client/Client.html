@@ -1,0 +1,126 @@
+<div class="d-flex align-items-center justify-content-between mb-3">
+  <div>
+    <h4 class="mb-1">Clients</h4>
+    <p class="text-muted small mb-0">Companies that engage us. Managed by PM / Operation Manager / Director.</p>
+  </div>
+  <button class="btn btn-primary" id="erp-cli-new-btn">
+    <span class="material-icons align-middle me-1" style="font-size:18px;">add_business</span>
+    New client
+  </button>
+</div>
+
+<div class="card mb-3">
+  <div class="card-body py-3">
+    <div class="row g-2">
+      <div class="col-md-6">
+        <label class="form-label small text-muted mb-1">Search</label>
+        <input type="search" class="form-control form-control-sm" id="erp-cli-search" placeholder="Company, code, contact, city…" autocomplete="off" />
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small text-muted mb-1">Industry</label>
+        <select class="form-select form-select-sm" id="erp-cli-filter-industry">
+          <option value="">All industries</option>
+        </select>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="table-responsive">
+    <table class="table table-hover align-middle mb-0" id="erp-cli-table">
+      <thead class="table-light">
+        <tr>
+          <th scope="col" style="width:110px;">Code</th>
+          <th scope="col">Company</th>
+          <th scope="col">Industry</th>
+          <th scope="col">City / Country</th>
+          <th scope="col">Contact</th>
+          <th scope="col" style="width:110px;" class="text-center">Projects</th>
+          <th scope="col" style="width:120px;" class="text-end">Actions</th>
+        </tr>
+      </thead>
+      <tbody id="erp-cli-tbody">
+        <tr><td colspan="7" class="text-center text-muted py-5">Loading…</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="card-footer bg-white text-muted small" id="erp-cli-footer">—</div>
+</div>
+
+<div class="modal fade" tabindex="-1" id="erp-cli-modal" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+    <form class="modal-content" id="erp-cli-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title" id="erp-cli-modal-title">New client</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" name="id" id="erp-cli-id" />
+        <div class="alert alert-danger d-none" id="erp-cli-alert" role="alert"></div>
+
+        <div class="row g-3">
+          <div class="col-md-8">
+            <label class="form-label">Company name <span class="text-danger">*</span></label>
+            <input type="text" class="form-control" name="companyName" required maxlength="200" />
+            <div class="invalid-feedback d-block" data-field-error="companyName"></div>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label">Industry</label>
+            <input type="text" class="form-control" name="industry" maxlength="100" list="erp-cli-industry-suggest" placeholder="Construction, Retail, …" />
+            <datalist id="erp-cli-industry-suggest"></datalist>
+            <div class="invalid-feedback d-block" data-field-error="industry"></div>
+          </div>
+
+          <div class="col-md-12">
+            <label class="form-label">Address</label>
+            <input type="text" class="form-control" name="address" maxlength="300" />
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">City</label>
+            <input type="text" class="form-control" name="city" maxlength="100" />
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">Country</label>
+            <input type="text" class="form-control" name="country" maxlength="100" />
+          </div>
+
+          <div class="col-md-12">
+            <hr class="my-1" />
+            <div class="text-muted small mb-2">Primary contact</div>
+          </div>
+
+          <div class="col-md-6">
+            <label class="form-label">Contact name</label>
+            <input type="text" class="form-control" name="contactPersonName" maxlength="100" />
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">Contact email</label>
+            <input type="email" class="form-control" name="contactPersonEmail" maxlength="120" />
+            <div class="invalid-feedback d-block" data-field-error="contactPersonEmail"></div>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">Contact phone</label>
+            <input type="tel" class="form-control" name="contactPersonPhone" maxlength="40" />
+            <div class="invalid-feedback d-block" data-field-error="contactPersonPhone"></div>
+          </div>
+
+          <div class="col-md-12">
+            <label class="form-label">Contract info</label>
+            <input type="text" class="form-control" name="contractInfo" maxlength="500" placeholder="MSA #, retainer terms, or SOW reference" />
+          </div>
+
+          <div class="col-md-12">
+            <label class="form-label">Notes</label>
+            <textarea class="form-control" name="notes" rows="2" maxlength="2000"></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <div class="me-auto text-muted small" id="erp-cli-meta"></div>
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="erp-cli-save">Save</button>
+      </div>
+    </form>
+  </div>
+</div>

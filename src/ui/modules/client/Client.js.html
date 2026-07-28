@@ -1,0 +1,287 @@
+<script>
+  /**
+   * Client module — list, create, edit, deactivate.
+   * Registers the 'clients' route into ERP.routes.
+   */
+  (function () {
+    'use strict';
+
+    if (!window.ERP) return;
+
+    var STATE = {
+      rows: [],
+      filters: { query: '', industry: '' },
+      modal: null,
+    };
+
+    function fmt(v, fallback) {
+      return v == null || v === '' ? (fallback || '—') : ERP.escapeHtml(v);
+    }
+
+    function hasActiveFilters() {
+      var f = STATE.filters || {};
+      return !!(f.query || f.industry);
+    }
+
+    function renderTable() {
+      var tbody = document.getElementById('erp-cli-tbody');
+      var footer = document.getElementById('erp-cli-footer');
+      if (!tbody) return;
+
+      if (!STATE.rows.length) {
+        var msg = hasActiveFilters()
+          ? 'No clients match the current filters.'
+          : 'No clients yet. Click <b>New client</b> to add one.';
+        tbody.innerHTML =
+          '<tr><td colspan="7" class="text-center text-muted py-5">' +
+          '<span class="material-icons d-block mb-2" style="font-size:36px;">apartment</span>' +
+          msg + '</td></tr>';
+        if (footer) footer.textContent = '0 clients';
+        return;
+      }
+
+      var html = STATE.rows.map(function (c) {
+        var contactLine = c.contactPersonName
+          ? '<div class="fw-medium">' + fmt(c.contactPersonName) + '</div>'
+          : '';
+        var contactSub = [c.contactPersonEmail, c.contactPersonPhone].filter(Boolean).map(fmt).join(' · ');
+        var cityLine = [c.city, c.country].filter(Boolean).map(fmt).join(', ');
+        return (
+          '<tr data-id="' + ERP.escapeHtml(c.id) + '">' +
+            '<td><code class="small">' + fmt(c.clientCode) + '</code></td>' +
+            '<td><div class="fw-semibold">' + fmt(c.companyName) + '</div>' +
+              (c.contractInfo ? '<div class="text-muted small">' + fmt(c.contractInfo) + '</div>' : '') +
+            '</td>' +
+            '<td>' + fmt(c.industry) + '</td>' +
+            '<td>' + (cityLine || '<span class="text-muted">—</span>') + '</td>' +
+            '<td>' + (contactLine || '<span class="text-muted">—</span>') +
+              (contactSub ? '<div class="text-muted small">' + contactSub + '</div>' : '') +
+            '</td>' +
+            '<td class="text-center">' +
+              '<span class="badge text-bg-light border">' + (Number(c.projectCount) || 0) + '</span>' +
+              (c.activeProjectCount
+                ? ' <span class="badge text-bg-success">' + c.activeProjectCount + ' active</span>'
+                : '') +
+            '</td>' +
+            '<td class="text-end">' +
+              '<button type="button" class="btn btn-sm btn-outline-secondary me-1" data-action="edit" title="Edit">' +
+                '<span class="material-icons" style="font-size:16px;">edit</span></button>' +
+              '<button type="button" class="btn btn-sm btn-outline-danger" data-action="delete" title="Deactivate">' +
+                '<span class="material-icons" style="font-size:16px;">block</span></button>' +
+            '</td>' +
+          '</tr>'
+        );
+      }).join('');
+      tbody.innerHTML = html;
+      if (footer) footer.textContent = STATE.rows.length + ' client' + (STATE.rows.length === 1 ? '' : 's');
+    }
+
+    function loadRows() {
+      var tbody = document.getElementById('erp-cli-tbody');
+      if (tbody) {
+        tbody.innerHTML =
+          '<tr><td colspan="7" class="text-center text-muted py-4">' +
+          '<div class="spinner-border spinner-border-sm me-2"></div>Loading…</td></tr>';
+      }
+      var payload = {
+        query: STATE.filters.query || undefined,
+        industry: STATE.filters.industry || undefined,
+      };
+      return ERP.api('client.list', payload)
+        .then(function (rows) {
+          STATE.rows = Array.isArray(rows) ? rows : [];
+          try {
+            renderTable();
+            populateIndustryFilter();
+          } catch (renderErr) {
+            if (tbody) {
+              tbody.innerHTML =
+                '<tr><td colspan="7" class="text-danger text-center py-4">' +
+                'Render failed: ' + ERP.escapeHtml(String(renderErr && renderErr.message || renderErr)) +
+                '</td></tr>';
+            }
+          }
+        })
+        .catch(function (err) {
+          if (tbody) {
+            tbody.innerHTML =
+              '<tr><td colspan="7" class="text-danger text-center py-4">' +
+              ERP.escapeHtml((err && err.message) || 'Failed to load.') +
+              '</td></tr>';
+          }
+        });
+    }
+
+    function populateIndustryFilter() {
+      // Derive the industry list from currently loaded clients — no separate
+      // master table (yet).
+      var set = {};
+      STATE.rows.forEach(function (c) { if (c.industry) set[c.industry] = true; });
+      var industries = Object.keys(set).sort();
+      var sel = document.getElementById('erp-cli-filter-industry');
+      if (sel) {
+        var current = sel.value;
+        sel.innerHTML = '<option value="">All industries</option>' +
+          industries.map(function (i) {
+            return '<option value="' + ERP.escapeHtml(i) + '">' + ERP.escapeHtml(i) + '</option>';
+          }).join('');
+        if (current && industries.indexOf(current) !== -1) sel.value = current;
+      }
+      var dl = document.getElementById('erp-cli-industry-suggest');
+      if (dl) {
+        dl.innerHTML = industries
+          .map(function (i) { return '<option value="' + ERP.escapeHtml(i) + '"></option>'; })
+          .join('');
+      }
+    }
+
+    function openModal(record) {
+      var form = document.getElementById('erp-cli-form');
+      var title = document.getElementById('erp-cli-modal-title');
+      var meta = document.getElementById('erp-cli-meta');
+      form.reset();
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      document.getElementById('erp-cli-alert').classList.add('d-none');
+
+      if (record) {
+        title.textContent = 'Edit client';
+        form.id.value = record.id || '';
+        form.companyName.value = record.companyName || '';
+        form.industry.value = record.industry || '';
+        form.address.value = record.address || '';
+        form.city.value = record.city || '';
+        form.country.value = record.country || '';
+        form.contactPersonName.value = record.contactPersonName || '';
+        form.contactPersonEmail.value = record.contactPersonEmail || '';
+        form.contactPersonPhone.value = record.contactPersonPhone || '';
+        form.contractInfo.value = record.contractInfo || '';
+        form.notes.value = record.notes || '';
+        meta.textContent = record.clientCode ? '#' + record.clientCode : '';
+      } else {
+        title.textContent = 'New client';
+        form.id.value = '';
+        meta.textContent = 'Code auto-assigned on save';
+      }
+
+      if (!STATE.modal) {
+        STATE.modal = new bootstrap.Modal(document.getElementById('erp-cli-modal'));
+      }
+      STATE.modal.show();
+    }
+
+    function submitForm(e) {
+      e.preventDefault();
+      var form = e.currentTarget;
+      var alertEl = document.getElementById('erp-cli-alert');
+      var btn = document.getElementById('erp-cli-save');
+
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      alertEl.classList.add('d-none');
+      alertEl.textContent = '';
+
+      var payload = {
+        companyName: form.companyName.value.trim(),
+        industry: form.industry.value.trim(),
+        address: form.address.value.trim(),
+        city: form.city.value.trim(),
+        country: form.country.value.trim(),
+        contactPersonName: form.contactPersonName.value.trim(),
+        contactPersonEmail: form.contactPersonEmail.value.trim(),
+        contactPersonPhone: form.contactPersonPhone.value.trim(),
+        contractInfo: form.contractInfo.value.trim(),
+        notes: form.notes.value.trim(),
+      };
+
+      var id = form.id.value;
+      var action = id ? 'client.update' : 'client.create';
+      if (id) payload.id = id;
+
+      btn.disabled = true;
+      btn.textContent = 'Saving…';
+
+      ERP.api(action, payload)
+        .then(function () {
+          STATE.modal.hide();
+          ERP.toast(id ? 'Client updated.' : 'Client created.', 'success');
+          return loadRows();
+        })
+        .catch(function (err) {
+          if (err && err.details && err.details.fields) {
+            Object.keys(err.details.fields).forEach(function (name) {
+              var slot = form.querySelector('[data-field-error="' + name + '"]');
+              if (slot) slot.textContent = err.details.fields[name];
+            });
+          } else {
+            alertEl.textContent = (err && err.message) || 'Save failed.';
+            alertEl.classList.remove('d-none');
+          }
+        })
+        .then(function () {
+          btn.disabled = false;
+          btn.textContent = 'Save';
+        });
+    }
+
+    function handleRowAction(e) {
+      var btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      var tr = btn.closest('tr[data-id]');
+      if (!tr) return;
+      var id = tr.getAttribute('data-id');
+      var row = STATE.rows.find(function (r) { return r.id === id; });
+      if (!row) return;
+
+      if (btn.getAttribute('data-action') === 'edit') {
+        ERP.api('client.get', { id: id })
+          .then(function (rec) { openModal(rec); })
+          .catch(function (err) {
+            ERP.toast((err && err.message) || 'Failed to load client.', 'danger');
+          });
+      } else if (btn.getAttribute('data-action') === 'delete') {
+        if (!confirm('Deactivate ' + (row.companyName || 'this client') + '?\n\n' +
+            'Projects linked to this client will block deactivation.')) return;
+        ERP.api('client.delete', { id: id })
+          .then(function () {
+            ERP.toast('Client deactivated.', 'success');
+            return loadRows();
+          })
+          .catch(function (err) {
+            ERP.toast((err && err.message) || 'Delete failed.', 'danger');
+          });
+      }
+    }
+
+    function bindFilters() {
+      var q = document.getElementById('erp-cli-search');
+      var debounceTimer = null;
+      if (q) {
+        q.addEventListener('input', function () {
+          STATE.filters.query = q.value;
+          clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(loadRows, 250);
+        });
+      }
+      var sel = document.getElementById('erp-cli-filter-industry');
+      if (sel) {
+        sel.addEventListener('change', function () {
+          STATE.filters.industry = sel.value;
+          loadRows();
+        });
+      }
+    }
+
+    ERP.registerRoute('clients', function (content) {
+      content.innerHTML = document.getElementById('erp-tpl-clients').innerHTML;
+      // Template was replaced — drop the stale modal reference so the next
+      // openModal call binds against the fresh DOM.
+      STATE.modal = null;
+
+      document.getElementById('erp-cli-new-btn').addEventListener('click', function () { openModal(null); });
+      document.getElementById('erp-cli-form').addEventListener('submit', submitForm);
+      document.getElementById('erp-cli-tbody').addEventListener('click', handleRowAction);
+      bindFilters();
+
+      loadRows();
+    });
+  })();
+</script>

@@ -1,0 +1,104 @@
+/**
+ * MilestoneService.
+ *
+ * Every mutation invalidates the parent project's cached progress via
+ * ProjectService.recomputeProgress, so the client can rely on
+ * `project.progress` staying in sync with milestone completion.
+ */
+
+const MilestoneService = (function () {
+  function _assertParentExists(projectId) {
+    const project = ProjectRepository.findById(projectId);
+    if (!project) {
+      throw ValidationError('Invalid project.', { projectId: 'Project does not exist.' });
+    }
+    return project;
+  }
+
+  function listByProject(payload, ctx) {
+    PermissionService.require(ctx, 'milestone', 'read', 'own');
+    if (!payload || !payload.projectId) throw ValidationError('projectId is required.');
+    const rows = MilestoneRepository.findByProject(payload.projectId);
+    return Response.ok(rows);
+  }
+
+  function get(payload, ctx) {
+    PermissionService.require(ctx, 'milestone', 'read', 'own');
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    const rec = MilestoneRepository.findById(payload.id);
+    if (!rec) throw NotFoundError('Milestone', payload.id);
+    return Response.ok(rec);
+  }
+
+  function create(payload, ctx) {
+    PermissionService.require(ctx, 'milestone', 'create', 'own');
+    MilestoneValidator.validateCreate(payload);
+    _assertParentExists(payload.projectId);
+    return LockHelper.withLock(function () {
+      const rec = MilestoneRepository.insert(payload, ctx);
+      ProjectService.recomputeProgress(payload.projectId, ctx);
+      AuditService.log(
+        { action: AUDIT_ACTION.CREATE, module: AUDIT_MODULE.MILESTONE, entityId: rec.id, newValue: rec },
+        ctx
+      );
+      return Response.ok(rec);
+    });
+  }
+
+  function update(payload, ctx) {
+    PermissionService.require(ctx, 'milestone', 'update', 'own');
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    MilestoneValidator.validateUpdate(payload);
+    const { id, ...patch } = payload;
+    return LockHelper.withLock(function () {
+      // If status is transitioning to Completed and no completedAt was
+      // supplied, stamp it here.
+      if (patch.status === MILESTONE_STATUS.COMPLETED && !patch.completedAt) {
+        patch.completedAt = DateUtil.nowIso();
+      }
+      if (patch.status && patch.status !== MILESTONE_STATUS.COMPLETED) {
+        patch.completedAt = '';
+      }
+      const result = MilestoneRepository.update(id, patch, ctx);
+      ProjectService.recomputeProgress(result.newRecord.projectId, ctx);
+      AuditService.log(
+        { action: AUDIT_ACTION.UPDATE, module: AUDIT_MODULE.MILESTONE, entityId: id, oldValue: result.oldRecord, newValue: result.newRecord },
+        ctx
+      );
+      return Response.ok(result.newRecord);
+    });
+  }
+
+  function complete(payload, ctx) {
+    PermissionService.require(ctx, 'milestone', 'update', 'own');
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    return update({
+      id: payload.id,
+      status: MILESTONE_STATUS.COMPLETED,
+      completedAt: DateUtil.nowIso(),
+    }, ctx);
+  }
+
+  function remove(payload, ctx) {
+    PermissionService.require(ctx, 'milestone', 'update', 'own');
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    return LockHelper.withLock(function () {
+      const rec = MilestoneRepository.softDelete(payload.id, ctx);
+      ProjectService.recomputeProgress(rec.projectId, ctx);
+      AuditService.log(
+        { action: AUDIT_ACTION.DELETE, module: AUDIT_MODULE.MILESTONE, entityId: payload.id, oldValue: rec },
+        ctx
+      );
+      return Response.ok({ ok: true });
+    });
+  }
+
+  return {
+    listByProject: listByProject,
+    get: get,
+    create: create,
+    update: update,
+    complete: complete,
+    remove: remove,
+  };
+})();

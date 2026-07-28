@@ -1,0 +1,253 @@
+/**
+ * ProjectService.
+ *
+ * Responsibilities:
+ *   - RBAC via PermissionService (resource='project')
+ *   - Payload validation via ProjectValidator
+ *   - Referential integrity on client / manager references
+ *   - Lock-guarded auto-generation of PRJ-YYYY-#### and Drive folders
+ *   - `recomputeProgress` derives the project's `progress` percentage from
+ *     milestone completion (weighted by milestone.weight, or evenly if all
+ *     weights are 0). Called after every milestone mutation.
+ *   - Status transitions: Draft → Active → OnHold/Completed/Cancelled
+ *
+ * All returned records are "expanded" with joined client/manager info so the
+ * client rarely has to make follow-up lookups.
+ */
+
+const ProjectService = (function () {
+  function _assertRelationsExist(payload) {
+    if (payload.clientId && !ClientRepository.findById(payload.clientId)) {
+      throw ValidationError('Invalid client.', { clientId: 'Client does not exist.' });
+    }
+    if (payload.managerId && !EmployeeRepository.findById(payload.managerId)) {
+      throw ValidationError('Invalid manager.', { managerId: 'Employee does not exist.' });
+    }
+  }
+
+  function _expand(record, options) {
+    if (!record) return record;
+    const client = record.clientId ? ClientRepository.findById(record.clientId) : null;
+    const manager = record.managerId ? EmployeeRepository.findById(record.managerId) : null;
+    const expanded = Object.assign({}, record, {
+      clientName: client ? client.companyName : null,
+      clientCode: client ? client.clientCode : null,
+      managerName: manager
+        ? [manager.firstName, manager.lastName].filter(Boolean).join(' ')
+        : null,
+      managerEmployeeNumber: manager ? manager.employeeNumber : null,
+      driveFolderUrl:
+        options && options.includeDriveUrl && record.driveFolderId
+          ? DriveHelper.fileUrl(record.driveFolderId)
+          : null,
+    });
+    // Milestones: caller may pre-supply counts (for list views) to avoid the
+    // N+1 pattern of one findByProject per row. Detail views pass
+    // includeMilestones:true to embed the full array.
+    if (options && options.includeMilestones) {
+      expanded.milestones = MilestoneRepository.findByProject(record.id);
+      expanded.milestoneCount = expanded.milestones.length;
+    } else if (options && options.milestoneCount != null) {
+      expanded.milestoneCount = options.milestoneCount;
+    } else {
+      expanded.milestoneCount = MilestoneRepository.findByProject(record.id).length;
+    }
+    return expanded;
+  }
+
+  function _countMilestonesByProject() {
+    const all = MilestoneRepository.findAll();
+    const map = {};
+    for (let i = 0; i < all.length; i++) {
+      const pid = all[i].projectId;
+      if (!pid) continue;
+      map[pid] = (map[pid] || 0) + 1;
+    }
+    return map;
+  }
+
+  function list(payload, ctx) {
+    PermissionService.require(ctx, 'project', 'read', 'own');
+    const q = (payload && payload.query) || '';
+    let rows = q ? ProjectRepository.search(q) : ProjectRepository.findAll();
+
+    if (payload) {
+      if (payload.clientId) rows = rows.filter(function (p) { return p.clientId === payload.clientId; });
+      if (payload.managerId) rows = rows.filter(function (p) { return p.managerId === payload.managerId; });
+      if (payload.status) rows = rows.filter(function (p) { return p.status === payload.status; });
+      if (payload.priority) rows = rows.filter(function (p) { return p.priority === payload.priority; });
+      if (payload.projectType) rows = rows.filter(function (p) { return p.projectType === payload.projectType; });
+    }
+
+    rows.sort(function (a, b) {
+      // Draft first (needs attention), then Active, then others; within a
+      // bucket sort by startDate desc so newest is on top.
+      const bucket = { Draft: 0, Active: 1, OnHold: 2, Completed: 3, Cancelled: 4 };
+      const ba = bucket[a.status] != null ? bucket[a.status] : 5;
+      const bb = bucket[b.status] != null ? bucket[b.status] : 5;
+      if (ba !== bb) return ba - bb;
+      return String(b.startDate || '').localeCompare(String(a.startDate || ''));
+    });
+
+    // One sheet read for all milestones, then O(1) lookup per project — avoids
+    // the N+1 pattern of one findByProject per project row.
+    const countByProject = _countMilestonesByProject();
+    return Response.ok(rows.map(function (p) {
+      return _expand(p, { milestoneCount: countByProject[p.id] || 0 });
+    }));
+  }
+
+  function get(payload, ctx) {
+    PermissionService.require(ctx, 'project', 'read', 'own');
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    const rec = ProjectRepository.findById(payload.id);
+    if (!rec) throw NotFoundError('Project', payload.id);
+    return Response.ok(_expand(rec, { includeDriveUrl: true, includeMilestones: true }));
+  }
+
+  function create(payload, ctx) {
+    PermissionService.require(ctx, 'project', 'create', 'all');
+    ProjectValidator.validateCreate(payload);
+    _assertRelationsExist(payload);
+
+    return LockHelper.withLock(function () {
+      const rec = ProjectRepository.insert(payload, ctx);
+
+      let folderId = null;
+      try {
+        const client = ClientRepository.findById(rec.clientId);
+        const folder = DriveHelper.createProjectFolder(
+          rec.projectNumber,
+          rec.name,
+          client ? client.companyName : null
+        );
+        folderId = folder.getId();
+        ProjectRepository.update(rec.id, { driveFolderId: folderId }, ctx);
+      } catch (e) {
+        Log.warn('project.drive_folder_failed', { projectId: rec.id, error: String(e) });
+      }
+
+      // Optional inline milestones on create.
+      let created = folderId ? Object.assign({}, rec, { driveFolderId: folderId }) : rec;
+      if (Array.isArray(payload.milestones) && payload.milestones.length) {
+        payload.milestones.forEach(function (m, idx) {
+          MilestoneValidator.validateCreate(Object.assign({}, m, { projectId: rec.id }));
+        });
+        MilestoneRepository.insertMany(
+          payload.milestones.map(function (m, idx) {
+            return Object.assign({}, m, {
+              projectId: rec.id,
+              order: typeof m.order === 'number' ? m.order : idx + 1,
+              status: m.status || MILESTONE_STATUS.PENDING,
+              weight: Number(m.weight) || 0,
+            });
+          }),
+          ctx
+        );
+        created = _recomputeAndPersist(rec.id, ctx) || created;
+      }
+
+      AuditService.log(
+        { action: AUDIT_ACTION.CREATE, module: AUDIT_MODULE.PROJECT, entityId: rec.id, newValue: created },
+        ctx
+      );
+      return Response.ok(_expand(created, { includeDriveUrl: true, includeMilestones: true }));
+    });
+  }
+
+  function update(payload, ctx) {
+    PermissionService.require(ctx, 'project', 'update', 'own');
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    ProjectValidator.validateUpdate(payload);
+    _assertRelationsExist(payload);
+
+    const { id, milestones: _skip, ...patch } = payload;
+    return LockHelper.withLock(function () {
+      const result = ProjectRepository.update(id, patch, ctx);
+      AuditService.log(
+        { action: AUDIT_ACTION.UPDATE, module: AUDIT_MODULE.PROJECT, entityId: id, oldValue: result.oldRecord, newValue: result.newRecord },
+        ctx
+      );
+      return Response.ok(_expand(result.newRecord, { includeDriveUrl: true, includeMilestones: true }));
+    });
+  }
+
+  function setStatus(payload, ctx) {
+    PermissionService.require(ctx, 'project', 'update', 'own');
+    if (!payload || !payload.id || !payload.status) {
+      throw ValidationError('id and status are required.');
+    }
+    if (enumValues(PROJECT_STATUS).indexOf(payload.status) === -1) {
+      throw ValidationError('Invalid status.', { status: 'Unknown project status.' });
+    }
+    return LockHelper.withLock(function () {
+      const result = ProjectRepository.update(payload.id, { status: payload.status }, ctx);
+      AuditService.log(
+        { action: AUDIT_ACTION.UPDATE, module: AUDIT_MODULE.PROJECT, entityId: payload.id, oldValue: result.oldRecord, newValue: result.newRecord },
+        ctx
+      );
+      return Response.ok(_expand(result.newRecord, {}));
+    });
+  }
+
+  function remove(payload, ctx) {
+    PermissionService.require(ctx, 'project', 'delete', 'all');
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    return LockHelper.withLock(function () {
+      const rec = ProjectRepository.softDelete(payload.id, ctx);
+      AuditService.log(
+        { action: AUDIT_ACTION.DELETE, module: AUDIT_MODULE.PROJECT, entityId: payload.id, oldValue: rec },
+        ctx
+      );
+      return Response.ok({ ok: true });
+    });
+  }
+
+  function restore(payload, ctx) {
+    PermissionService.require(ctx, 'project', 'update', 'all');
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    return LockHelper.withLock(function () {
+      const rec = ProjectRepository.restore(payload.id, ctx);
+      AuditService.log(
+        { action: AUDIT_ACTION.UPDATE, module: AUDIT_MODULE.PROJECT, entityId: payload.id, newValue: rec },
+        ctx
+      );
+      return Response.ok(_expand(rec, {}));
+    });
+  }
+
+  /**
+   * Recompute `project.progress` from milestone completion. If any milestone
+   * has a non-zero weight, weighted average is used; otherwise simple average
+   * over the count of Completed milestones.
+   */
+  function _recomputeAndPersist(projectId, ctx) {
+    const milestones = MilestoneRepository.findByProject(projectId);
+    if (!milestones.length) return null;
+    const totalWeight = milestones.reduce(function (s, m) { return s + (Number(m.weight) || 0); }, 0);
+    let progress;
+    if (totalWeight > 0) {
+      const done = milestones
+        .filter(function (m) { return m.status === MILESTONE_STATUS.COMPLETED; })
+        .reduce(function (s, m) { return s + (Number(m.weight) || 0); }, 0);
+      progress = Math.round((done / totalWeight) * 100);
+    } else {
+      const done = milestones.filter(function (m) { return m.status === MILESTONE_STATUS.COMPLETED; }).length;
+      progress = Math.round((done / milestones.length) * 100);
+    }
+    const result = ProjectRepository.update(projectId, { progress: progress }, ctx);
+    return result.newRecord;
+  }
+
+  return {
+    list: list,
+    get: get,
+    create: create,
+    update: update,
+    setStatus: setStatus,
+    remove: remove,
+    restore: restore,
+    recomputeProgress: _recomputeAndPersist,
+    _expand: _expand,
+  };
+})();

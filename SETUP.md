@@ -199,3 +199,25 @@ In the Apps Script editor, **Deploy → Manage deployments → Edit → Version 
 - Auto-generated `employeeNumber` in the format `EMP-<year>-####`
 - Best-effort per-employee Drive folder (under `<root>/employees/<employeeNumber>`)
 - Skills and certificates stored as JSON arrays in single cells; repository transparently parses on read and stringifies on write
+- **Bug fix (BaseRepository)**: cell values that come back from Google Sheets as native `Date` objects (any date-like column) are normalized to ISO strings before leaving the repository. Without this, `google.script.run` silently returned `null` ("No response.") for any list response containing a `Date`.
+
+## What ships in Phase 1c
+
+- Repositories: `ClientRepository`, `ProjectRepository`, `MilestoneRepository` (per-project milestone cache index)
+- Services: `ClientService`, `ProjectService`, `MilestoneService` (permission-checked, audited, lock-protected)
+- Validators: `ClientValidator`, `ProjectValidator`, `MilestoneValidator`
+- Controllers:
+  - `ClientController` — 6 routes: `client.list / .get / .create / .update / .delete / .restore`
+  - `ProjectController` — 13 routes:
+    - Projects: `project.list / .get / .create / .update / .setStatus / .delete / .restore`
+    - Milestones: `milestone.listByProject / .get / .create / .update / .complete / .delete`
+- Auto-generated `clientCode` (`CLI-####`) and `projectNumber` (`PRJ-YYYY-####`) via `IdGenerator.nextSequential` under `LockHelper.withLock`
+- Best-effort Drive folders per client and per project (project folder includes subfolders `contracts / receipts / photos / reports`)
+- **Referential integrity**: a client cannot be deactivated while any project still references it
+- **Progress auto-calc**: `project.progress` is recomputed after every milestone create / update / complete / delete — weighted average when any milestone has a non-zero weight, otherwise simple average of "Completed" milestones. Marking a milestone Completed automatically stamps `completedAt`.
+- **List perf**: `client.list` and `project.list` fetch project/milestone counts in a single sheet read and dispatch by id, avoiding the N+1 pattern
+- UI pages:
+  - **Clients**: table with search + industry filter, create/edit modal, per-row deactivate. Project counts shown inline.
+  - **Projects (list)**: table with search + client / status / priority / type filters, progress bar per row, deep link to detail
+  - **Projects (form)**: 3-step wizard (Info → Timeline & budget → Milestones), inline milestone editor with weight, validation errors jump you back to the offending step
+  - **Projects (detail)**: header cards (progress / timeline / contract value), status dropdown, tabbed body (Overview + Milestones; Team / Budget / Expenses stubs enabled in later phases), inline "Complete milestone" action
