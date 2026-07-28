@@ -1,0 +1,382 @@
+# Doc 04 — Architecture, Folder Structure & Service/API Design
+
+## Section 7. Folder Structure (Google Apps Script Project)
+
+Karena Apps Script secara native "flat", kita simulasikan folder dengan **prefix penamaan file** dan gunakan **clasp** (Google Apps Script CLI) untuk pengembangan lokal dengan struktur folder sungguhan yang akan di-flatten saat deploy.
+
+### 7.1 Local Development Structure (dengan clasp)
+
+```
+erp-system/
+├── .clasp.json                        # clasp config
+├── .claspignore
+├── appsscript.json                    # manifest
+├── package.json                       # dev dependencies (clasp, prettier, eslint)
+├── README.md
+├── docs/
+│   ├── 01-analysis-and-requirements.md
+│   ├── 02-database-and-relationships.md
+│   ├── 03-ui-and-workflows.md
+│   ├── 04-architecture-and-api.md
+│   ├── 05-validation-security-risks.md
+│   └── 06-implementation-roadmap.md
+│
+├── src/
+│   ├── 00-config/
+│   │   ├── Config.gs                  # SPREADSHEET_ID, threshold, feature flags
+│   │   ├── Constants.gs               # magic strings, enum values
+│   │   ├── Enums.gs                   # ROLE, STATUS, ACTION, MODULE enums
+│   │   └── Permissions.gs             # RBAC matrix
+│   │
+│   ├── 01-core/
+│   │   ├── Router.gs                  # doGet/doPost + include()
+│   │   ├── Session.gs                 # session helpers
+│   │   ├── Response.gs                # standardized response envelope
+│   │   ├── Errors.gs                  # AppError, ValidationError, PermissionError
+│   │   └── Logger.gs                  # structured logging wrapper
+│   │
+│   ├── 02-utilities/
+│   │   ├── IdGenerator.gs             # ULID-style id
+│   │   ├── Hasher.gs                  # password hashing (SHA-256 + salt v1; bcrypt via lib v2)
+│   │   ├── DateUtil.gs
+│   │   ├── StringUtil.gs
+│   │   ├── ValidatorUtil.gs
+│   │   ├── CacheHelper.gs
+│   │   ├── LockHelper.gs              # withLock() wrapper
+│   │   └── DriveHelper.gs             # createFolder, uploadFile, moveFile
+│   │
+│   ├── 03-repositories/
+│   │   ├── BaseRepository.gs          # abstract CRUD atas Sheet
+│   │   ├── UserRepository.gs
+│   │   ├── RoleRepository.gs
+│   │   ├── PermissionRepository.gs
+│   │   ├── EmployeeRepository.gs
+│   │   ├── DepartmentRepository.gs
+│   │   ├── PositionRepository.gs
+│   │   ├── ClientRepository.gs
+│   │   ├── ProjectRepository.gs
+│   │   ├── MilestoneRepository.gs
+│   │   ├── AssignmentRepository.gs
+│   │   ├── BudgetRepository.gs
+│   │   ├── BudgetDetailRepository.gs
+│   │   ├── BudgetCategoryRepository.gs
+│   │   ├── ExpenseRepository.gs
+│   │   ├── NotificationRepository.gs
+│   │   ├── AuditLogRepository.gs
+│   │   └── SettingRepository.gs
+│   │
+│   ├── 04-services/
+│   │   ├── AuthService.gs
+│   │   ├── UserService.gs
+│   │   ├── EmployeeService.gs
+│   │   ├── ClientService.gs
+│   │   ├── ProjectService.gs
+│   │   ├── AssignmentService.gs
+│   │   ├── BudgetService.gs
+│   │   ├── ExpenseService.gs
+│   │   ├── ApprovalService.gs
+│   │   ├── NotificationService.gs
+│   │   ├── EmailService.gs
+│   │   ├── AuditService.gs
+│   │   ├── DashboardService.gs
+│   │   └── PermissionService.gs
+│   │
+│   ├── 05-validators/
+│   │   ├── UserValidator.gs
+│   │   ├── EmployeeValidator.gs
+│   │   ├── ProjectValidator.gs
+│   │   ├── AssignmentValidator.gs
+│   │   ├── BudgetValidator.gs
+│   │   └── ExpenseValidator.gs
+│   │
+│   ├── 06-controllers/
+│   │   ├── AuthController.gs
+│   │   ├── EmployeeController.gs
+│   │   ├── ClientController.gs
+│   │   ├── ProjectController.gs
+│   │   ├── AssignmentController.gs
+│   │   ├── BudgetController.gs
+│   │   ├── ExpenseController.gs
+│   │   ├── DashboardController.gs
+│   │   └── NotificationController.gs
+│   │
+│   ├── 07-triggers/
+│   │   ├── DailyJob.gs                # expire assignments, purge notifications
+│   │   ├── HourlyJob.gs               # email queue retry
+│   │   └── OnInstall.gs               # seed data
+│   │
+│   └── ui/                            # HTML Service files
+│       ├── layouts/
+│       │   ├── AppShell.html
+│       │   ├── Head.html              # <head> partial (CSS/JS CDN)
+│       │   ├── Sidebar.html
+│       │   ├── Navbar.html
+│       │   └── Footer.html
+│       ├── shared/
+│       │   ├── DataTable.html         # macro-style include
+│       │   ├── Modal.html
+│       │   ├── Toast.html
+│       │   ├── KpiCard.html
+│       │   ├── FormField.html
+│       │   ├── EmptyState.html
+│       │   └── Loader.html
+│       ├── modules/
+│       │   ├── auth/
+│       │   │   ├── Login.html
+│       │   │   ├── Forgot.html
+│       │   │   └── ResetPassword.html
+│       │   ├── dashboard/
+│       │   │   └── Dashboard.html
+│       │   ├── employees/
+│       │   │   ├── EmployeeList.html
+│       │   │   ├── EmployeeForm.html
+│       │   │   └── EmployeeDetail.html
+│       │   ├── clients/
+│       │   │   ├── ClientList.html
+│       │   │   └── ClientForm.html
+│       │   ├── projects/
+│       │   │   ├── ProjectList.html
+│       │   │   ├── ProjectForm.html
+│       │   │   └── ProjectDetail.html
+│       │   ├── assignments/
+│       │   │   ├── AssignmentByProject.html
+│       │   │   ├── AssignmentByEmployee.html
+│       │   │   └── AssignmentForm.html
+│       │   ├── budgets/
+│       │   │   ├── BudgetList.html
+│       │   │   └── BudgetForm.html
+│       │   ├── expenses/
+│       │   │   ├── ExpenseList.html
+│       │   │   └── ExpenseForm.html
+│       │   └── settings/
+│       │       ├── UserManagement.html
+│       │       └── SystemConfig.html
+│       └── assets/
+│           ├── app.css.html            # inline critical CSS
+│           └── app.js.html             # inline client-side helpers
+│
+└── tests/
+    └── manual-checklist.md            # manual test scenarios (Apps Script tidak native unit test)
+```
+
+### 7.2 Deploy-Time Flattening
+
+Karena Apps Script tidak mendukung folder, `clasp push` akan meratakan struktur. Untuk mempertahankan urutan load, gunakan **prefix numerik**: `00-config__Config.gs`, `03-repositories__UserRepository.gs`, dst.
+
+**Naming convention final di project Apps Script**:
+```
+00__Config.gs
+00__Constants.gs
+00__Enums.gs
+00__Permissions.gs
+01__Router.gs
+01__Session.gs
+...
+06__AuthController.gs
+```
+
+Double underscore memisahkan tier dari nama.
+
+---
+
+## Section 8. Service / API Design
+
+### 8.1 Backend API Style
+
+Apps Script tidak punya REST endpoint mudah. Kita gunakan **`google.script.run` RPC-style** dari client ke server.
+
+Pola:
+
+```javascript
+// Client
+google.script.run
+  .withSuccessHandler(onSuccess)
+  .withFailureHandler(onError)
+  .api('employee.list', { page: 1, size: 25, search: 'john' });
+
+// Server (Router.gs)
+function api(action, payload) {
+  return Router.dispatch(action, payload);
+}
+```
+
+**Router** memetakan `action string` → controller method. Format action: `<module>.<method>`.
+
+### 8.2 Standard Response Envelope
+
+Semua controller return:
+
+```javascript
+// Success
+{ ok: true, data: <any>, meta: { page, total, ... } }
+
+// Error
+{ ok: false, error: { code: 'VALIDATION_ERROR', message: '...', details: {...} } }
+```
+
+### 8.3 API Endpoint Catalog (MVP)
+
+**Auth**
+| Action | Payload | Return |
+|---|---|---|
+| `auth.login` | `{email, password, remember}` | `{sessionToken, user, role}` |
+| `auth.logout` | `{}` | `{}` |
+| `auth.forgot` | `{email}` | `{}` |
+| `auth.reset` | `{token, email, newPassword}` | `{}` |
+| `auth.changePassword` | `{oldPassword, newPassword}` | `{}` |
+| `auth.me` | `{}` | `{user, role, permissions}` |
+
+**Employee**
+| Action | Payload | Return |
+|---|---|---|
+| `employee.list` | `{page, size, search, filters}` | `{items[], total}` |
+| `employee.get` | `{id}` | `{employee, assignmentHistory}` |
+| `employee.create` | `{...fields}` | `{id}` |
+| `employee.update` | `{id, ...fields}` | `{}` |
+| `employee.delete` | `{id}` | `{}` (soft) |
+| `employee.availability` | `{id}` | `{allocations[], totalPct}` |
+
+**Client**
+| Action | Payload |
+|---|---|
+| `client.list` | pagination |
+| `client.get` | `{id}` |
+| `client.create` | `{...fields}` |
+| `client.update` | `{id, ...fields}` |
+| `client.delete` | `{id}` |
+
+**Project**
+| Action | Payload |
+|---|---|
+| `project.list` | pagination + filter (status, clientId, managerId) |
+| `project.get` | `{id}` → include milestones, assignments summary |
+| `project.create` | `{...fields}` |
+| `project.update` | `{id, ...fields}` |
+| `project.updateProgress` | `{id, progress}` |
+| `project.milestones.create` | `{projectId, ...fields}` |
+| `project.milestones.update` | `{id, ...fields}` |
+| `project.milestones.complete` | `{id}` |
+
+**Assignment**
+| Action | Payload |
+|---|---|
+| `assignment.byProject` | `{projectId, includeHistory}` |
+| `assignment.byEmployee` | `{employeeId, includeHistory}` |
+| `assignment.create` | `{projectId, employeeId, role, allocation, startDate, endDate}` |
+| `assignment.createBulk` | `{projectId, entries: [...]}` |
+| `assignment.update` | `{id, ...fields}` |
+| `assignment.cancel` | `{id, reason}` |
+| `assignment.workloadReport` | `{filters}` |
+
+**Budget**
+| Action | Payload |
+|---|---|
+| `budget.get` | `{projectId, fiscalYear}` |
+| `budget.upsert` | `{projectId, fiscalYear, details: [{categoryId, plannedAmount}]}` |
+| `budget.submit` | `{id}` |
+| `budget.approve` | `{id, comment}` |
+| `budget.reject` | `{id, comment}` |
+
+**Expense**
+| Action | Payload |
+|---|---|
+| `expense.list` | pagination + filter (project, status, dateRange) |
+| `expense.get` | `{id}` |
+| `expense.create` | `{projectId, categoryId, amount, description, vendor, receiptDriveId}` |
+| `expense.approve` | `{id, comment}` |
+| `expense.reject` | `{id, comment}` |
+| `expense.markPaid` | `{id, paymentMethod, paidAt}` |
+| `expense.myPending` | `{}` |
+
+**Dashboard**
+| Action | Payload |
+|---|---|
+| `dashboard.director` | `{}` |
+| `dashboard.pm` | `{}` |
+| `dashboard.finance` | `{}` |
+| `dashboard.employee` | `{}` |
+
+**Notification**
+| Action | Payload |
+|---|---|
+| `notification.list` | `{page, unreadOnly}` |
+| `notification.markRead` | `{id}` |
+| `notification.markAllRead` | `{}` |
+| `notification.unreadCount` | `{}` |
+
+**Settings / Admin**
+| Action | Payload |
+|---|---|
+| `user.list` | pagination |
+| `user.create` | `{email, roleId, employeeId, tempPassword?}` |
+| `user.update` | `{id, roleId, status}` |
+| `user.resetPassword` | `{id}` (admin action) |
+| `setting.get` | `{key}` |
+| `setting.set` | `{key, value}` |
+| `role.list` | `{}` |
+| `role.permissions` | `{roleId}` |
+
+### 8.4 Layer Contracts
+
+**Controller Responsibility**
+- Parse & validate structural payload (shape only)
+- Check permission (`PermissionService.can(user, resource, action)`)
+- Call Service
+- Wrap in standard response envelope
+- Never touch Sheet directly
+
+**Service Responsibility**
+- Business logic
+- Cross-repository orchestration
+- Trigger notifications, audit logs
+- Transaction management via LockService
+- Cache invalidation
+
+**Repository Responsibility**
+- Pure data access
+- CRUD only
+- Return domain objects (not raw arrays)
+- No business logic
+
+**Validator Responsibility**
+- Field-level validation (format, range, enum)
+- Cross-field validation (endDate ≥ startDate)
+- Return `{ok, errors}` object
+
+### 8.5 Sample Layer Trace (Create Assignment)
+
+```
+Client → google.script.run.api('assignment.create', payload)
+   ↓
+Router.dispatch('assignment.create', payload)
+   ↓
+AssignmentController.create(payload, currentUser)
+   ├── PermissionService.require(user, 'assignment', 'create', 'team')
+   ├── AssignmentValidator.validateCreate(payload)
+   └── AssignmentService.create(payload, currentUser)
+        ├── LockHelper.withLock(() => {
+        │     ├── ProjectRepository.findById(projectId) [verify exists & active]
+        │     ├── EmployeeRepository.findById(employeeId) [verify exists & available]
+        │     ├── AssignmentRepository.create(record)
+        │     ├── NotificationService.enqueue({userId: employee.userId, ...})
+        │     ├── AuditService.log({action: CREATE, module: 'assignment', ...})
+        │     └── CacheHelper.invalidate(['asn:byProject:'+prjId, 'asn:byEmployee:'+empId])
+        │   })
+        └── return {id}
+   ↓
+Response.ok({id})
+   ↓
+Client onSuccess({ok: true, data: {id}})
+```
+
+### 8.6 Concurrency Model
+
+- **All write operations** wajib `LockHelper.withLock(fn, timeoutMs)` (default 20s)
+- Lock scope: Script-wide (`LockService.getScriptLock()`)
+- Timeout → return error `LOCK_TIMEOUT` ke client, UI show toast retry
+- Read operations non-locking (eventual consistency OK)
+
+### 8.7 Batch Write Optimization
+
+- Untuk operasi menulis > 5 rows: gunakan `sheet.getRange().setValues([...])` sekali, bukan loop
+- Untuk operasi cross-sheet: kumpulkan dulu, commit di akhir dalam satu lock

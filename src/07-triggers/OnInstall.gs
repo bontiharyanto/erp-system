@@ -1,0 +1,388 @@
+/**
+ * Bootstrap the ERP database and Drive folder structure.
+ *
+ * Run each of these functions ONCE from the Apps Script editor after a fresh
+ * clasp push. The order below is intentional; each step logs its output ID
+ * to the execution log so you can paste it into Config.gs.
+ *
+ *   1. OnInstall.setupSpreadsheet()  → creates the DB spreadsheet + 18 sheets
+ *   2. OnInstall.setupDriveRoot()    → creates root Drive folder
+ *   3. Paste the two IDs into src/00-config/Config.gs and clasp push again.
+ *   4. OnInstall.setupScriptProperties({ pepper: '...' }) → set PASSWORD_PEPPER
+ *   5. OnInstall.seedAll()           → seeds roles, permissions, categories,
+ *                                       and creates the default admin user.
+ *
+ * The seed is idempotent — running it twice will not duplicate rows.
+ */
+
+const OnInstall = (function () {
+  /**
+   * Column definitions for every table. Order matters: it determines the
+   * physical column layout of the sheet. AUDIT_COLUMNS are appended after
+   * the domain columns.
+   */
+  const SCHEMA = {
+    [SHEETS.USERS]: [
+      'id', 'email', 'passwordHash', 'roleId', 'employeeId',
+      'status', 'lastLoginAt', 'failedLoginCount',
+      'passwordResetToken', 'passwordResetExpiry',
+    ],
+    [SHEETS.ROLES]: ['id', 'code', 'name', 'description', 'isSystem'],
+    [SHEETS.PERMISSIONS]: ['id', 'roleId', 'resource', 'action', 'scope'],
+
+    [SHEETS.EMPLOYEES]: [
+      'id', 'employeeNumber', 'firstName', 'lastName', 'email', 'phone',
+      'departmentId', 'positionId', 'joinDate',
+      'employmentStatus', 'availabilityStatus',
+      'skills', 'certificates',
+      'emergencyContactName', 'emergencyContactPhone',
+      'driveFolderId', 'notes',
+    ],
+    [SHEETS.DEPARTMENTS]: ['id', 'code', 'name', 'managerId'],
+    [SHEETS.POSITIONS]: ['id', 'code', 'name', 'level'],
+
+    [SHEETS.CLIENTS]: [
+      'id', 'clientCode', 'companyName', 'industry',
+      'address', 'city', 'country',
+      'contactPersonName', 'contactPersonEmail', 'contactPersonPhone',
+      'contractInfo', 'driveFolderId', 'notes',
+    ],
+
+    [SHEETS.PROJECTS]: [
+      'id', 'projectNumber', 'name', 'clientId', 'projectType', 'priority',
+      'status', 'location', 'startDate', 'endDate',
+      'contractValue', 'currency', 'progress', 'managerId',
+      'driveFolderId', 'description', 'notes',
+    ],
+    [SHEETS.MILESTONES]: [
+      'id', 'projectId', 'name', 'description', 'dueDate',
+      'completedAt', 'status', 'weight', 'order',
+    ],
+    [SHEETS.ASSIGNMENTS]: [
+      'id', 'projectId', 'employeeId', 'role', 'assignmentStatus',
+      'allocationPercentage', 'startDate', 'endDate', 'remarks',
+    ],
+    [SHEETS.ISSUES]: [
+      'id', 'projectId', 'title', 'description', 'category',
+      'priority', 'riskLevel', 'status',
+      'reportedBy', 'assignedTo', 'dueDate', 'resolvedAt',
+      'resolution', 'rootCause', 'lessonsLearned', 'escalatedTo',
+    ],
+
+    [SHEETS.BUDGET_CATEGORIES]: ['id', 'code', 'name', 'description', 'isSystem'],
+    [SHEETS.BUDGETS]: [
+      'id', 'projectId', 'fiscalYear',
+      'totalPlanned', 'totalRealized',
+      'status', 'approvedBy', 'approvedAt', 'notes',
+    ],
+    [SHEETS.BUDGET_DETAILS]: [
+      'id', 'budgetId', 'categoryId',
+      'plannedAmount', 'realizedAmount', 'remainingAmount', 'notes',
+    ],
+    [SHEETS.EXPENSES]: [
+      'id', 'expenseNumber', 'projectId', 'budgetDetailId', 'categoryId',
+      'requesterId', 'amount', 'currency', 'description', 'vendor',
+      'receiptDriveId', 'status', 'approvalChain',
+      'paidAt', 'paidBy', 'paymentMethod',
+    ],
+
+    [SHEETS.NOTIFICATIONS]: [
+      'id', 'userId', 'category', 'title', 'body', 'link',
+      'isRead', 'readAt', 'emailSent',
+    ],
+
+    [SHEETS.AUDIT_LOGS]: [
+      'id', 'timestamp', 'userId', 'userEmail', 'action', 'module',
+      'entityId', 'oldValue', 'newValue', 'ipAddress', 'userAgent',
+    ],
+
+    [SHEETS.SETTINGS]: ['id', 'key', 'value', 'scope', 'description'],
+  };
+
+  /** Sheets whose rows are append-only (no update/delete allowed). */
+  const APPEND_ONLY = [SHEETS.AUDIT_LOGS];
+
+  function columnsFor(sheetName) {
+    const domain = SCHEMA[sheetName].slice();
+    if (APPEND_ONLY.indexOf(sheetName) !== -1) {
+      // AuditLogs already includes timestamp; only add createdBy/at style?
+      // For traceability we still stamp created* on all rows.
+      return domain;
+    }
+    return domain.concat(AUDIT_COLUMNS);
+  }
+
+  /**
+   * Create the primary spreadsheet and all 18 sheets with headers.
+   * @returns {string} the spreadsheet ID (also logged).
+   */
+  function setupSpreadsheet() {
+    const ss = SpreadsheetApp.create(Config.COMPANY_NAME + ' ERP — Database');
+    const id = ss.getId();
+
+    // Delete the default "Sheet1"
+    const defaultSheet = ss.getSheetByName('Sheet1');
+
+    Object.keys(SCHEMA).forEach(function (name) {
+      const sheet = ss.insertSheet(name);
+      const headers = columnsFor(name);
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      sheet.setFrozenRows(1);
+      sheet.getRange(1, 1, 1, headers.length)
+        .setFontWeight('bold')
+        .setBackground('#f1f3f5');
+      sheet.autoResizeColumns(1, headers.length);
+    });
+
+    if (defaultSheet) ss.deleteSheet(defaultSheet);
+
+    console.log('==========================================================');
+    console.log('SPREADSHEET CREATED');
+    console.log('URL: ' + ss.getUrl());
+    console.log('ID:  ' + id);
+    console.log('==========================================================');
+    console.log('Next: paste this ID into src/00-config/Config.gs');
+    console.log("        Config.SPREADSHEET_ID = '" + id + "';");
+    console.log('==========================================================');
+    return id;
+  }
+
+  /**
+   * Create the root Drive folder with the standard subfolder layout.
+   * @returns {string} the folder ID (also logged).
+   */
+  function setupDriveRoot() {
+    const root = DriveApp.createFolder(Config.COMPANY_NAME + ' ERP — Files');
+    root.createFolder('projects');
+    root.createFolder('clients');
+    root.createFolder('employees');
+    root.createFolder('backups');
+    const id = root.getId();
+
+    console.log('==========================================================');
+    console.log('DRIVE ROOT FOLDER CREATED');
+    console.log('URL: ' + root.getUrl());
+    console.log('ID:  ' + id);
+    console.log('==========================================================');
+    console.log('Next: paste this ID into src/00-config/Config.gs');
+    console.log("        Config.DRIVE_ROOT_FOLDER_ID = '" + id + "';");
+    console.log('==========================================================');
+    return id;
+  }
+
+  /**
+   * Store the password pepper and any other script properties. Run this
+   * once. The pepper is generated for you if not provided; save it
+   * somewhere safe (e.g. a password manager) — losing it invalidates every
+   * stored password hash.
+   *
+   * @param {{pepper?: string, env?: string}=} opts
+   */
+  function setupScriptProperties(opts) {
+    const props = PropertiesService.getScriptProperties();
+    let pepper = opts && opts.pepper;
+    if (!pepper) {
+      const uuid1 = Utilities.getUuid().replace(/-/g, '');
+      const uuid2 = Utilities.getUuid().replace(/-/g, '');
+      pepper = uuid1 + uuid2;
+      console.log('Generated new PASSWORD_PEPPER: ' + pepper);
+      console.log('SAVE THIS SOMEWHERE SAFE. It cannot be recovered later.');
+    }
+    props.setProperty('PASSWORD_PEPPER', pepper);
+    props.setProperty('ENV', (opts && opts.env) || 'dev');
+    console.log('Script properties set. PASSWORD_PEPPER length=' + pepper.length);
+  }
+
+  // ---------- Seeding ----------
+
+  function _findByCode(sheetName, code) {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName(sheetName);
+    const lastRow = sheet.getLastRow();
+    const lastCol = sheet.getLastColumn();
+    if (lastRow < 2) return null;
+    const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+    const codeIdx = headers.indexOf('code');
+    const idIdx = headers.indexOf('id');
+    if (codeIdx === -1 || idIdx === -1) return null;
+    const values = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+    for (let i = 0; i < values.length; i++) {
+      if (values[i][codeIdx] === code) return values[i][idIdx];
+    }
+    return null;
+  }
+
+  function seedRoles() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName(SHEETS.ROLES);
+    const rolesDef = [
+      { code: 'ADMIN', name: 'Administrator', description: 'Full system access' },
+      { code: 'DIRECTOR', name: 'Director', description: 'Executive read + high-value approvals' },
+      { code: 'FINANCE', name: 'Finance', description: 'Budget, expense, payment operations' },
+      { code: 'PM', name: 'Project Manager', description: 'Manage own projects and teams' },
+      { code: 'OM', name: 'Operation Manager', description: 'Cross-project oversight' },
+      { code: 'SUPERVISOR', name: 'Site Supervisor', description: 'Field / on-site supervision' },
+      { code: 'EMPLOYEE', name: 'Employee', description: 'View own assignments' },
+    ];
+    const now = DateUtil.nowIso();
+    const created = [];
+    rolesDef.forEach(function (r) {
+      if (_findByCode(SHEETS.ROLES, r.code)) return;
+      const id = IdGenerator.generate(ID_PREFIX.ROLE);
+      sheet.appendRow([
+        id, r.code, r.name, r.description, true,
+        now, 'system', now, 'system', false,
+      ]);
+      created.push(r.code);
+    });
+    console.log('Roles seeded: ' + created.join(', ') || '(no new roles)');
+  }
+
+  function seedPermissions() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName(SHEETS.PERMISSIONS);
+    const now = DateUtil.nowIso();
+    // Clear any existing permissions (idempotent full replace)
+    const lastRow = sheet.getLastRow();
+    if (lastRow > 1) sheet.deleteRows(2, lastRow - 1);
+
+    const roleCodeToId = {};
+    ['ADMIN', 'DIRECTOR', 'FINANCE', 'PM', 'OM', 'SUPERVISOR', 'EMPLOYEE'].forEach(function (code) {
+      roleCodeToId[code] = _findByCode(SHEETS.ROLES, code);
+    });
+
+    const rows = [];
+    flattenPermissionMatrix().forEach(function (p) {
+      const roleId = roleCodeToId[p.roleCode];
+      if (!roleId) return;
+      rows.push([
+        IdGenerator.generate(ID_PREFIX.PERM),
+        roleId, p.resource, p.action, p.scope,
+        now, 'system', now, 'system', false,
+      ]);
+    });
+    if (rows.length) {
+      sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+    }
+    console.log('Permissions seeded: ' + rows.length + ' rows.');
+  }
+
+  function seedBudgetCategories() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName(SHEETS.BUDGET_CATEGORIES);
+    const cats = [
+      { code: 'SALARY', name: 'Salary & Contractor', description: 'Team salaries and contractor fees' },
+      { code: 'TOOLS', name: 'Tools & Software', description: 'Licences, SaaS, IDE, plugins' },
+      { code: 'CLOUD', name: 'Cloud & Infrastructure', description: 'AWS, GCP, hosting, CDN' },
+      { code: 'TRAVEL', name: 'Travel', description: 'Client visits, offsites' },
+      { code: 'MARKETING', name: 'Marketing', description: 'Campaigns, materials' },
+      { code: 'TRAINING', name: 'Training', description: 'Courses, certifications, books' },
+      { code: 'EQUIPMENT', name: 'Equipment', description: 'Hardware, laptops, peripherals' },
+      { code: 'CONTINGENCY', name: 'Contingency', description: 'Unplanned expenses buffer' },
+      { code: 'OTHER', name: 'Other', description: 'Miscellaneous' },
+    ];
+    const now = DateUtil.nowIso();
+    const created = [];
+    cats.forEach(function (c) {
+      if (_findByCode(SHEETS.BUDGET_CATEGORIES, c.code)) return;
+      sheet.appendRow([
+        IdGenerator.generate(ID_PREFIX.BUDGET_CATEGORY),
+        c.code, c.name, c.description, true,
+        now, 'system', now, 'system', false,
+      ]);
+      created.push(c.code);
+    });
+    console.log('BudgetCategories seeded: ' + created.join(', ') || '(no new categories)');
+  }
+
+  function seedDefaultAdmin() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const userSheet = ss.getSheetByName(SHEETS.USERS);
+    const now = DateUtil.nowIso();
+
+    // Check if any admin already exists (idempotency)
+    const lastRow = userSheet.getLastRow();
+    const lastCol = userSheet.getLastColumn();
+    if (lastRow > 1) {
+      const values = userSheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+      const headers = userSheet.getRange(1, 1, 1, lastCol).getValues()[0];
+      const emailIdx = headers.indexOf('email');
+      for (let i = 0; i < values.length; i++) {
+        if (values[i][emailIdx] === Config.SUPPORT_EMAIL) {
+          console.log('Default admin already exists: ' + Config.SUPPORT_EMAIL);
+          return;
+        }
+      }
+    }
+
+    const adminRoleId = _findByCode(SHEETS.ROLES, 'ADMIN');
+    if (!adminRoleId) {
+      throw new Error('ADMIN role not found. Run seedRoles() first.');
+    }
+
+    const tempPassword = _generateTempPassword();
+    const passwordHash = Hasher.hash(tempPassword);
+    userSheet.appendRow([
+      IdGenerator.generate(ID_PREFIX.USER),
+      Config.SUPPORT_EMAIL,
+      passwordHash,
+      adminRoleId,
+      '', // employeeId (admin has no employee record initially)
+      USER_STATUS.ACTIVE,
+      '', // lastLoginAt
+      0, // failedLoginCount
+      '', // passwordResetToken
+      '', // passwordResetExpiry
+      now, 'system', now, 'system', false,
+    ]);
+
+    console.log('==========================================================');
+    console.log('DEFAULT ADMIN CREATED');
+    console.log('Email:    ' + Config.SUPPORT_EMAIL);
+    console.log('Password: ' + tempPassword);
+    console.log('==========================================================');
+    console.log('CHANGE THIS PASSWORD IMMEDIATELY AFTER FIRST LOGIN.');
+    console.log('==========================================================');
+  }
+
+  function _generateTempPassword() {
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghjkmnpqrstuvwxyz';
+    const digits = '23456789';
+    const symbols = '!@#$%^&*';
+    const all = upper + lower + digits + symbols;
+    function pick(alphabet) {
+      return alphabet.charAt(Math.floor(Math.random() * alphabet.length));
+    }
+    let pwd = pick(upper) + pick(lower) + pick(digits) + pick(symbols);
+    while (pwd.length < 12) pwd += pick(all);
+    return pwd;
+  }
+
+  function seedAll() {
+    if (!Config.SPREADSHEET_ID || Config.SPREADSHEET_ID.indexOf('REPLACE_') === 0) {
+      throw new Error(
+        'Config.SPREADSHEET_ID not set. Run setupSpreadsheet() and paste the ID into Config.gs.'
+      );
+    }
+    seedRoles();
+    seedPermissions();
+    seedBudgetCategories();
+    seedDefaultAdmin();
+    console.log('----------------------------------------------------------');
+    console.log('SEED COMPLETE. Deploy the Web App and log in with the admin.');
+    console.log('----------------------------------------------------------');
+  }
+
+  return {
+    setupSpreadsheet: setupSpreadsheet,
+    setupDriveRoot: setupDriveRoot,
+    setupScriptProperties: setupScriptProperties,
+    seedRoles: seedRoles,
+    seedPermissions: seedPermissions,
+    seedBudgetCategories: seedBudgetCategories,
+    seedDefaultAdmin: seedDefaultAdmin,
+    seedAll: seedAll,
+    _SCHEMA: SCHEMA,
+  };
+})();

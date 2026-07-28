@@ -1,0 +1,240 @@
+# Doc 06 — Implementation Roadmap
+
+## Section 12. Implementation Plan
+
+Estimasi berbasis single senior dev bekerja part-time (~15 jam/minggu). Sesuaikan ratio bila tim lebih besar.
+
+### 12.1 Overview Timeline
+
+| Phase | Duration | Focus | Deliverable |
+|---|---|---|---|
+| **Phase 0** | 1 minggu | Setup & Foundation | Repo, clasp, base structure, seed script |
+| **Phase 1a** | 2 minggu | Auth + RBAC + User Mgmt | Login working, 7 roles seeded, permission engine |
+| **Phase 1b** | 2 minggu | Employee + Master Data | Employee CRUD, departments, positions |
+| **Phase 1c** | 2 minggu | Client + Project | Client mgmt, Project CRUD + Milestones |
+| **Phase 1d** | 2 minggu | Assignment Engine ⭐ | Many-to-many multi-role assignments |
+| **Phase 1e** | 3 minggu | Budget + Expense | Budget planning, expense with approval workflow |
+| **Phase 1f** | 1 minggu | Dashboard + Notifications | 4 role-based dashboards, notification center |
+| **Phase 1g** | 1 minggu | Polishing & UAT | Bug fixes, UX polish, user acceptance |
+| **Phase 2** | 4–6 minggu | Nice-to-have | Issues, Petty Cash formal, Reports export |
+| **Phase 3** | On demand | Future features | Timesheet, portal, integrations |
+
+**Total Phase 1 (MVP): ~14 minggu (~3.5 bulan)**.
+
+### 12.2 Phase 0 — Foundation (Week 1)
+
+**Goal**: Sistem base ready untuk development modul.
+
+Tasks:
+- [ ] Setup Google Apps Script project
+- [ ] Buat Google Sheet database dengan 18 sheets (per section 3.4)
+- [ ] Setup clasp + local repo + `.clasp.json`
+- [ ] `package.json`, `.gitignore`, ESLint config
+- [ ] `appsscript.json` manifest (timezone, oauth scopes)
+- [ ] Buat root Drive folder untuk file storage
+- [ ] `00__Config.gs` — SPREADSHEET_ID, DRIVE_ROOT_FOLDER_ID, thresholds
+- [ ] `00__Constants.gs`, `00__Enums.gs`, `00__Permissions.gs`
+- [ ] `01__Router.gs`, `01__Session.gs`, `01__Response.gs`, `01__Errors.gs`, `01__Logger.gs`
+- [ ] `02__IdGenerator.gs`, `02__Hasher.gs`, `02__DateUtil.gs`, `02__ValidatorUtil.gs`, `02__CacheHelper.gs`, `02__LockHelper.gs`, `02__DriveHelper.gs`
+- [ ] `03__BaseRepository.gs` — abstract CRUD atas sheet
+- [ ] `07__OnInstall.gs` — seed Roles, BudgetCategories, admin user
+- [ ] Test manual: install → seed berhasil → login admin default
+
+Definition of Done: bisa run `onInstall()` sekali sukses, sheet ter-populate seed data.
+
+### 12.3 Phase 1a — Auth + RBAC (Weeks 2–3)
+
+Tasks:
+- [ ] `UserRepository`, `RoleRepository`, `PermissionRepository`
+- [ ] `AuthService` (login, logout, forgot, reset, changePassword)
+- [ ] `PermissionService` (can, require, scoped queries)
+- [ ] `AuthController`
+- [ ] Seed 7 roles + permission matrix
+- [ ] UI: Login page, Forgot page, Reset page
+- [ ] UI: AppShell layout + Sidebar + Navbar (empty content)
+- [ ] Session middleware di Router (setiap request cek auth kecuali public routes)
+- [ ] AuditLog untuk login/logout/failed
+- [ ] Email template: password reset
+- [ ] Manual test: 7 roles login sukses, forgot password flow, permission denied UI
+
+Definition of Done: 7 role user bisa login, dashboard placeholder tampil, permission check kerja server-side.
+
+### 12.4 Phase 1b — Employee & Master Data (Weeks 4–5)
+
+Tasks:
+- [ ] `EmployeeRepository`, `DepartmentRepository`, `PositionRepository`
+- [ ] `EmployeeService`, `EmployeeValidator`
+- [ ] `EmployeeController`
+- [ ] UI: EmployeeList (table + filter + search), EmployeeForm, EmployeeDetail (tabbed dengan assignment history placeholder)
+- [ ] Master Department & Position CRUD (Admin only)
+- [ ] Employee availability status auto-update (Phase 2 auto; Phase 1 manual)
+- [ ] Bulk import (CSV) — deferred ke Phase 2
+- [ ] Manual test: CRUD employee, filter, search, department transfer
+
+### 12.5 Phase 1c — Client & Project (Weeks 6–7)
+
+Tasks:
+- [ ] `ClientRepository`, `ClientService`, `ClientController`, `ClientValidator`
+- [ ] UI Client: List + Form
+- [ ] `ProjectRepository`, `MilestoneRepository`
+- [ ] `ProjectService`, `ProjectValidator`
+- [ ] `ProjectController`
+- [ ] Auto-generate projectNumber (`PRJ-YYYY-NNNN` dengan LockService untuk sequence)
+- [ ] Drive folder auto-create per project
+- [ ] UI Project: List, Form (multi-step: Info → Timeline → Milestones)
+- [ ] UI Project Detail (tabbed): Overview, Milestones (Team/Budget/Expenses tabs placeholder)
+- [ ] Milestone CRUD + completion tracking
+- [ ] Project progress auto-calc dari milestones
+- [ ] Manual test: create project, milestones, mark complete, check progress
+
+### 12.6 Phase 1d — Assignment Engine (Weeks 8–9)
+
+**⭐ Core requirement — banyak PM/OM per project, banyak project per employee**
+
+Tasks:
+- [ ] `AssignmentRepository` dengan efficient index (cache: byProject, byEmployee)
+- [ ] `AssignmentService` (create, createBulk, update, cancel, workloadReport)
+- [ ] `AssignmentValidator` (FK check, allocation warning, overlap warning)
+- [ ] `AssignmentController`
+- [ ] UI: AssignmentByProject (group by role, avatar stack, allocation bar)
+- [ ] UI: AssignmentByEmployee (timeline list, aggregate allocation)
+- [ ] UI: AssignmentForm modal (multi-select employees + role + allocation + dates)
+- [ ] UI: Workload analysis view (top over-allocated)
+- [ ] Notifications on assignment create/update/cancel
+- [ ] Audit log complete field diff
+- [ ] Historical assignments preserved (visual "Past assignments" section)
+- [ ] Manual test: 
+  - 1 employee assigned ke 3 project berbeda dengan role berbeda
+  - 1 project punya 2 PM + 3 developer + 1 QA
+  - Cancel assignment → status Cancelled, tetap muncul di history
+  - Filter by role di project detail
+
+Definition of Done: many-to-many multi-role fully functional dengan UI intuitif.
+
+### 12.7 Phase 1e — Budget + Expense (Weeks 10–12)
+
+Tasks:
+- [ ] `BudgetRepository`, `BudgetDetailRepository`, `BudgetCategoryRepository`
+- [ ] `BudgetService` (upsert, submit, approve, reject, revise)
+- [ ] `BudgetValidator`
+- [ ] `BudgetController`
+- [ ] UI Budget: BudgetForm (category × amount grid), BudgetList
+- [ ] `ExpenseRepository`, `ExpenseService`, `ExpenseValidator`, `ExpenseController`
+- [ ] Approval workflow engine: threshold-based routing, approval chain in JSON
+- [ ] `ApprovalService` (routeNext, approve, reject)
+- [ ] UI Expense: ExpenseList (filter by status, project, date), ExpenseForm (with Drive receipt upload)
+- [ ] UI Approval Inbox (per user role)
+- [ ] Realtime remaining budget update on expense pay
+- [ ] Email notification untuk approval chain
+- [ ] Audit log semua approval decision
+- [ ] Manual test: 
+  - Submit expense < PM threshold → langsung ke Finance
+  - Submit expense > Director threshold → PM → Finance → Director
+  - Reject di step manapun → notif requester
+  - Pay approved expense → budget remaining update
+  - Try approve without permission → denied
+
+### 12.8 Phase 1f — Dashboard + Notifications (Week 13)
+
+Tasks:
+- [ ] `DashboardService` — aggregate queries per role
+- [ ] `NotificationService` + `NotificationRepository`
+- [ ] `EmailService` (template render + Gmail send + retry queue)
+- [ ] `DashboardController`, `NotificationController`
+- [ ] UI Dashboard Director: 4 KPI + 2 chart + late projects table
+- [ ] UI Dashboard PM: my projects, team allocation donut
+- [ ] UI Dashboard Finance: pending approval, cash flow, expense by category
+- [ ] UI Dashboard Employee: my assignments
+- [ ] Bell icon dengan unread count + dropdown notification list
+- [ ] Notification preferences page
+- [ ] Trigger daily: assignment expire, milestone reminder (H-3, H-1, overdue)
+- [ ] Trigger hourly: email queue retry
+- [ ] Manual test semua dashboard per role
+
+### 12.9 Phase 1g — Polishing & UAT (Week 14)
+
+Tasks:
+- [ ] End-to-end test scenarios (manual checklist)
+- [ ] UX polish: empty states, loading states, error states, toast consistency
+- [ ] Responsive test (mobile, tablet)
+- [ ] Performance test dengan 1000 dummy records per sheet
+- [ ] Security review self-audit (per doc 05)
+- [ ] Documentation: user manual per role (Google Doc)
+- [ ] Backup script setup (daily copy spreadsheet)
+- [ ] UAT dengan 2-3 real user, gather feedback, iterate
+
+### 12.10 Phase 2 — Nice-to-Have (Weeks 15–20)
+
+Prioritas urutan implementasi:
+1. Project Issues (issue register, escalation, resolution tracking)
+2. Petty Cash formal workflow (terpisah dari Expense)
+3. Budget Request formal workflow
+4. Reports export (PDF via HtmlService → Blob, XLSX via Sheets copy)
+5. Advanced Filter builder
+6. Bulk import CSV
+7. Google Calendar sync milestone
+8. Dark mode
+
+### 12.11 Phase 3 — Future (On Demand)
+
+- Timesheet & billable hours
+- Client-facing portal
+- Invoice generation
+- Looker Studio dashboard
+- WhatsApp API integration
+- Google Chat bot
+- Cloud SQL migration
+- PWA mobile
+- SSO Google OAuth
+- 2FA
+
+### 12.12 Testing Strategy
+
+Karena Apps Script tidak native mendukung unit testing:
+- **Manual test scripts** di `tests/manual-checklist.md` per module
+- **Test data seeder** function untuk populate 100+ realistic records
+- **QA spreadsheet** terpisah untuk pre-prod test
+- **Regression checklist** wajib jalankan sebelum release
+
+Optional Phase 2: setup Node.js Jest + GAS mock library (`gas-mock-globals`) untuk unit test murni logic tanpa Sheets.
+
+### 12.13 Deployment Strategy
+
+1. **Development**: local + clasp push ke Dev Spreadsheet copy
+2. **Staging**: clasp push ke Staging Apps Script bound ke Staging Spreadsheet copy dari data prod (anonymized)
+3. **Production**: clasp push ke Prod Apps Script; version tag di Apps Script deployment
+4. **Rollback**: revert ke previous deployment version via GAS Web App UI (< 1 min)
+
+### 12.14 Success Metrics
+
+Setelah 1 bulan penggunaan MVP:
+- ≥ 80% karyawan aktif menggunakan sistem (login weekly)
+- ≥ 90% approval flow via sistem (bukan lagi WhatsApp)
+- Waktu buat report bulanan turun dari 4 jam → 15 menit
+- 0 kejadian data loss (backup verified)
+- Rata-rata page load < 3 detik
+- Uptime ≥ 99% (excluding Google Workspace incident)
+
+### 12.15 Migration Decision Point
+
+Setelah 6 bulan MVP production, evaluasi:
+- Total records aktif per sheet
+- Frekuensi lock timeout errors
+- Average query time dashboard
+- User complaints tentang performance
+
+Bila 2 dari 4 threshold tercapai → mulai plan migrasi ke **Cloud SQL PostgreSQL** (~3 minggu effort dengan repository pattern yang sudah ready).
+
+---
+
+## Section 13. Awaiting Approval
+
+Semua planning selesai. **Sebelum saya mulai generate kode**, mohon review 6 dokumen ini dan konfirmasi:
+
+1. Apakah skema database (18 sheets) sudah lengkap sesuai kebutuhan bisnis Anda?
+2. Apakah permission matrix (section 10.2) sesuai budaya perusahaan?
+3. Apakah approval thresholds default (perlu di-set konkret sekarang atau nanti)?
+4. Apakah 14-week MVP roadmap realistis dari sisi resource tim Anda?
+5. Ada modul/rule bisnis spesifik industri Anda yang belum tercover?
+
+Setelah approval, saya akan mulai Phase 0 (Foundation) sesuai roadmap.

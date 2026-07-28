@@ -1,0 +1,244 @@
+<script>
+  /**
+   * Minimal client-side runtime for the ERP web app.
+   *
+   * Responsibilities in Phase 0:
+   *   - Session token persistence (localStorage)
+   *   - RPC wrapper: ERP.api(action, payload) → Promise
+   *   - Basic hash router: #/dashboard, #/employees, etc.
+   *   - Sidebar collapse on mobile
+   *
+   * Later phases will attach module-specific views to window.ERP.views.
+   */
+  (function () {
+    'use strict';
+
+    var SESSION_KEY = 'erp.session';
+    var USER_KEY = 'erp.user';
+
+    var ERP = (window.ERP = {
+      env: '<?= env ?>',
+      version: '<?= version ?>',
+      appName: '<?= appName ?>',
+      routes: {},
+      views: {},
+    });
+
+    // ---------- Session ----------
+
+    ERP.session = {
+      get: function () {
+        try {
+          return localStorage.getItem(SESSION_KEY) || null;
+        } catch (_e) {
+          return null;
+        }
+      },
+      set: function (token) {
+        try {
+          if (token) localStorage.setItem(SESSION_KEY, token);
+          else localStorage.removeItem(SESSION_KEY);
+        } catch (_e) {}
+      },
+      getUser: function () {
+        try {
+          var raw = localStorage.getItem(USER_KEY);
+          return raw ? JSON.parse(raw) : null;
+        } catch (_e) {
+          return null;
+        }
+      },
+      setUser: function (user) {
+        try {
+          if (user) localStorage.setItem(USER_KEY, JSON.stringify(user));
+          else localStorage.removeItem(USER_KEY);
+        } catch (_e) {}
+      },
+      clear: function () {
+        this.set(null);
+        this.setUser(null);
+      },
+    };
+
+    // ---------- RPC ----------
+
+    /**
+     * Call a server action.
+     * @param {string} action e.g. 'employee.list'
+     * @param {Object} payload
+     * @returns {Promise<Object>} resolves with `data`, rejects with envelope error.
+     */
+    ERP.api = function (action, payload) {
+      return new Promise(function (resolve, reject) {
+        var token = ERP.session.get();
+        google.script.run
+          .withSuccessHandler(function (envelope) {
+            if (!envelope || envelope.ok !== true) {
+              reject((envelope && envelope.error) || { code: 'UNKNOWN', message: 'No response.' });
+              return;
+            }
+            resolve(envelope.data);
+          })
+          .withFailureHandler(function (err) {
+            reject({ code: 'TRANSPORT_ERROR', message: err && err.message ? err.message : String(err) });
+          })
+          .api(action, payload || {}, token);
+      });
+    };
+
+    // ---------- Toast ----------
+
+    ERP.toast = function (message, type) {
+      var container = document.querySelector('.erp-toast-container');
+      if (!container) {
+        container = document.createElement('div');
+        container.className = 'erp-toast-container';
+        document.body.appendChild(container);
+      }
+      var el = document.createElement('div');
+      el.className =
+        'toast align-items-center text-bg-' + (type || 'primary') + ' border-0 mb-2 show';
+      el.setAttribute('role', 'alert');
+      el.innerHTML =
+        '<div class="d-flex"><div class="toast-body">' +
+        escapeHtml(message) +
+        '</div>' +
+        '<button type="button" class="btn-close btn-close-white me-2 m-auto" aria-label="Close"></button></div>';
+      container.appendChild(el);
+      el.querySelector('.btn-close').addEventListener('click', function () {
+        el.remove();
+      });
+      setTimeout(function () {
+        el.remove();
+      }, 4500);
+    };
+
+    function escapeHtml(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // ---------- Router ----------
+
+    ERP.registerRoute = function (name, handler) {
+      ERP.routes[name] = handler;
+    };
+
+    function currentRoute() {
+      var hash = window.location.hash || '#/dashboard';
+      var path = hash.replace(/^#\/?/, '');
+      var parts = path.split('/');
+      return { name: parts[0] || 'dashboard', params: parts.slice(1) };
+    }
+
+    function render() {
+      var route = currentRoute();
+      var content = document.getElementById('erp-content-root');
+      if (!content) return;
+
+      // Update sidebar active state
+      document.querySelectorAll('#erp-nav .nav-link').forEach(function (link) {
+        var name = link.getAttribute('data-route');
+        link.classList.toggle('active', name === route.name);
+      });
+
+      var handler = ERP.routes[route.name];
+      if (handler) {
+        try {
+          handler(content, route.params);
+        } catch (e) {
+          console.error(e);
+          ERP.toast('Failed to render view: ' + e.message, 'danger');
+        }
+      } else {
+        content.innerHTML =
+          '<div class="erp-empty-state">' +
+          '<span class="material-icons">construction</span>' +
+          '<h5 class="mt-3">Coming soon</h5>' +
+          '<p>The "' +
+          escapeHtml(route.name) +
+          '" module is not yet implemented.</p></div>';
+      }
+    }
+
+    window.addEventListener('hashchange', render);
+
+    // ---------- Auth guards ----------
+
+    ERP.requireLogin = function () {
+      var user = ERP.session.getUser();
+      if (!user || !ERP.session.get()) {
+        renderLogin();
+        return false;
+      }
+      return true;
+    };
+
+    function renderLogin() {
+      // Placeholder Phase 0: real login UI comes in Phase 1a.
+      var content = document.getElementById('erp-content-root');
+      if (!content) return;
+      content.innerHTML =
+        '<div class="erp-empty-state">' +
+        '<span class="material-icons">lock</span>' +
+        '<h5 class="mt-3">Authentication not yet implemented</h5>' +
+        '<p>Phase 1a will replace this placeholder with a real login screen.<br>' +
+        'For now, the shell is served but you cannot sign in.</p></div>';
+    }
+
+    // ---------- Bootstrap ----------
+
+    document.addEventListener('DOMContentLoaded', function () {
+      // Sidebar toggle (mobile)
+      var toggle = document.getElementById('erp-sidebar-toggle');
+      var sidebar = document.getElementById('erp-sidebar');
+      if (toggle && sidebar) {
+        toggle.addEventListener('click', function () {
+          sidebar.classList.toggle('open');
+        });
+      }
+
+      // Logout
+      var logoutBtn = document.getElementById('erp-logout-btn');
+      if (logoutBtn) {
+        logoutBtn.addEventListener('click', function (e) {
+          e.preventDefault();
+          ERP.api('auth.logout').finally(function () {
+            ERP.session.clear();
+            window.location.hash = '#/login';
+            render();
+          });
+        });
+      }
+
+      // User label in navbar
+      var user = ERP.session.getUser();
+      var email = document.getElementById('erp-user-email');
+      if (email && user && user.email) email.textContent = user.email;
+
+      // Health-check the deployment so the operator knows the shell is wired up.
+      ERP.api('system.health')
+        .then(function (info) {
+          console.info('[ERP] backend healthy', info);
+        })
+        .catch(function (err) {
+          ERP.toast('Backend unreachable: ' + (err && err.message), 'danger');
+        });
+
+      render();
+    });
+  })();
+</script>
+
+<script
+  src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"
+  integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz"
+  crossorigin="anonymous"
+></script>
+
+<script
+  src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"
+></script>

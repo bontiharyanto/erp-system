@@ -1,0 +1,30 @@
+{
+  "root": true,
+  "parserOptions": {
+    "ecmaVersion": 2020,
+    "sourceType": "script"
+  },
+  "env": {
+    "es2020": true,
+    "browser": false
+  },
+  "plugins": ["googleappsscript"],
+  "extends": ["eslint:recommended"],
+  "globals": {
+    "googleappsscript/googleappsscript": "readonly"
+  },
+  "rules": {
+    "no-unused-vars": ["warn", { "argsIgnorePattern": "^_" }],
+    "no-undef": "off",
+    "prefer-const": "warn",
+    "no-var": "warn",
+    "eqeqeq": ["error", "smart"],
+    "no-console": "off"
+  },
+  "overrides": [
+    {
+      "files": ["src/**/*.gs"],
+      "parserOptions": { "sourceType": "script" }
+    }
+  ]
+}

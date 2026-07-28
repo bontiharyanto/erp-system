@@ -1,0 +1,26 @@
+{
+  "scriptId": "PASTE_YOUR_APPS_SCRIPT_PROJECT_ID_HERE",
+  "rootDir": "./src",
+  "fileExtension": "gs",
+  "filePushOrder": [
+    "00-config/Config.gs",
+    "00-config/Constants.gs",
+    "00-config/Enums.gs",
+    "00-config/Permissions.gs",
+    "01-core/Errors.gs",
+    "01-core/Response.gs",
+    "01-core/Logger.gs",
+    "01-core/Session.gs",
+    "01-core/Router.gs",
+    "02-utilities/IdGenerator.gs",
+    "02-utilities/Hasher.gs",
+    "02-utilities/DateUtil.gs",
+    "02-utilities/StringUtil.gs",
+    "02-utilities/ValidatorUtil.gs",
+    "02-utilities/CacheHelper.gs",
+    "02-utilities/LockHelper.gs",
+    "02-utilities/DriveHelper.gs",
+    "03-repositories/BaseRepository.gs",
+    "07-triggers/OnInstall.gs"
+  ]
+}

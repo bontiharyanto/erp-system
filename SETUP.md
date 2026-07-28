@@ -1,0 +1,152 @@
+# Setup Guide (Phase 0)
+
+End-to-end steps to get a fresh copy of the ERP running on your Google Workspace account. Estimated time: **30 minutes**.
+
+Prerequisites:
+- Node.js ≥ 18 (for clasp)
+- A Google Workspace account (or personal Google account — the app will still work, just without domain restrictions)
+- Google Apps Script "Google Apps Script API" enabled: https://script.google.com/home/usersettings
+
+---
+
+## 1. Clone & install tooling
+
+```bash
+git clone <your-repo-url> erp-system
+cd erp-system
+npm install
+npx clasp login
+```
+
+`clasp login` opens a browser tab; sign in with the Google account that will own the Apps Script project.
+
+## 2. Create the Apps Script project
+
+```bash
+npx clasp create --type webapp --title "ACME Corp ERP" --rootDir ./src
+```
+
+`clasp` creates two artifacts:
+- A new Apps Script project (visible at https://script.google.com)
+- A local `.clasp.json` with its `scriptId`
+
+Copy `.clasp.json.example` values into the freshly-generated `.clasp.json` (specifically `filePushOrder` — clasp does not populate it automatically):
+
+```bash
+# Manually merge filePushOrder from .clasp.json.example into .clasp.json
+```
+
+## 3. Push the code
+
+```bash
+npm run push
+```
+
+Verify in the Apps Script editor (`npm run open`) that all files landed under the `src/*` folders.
+
+## 4. Bootstrap the database
+
+Open the Apps Script editor, select `OnInstall.setupSpreadsheet` from the function dropdown, click **Run**. Grant OAuth consent when prompted (this is a one-time approval).
+
+The execution log (View → Logs) will print:
+
+```
+SPREADSHEET CREATED
+URL: https://docs.google.com/spreadsheets/d/…
+ID:  1abc…xyz
+```
+
+Copy the ID.
+
+## 5. Bootstrap the Drive folder
+
+Same editor, run `OnInstall.setupDriveRoot`. Copy the printed folder ID from the logs.
+
+## 6. Update Config.gs
+
+Edit `src/00-config/Config.gs`, replace the two placeholder constants with the IDs from steps 4 and 5:
+
+```js
+SPREADSHEET_ID: '1abc…xyz',
+DRIVE_ROOT_FOLDER_ID: '1def…uvw',
+```
+
+Push again:
+
+```bash
+npm run push
+```
+
+## 7. Set the password pepper
+
+In the Apps Script editor, run `OnInstall.setupScriptProperties`. This generates and stores a random `PASSWORD_PEPPER` in Script Properties. **Copy the printed pepper to a password manager immediately** — losing it invalidates every stored password hash and forces a rebuild.
+
+## 8. Seed reference data + default admin
+
+Run `OnInstall.seedAll`. The log will print:
+
+```
+DEFAULT ADMIN CREATED
+Email:    admin@example.com
+Password: <12-char temp password>
+```
+
+Save the temp password.
+
+## 9. Deploy the Web App
+
+In the Apps Script editor: **Deploy → New deployment** → *Type: Web app*:
+- Description: `Phase 0 shell`
+- Execute as: **User accessing the web app**
+- Who has access: **Anyone within your organization** (or your account only for testing)
+
+Click **Deploy**, authorize, and copy the Web App URL.
+
+## 10. Verify
+
+Open the Web App URL in a browser. You should see:
+- The ERP shell (sidebar, navbar, empty content area)
+- A JS console message: `[ERP] backend healthy { env: 'dev', version: '0.1.0', ... }`
+
+If the health check fails, open the Apps Script editor's Executions view for the error.
+
+---
+
+## Daily development loop
+
+```bash
+# Make changes locally
+npm run format          # optional: format with Prettier
+npm run push            # push to Apps Script
+npm run open            # open the project in a browser
+npm run logs            # tail Stackdriver logs
+```
+
+## Rolling back
+
+Every deployment is versioned. If a push breaks production:
+
+```bash
+npx clasp versions      # list versions
+```
+
+In the Apps Script editor, **Deploy → Manage deployments → Edit → Version dropdown**, pick a known-good version, save. Takes <1 minute.
+
+## What ships in Phase 0
+
+- Config, Constants, Enums, RBAC matrix
+- Router with a single `api(action, payload, sessionToken)` RPC endpoint
+- Session store (Script Properties + Cache)
+- Utilities: IdGenerator, Hasher, DateUtil, StringUtil, ValidatorUtil, CacheHelper, LockHelper, DriveHelper
+- BaseRepository (abstract Sheet-backed CRUD)
+- OnInstall (spreadsheet + Drive + seed)
+- Base UI shell (sidebar, navbar, empty content root) served by `doGet`
+- Health check route: `system.health`
+
+## What Phase 1a adds (next)
+
+- `UserRepository`, `RoleRepository`, `PermissionRepository`
+- `AuthService`, `PermissionService`
+- `AuthController` with `auth.login`, `auth.logout`, `auth.forgot`, `auth.reset`, `auth.changePassword`, `auth.me`
+- Real login screen
+- Session middleware in the Router

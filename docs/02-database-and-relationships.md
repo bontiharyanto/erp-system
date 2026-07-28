@@ -1,0 +1,391 @@
+# Doc 02 — Database Design & Data Relationships
+
+## Section 3. Database Design (Google Sheets as RDB)
+
+### 3.1 Design Philosophy
+
+Karena Google Sheets **tidak native relational**, kita harus:
+
+1. **Simulasi Primary Key** dengan ULID-style ID (26 char, sortable, no collision).
+2. **Simulasi Foreign Key** dengan kolom `xxxId` yang me-referensikan ID di sheet lain.
+3. **Simulasi Constraint** dengan validasi di service layer (server-side).
+4. **Simulasi Index** dengan menyimpan lookup map di CacheService.
+5. **Simulasi Transaction** dengan LockService + batch write + rollback-on-error di code.
+6. **Immutable Audit** append-only sheet.
+
+### 3.2 ID Generation Strategy
+
+```javascript
+// Utilities/idGenerator.js (contoh — akan diimplementasi di Phase 1)
+function generateId(prefix) {
+  const timestamp = Date.now().toString(36);         // sortable
+  const random = Math.random().toString(36).slice(2, 8);
+  return `${prefix}_${timestamp}${random}`.toUpperCase();
+  // Contoh: EMP_LX8K2H4A9M2F, PRJ_LX8K2HZP4X
+}
+```
+
+Prefix per entitas: `USR`, `EMP`, `DEP`, `POS`, `CLI`, `PRJ`, `MIL`, `ASN`, `ISS`, `BCT` (BudgetCategory), `BDG`, `BDL` (BudgetDetail), `BRQ`, `PCR` (PettyCash), `EXP`, `NTF`, `LOG`.
+
+### 3.3 Sheet-per-Table Structure
+
+**Setiap sheet punya row header standar** (row 1):
+- Kolom pertama selalu `id` (Primary Key)
+- Kolom terakhir selalu `createdAt`, `createdBy`, `updatedAt`, `updatedBy`, `isDeleted` (soft delete flag)
+- Row 2 dan seterusnya adalah data
+- Data validation applied via Apps Script setDataValidation di setup script
+
+### 3.4 Table Definitions
+
+Format kolom: `columnName : type : constraint`
+
+#### 3.4.1 `Users`
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `USR_*` |
+| email | string | UNIQUE, NOT NULL, email format |
+| passwordHash | string | NOT NULL (bcrypt-equivalent via custom impl or Utilities.computeDigest) |
+| roleId | string | FK → Roles.id, NOT NULL |
+| employeeId | string | FK → Employees.id, NULLABLE (admin bisa non-employee) |
+| status | enum | Active, Inactive, Locked |
+| lastLoginAt | datetime | nullable |
+| failedLoginCount | number | default 0 |
+| passwordResetToken | string | nullable, expires 1 jam |
+| passwordResetExpiry | datetime | nullable |
+| createdAt/By, updatedAt/By, isDeleted | audit | standard |
+
+Index: email (in-memory cache map).
+
+#### 3.4.2 `Roles`
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `ROLE_*` (seeded, tidak generated) |
+| code | string | UNIQUE (ADMIN, DIRECTOR, FINANCE, PM, OM, SUPERVISOR, EMPLOYEE) |
+| name | string | Human-readable |
+| description | string | |
+| isSystem | boolean | true = tidak bisa dihapus |
+
+Seeded on install.
+
+#### 3.4.3 `Permissions`
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK |
+| roleId | string | FK → Roles.id |
+| resource | string | mis. `project`, `employee`, `budget`, `assignment` |
+| action | string | `create`, `read`, `update`, `delete`, `approve` |
+| scope | string | `own`, `team`, `all` |
+
+Composite unique: (roleId, resource, action, scope).
+
+#### 3.4.4 `Employees`
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `EMP_*` |
+| employeeNumber | string | UNIQUE, format `EMP-YYYY-NNNN` |
+| firstName | string | NOT NULL |
+| lastName | string | NOT NULL |
+| email | string | UNIQUE, email format |
+| phone | string | |
+| departmentId | string | FK → Departments.id |
+| positionId | string | FK → Positions.id |
+| joinDate | date | |
+| employmentStatus | enum | Permanent, Contract, Intern, Probation |
+| availabilityStatus | enum | Available, Busy, OnLeave, Unavailable |
+| skills | string | comma-separated (Phase 1) or JSON array |
+| certificates | string | JSON array |
+| emergencyContactName | string | |
+| emergencyContactPhone | string | |
+| driveFolderId | string | Drive folder untuk dokumen |
+| notes | text | |
+| audit fields | | standard |
+
+#### 3.4.5 `Departments`
+`id (DEP_*)`, `code`, `name`, `managerId (FK Employees)`, `isDeleted`, audit.
+
+#### 3.4.6 `Positions`
+`id (POS_*)`, `code`, `name`, `level (Junior/Mid/Senior/Lead/Principal)`, `isDeleted`, audit.
+
+#### 3.4.7 `Clients`
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `CLI_*` |
+| clientCode | string | UNIQUE, `CLI-NNNN` |
+| companyName | string | NOT NULL |
+| industry | string | |
+| address | string | |
+| city | string | |
+| country | string | |
+| contactPersonName | string | primary contact |
+| contactPersonEmail | string | |
+| contactPersonPhone | string | |
+| contractInfo | text | ringkasan kontrak |
+| driveFolderId | string | folder client di Drive |
+| notes | text | |
+| audit fields | | standard |
+
+*Note: Untuk multi-contact-person, disediakan sheet `ClientContacts` (Phase 2). Di MVP satu contact primary sudah cukup untuk IT services.*
+
+#### 3.4.8 `Projects`
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `PRJ_*` |
+| projectNumber | string | UNIQUE, `PRJ-YYYY-NNNN` |
+| name | string | NOT NULL |
+| clientId | string | FK → Clients.id, NOT NULL |
+| projectType | enum | FixedPrice, TimeAndMaterials, Retainer, Internal |
+| priority | enum | Low, Medium, High, Critical |
+| status | enum | Draft, Active, OnHold, Completed, Cancelled |
+| location | string | mostly Remote/Office untuk IT |
+| startDate | date | |
+| endDate | date | |
+| contractValue | number | in local currency |
+| currency | string | default IDR |
+| progress | number | 0–100 (manual atau auto dari milestones) |
+| managerId | string | FK → Employees.id (primary PM; multiple PM via Assignments) |
+| driveFolderId | string | |
+| description | text | |
+| notes | text | |
+| audit fields | | |
+
+#### 3.4.9 `ProjectMilestones`
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `MIL_*` |
+| projectId | string | FK → Projects.id |
+| name | string | NOT NULL |
+| description | text | |
+| dueDate | date | |
+| completedAt | datetime | nullable |
+| status | enum | Pending, InProgress, Completed, Overdue |
+| weight | number | 0–100, sum per project = 100 (untuk progress calc) |
+| order | number | sort order |
+| audit fields | | |
+
+#### 3.4.10 `ProjectAssignments` ⭐ (Many-to-Many core)
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `ASN_*` |
+| projectId | string | FK → Projects.id, NOT NULL |
+| employeeId | string | FK → Employees.id, NOT NULL |
+| role | enum | ProjectManager, OperationManager, SiteSupervisor, TechLead, Developer, Engineer, QA, Designer, DevOps, Consultant, Support |
+| assignmentStatus | enum | Active, Completed, Suspended, Cancelled |
+| allocationPercentage | number | 0–100 |
+| startDate | date | NOT NULL |
+| endDate | date | nullable (open-ended) |
+| remarks | text | |
+| audit fields | | |
+
+**Composite Unique**: (projectId, employeeId, role, startDate) — cegah duplicate exact.
+
+**Business rule**: multiple entries dengan role sama diperbolehkan (multiple PM per project). Historical entries dengan status Completed/Cancelled tetap disimpan.
+
+#### 3.4.11 `ProjectIssues` (Phase 2 — skema disiapkan sekarang)
+`id (ISS_*)`, `projectId (FK)`, `title`, `description`, `category`, `priority (Low/Med/High/Critical)`, `riskLevel`, `status (Open/InProgress/Resolved/Closed)`, `reportedBy (FK Employees)`, `assignedTo (FK Employees)`, `dueDate`, `resolvedAt`, `resolution`, `rootCause`, `lessonsLearned`, `escalatedTo`, audit.
+
+#### 3.4.12 `BudgetCategories` (seeded)
+`id (BCT_*)`, `code`, `name`, `description`, `isSystem`, audit.
+
+Seeded: Salary, Tools & Software, Cloud & Infrastructure, Travel, Marketing, Training, Equipment, Contingency, Other.
+
+#### 3.4.13 `Budgets`
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `BDG_*` |
+| projectId | string | FK → Projects.id |
+| fiscalYear | number | 2026 dst |
+| totalPlanned | number | sum of BudgetDetails.plannedAmount |
+| totalRealized | number | cached (recalculated on expense change) |
+| status | enum | Draft, Submitted, Approved, Rejected, Revised |
+| approvedBy | string | FK → Users.id |
+| approvedAt | datetime | |
+| notes | text | |
+| audit fields | | |
+
+#### 3.4.14 `BudgetDetails`
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `BDL_*` |
+| budgetId | string | FK → Budgets.id |
+| categoryId | string | FK → BudgetCategories.id |
+| plannedAmount | number | |
+| realizedAmount | number | cached |
+| remainingAmount | number | cached = planned − realized |
+| notes | text | |
+| audit fields | | |
+
+Composite Unique: (budgetId, categoryId).
+
+#### 3.4.15 `Expenses`
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `EXP_*` |
+| expenseNumber | string | UNIQUE, `EXP-YYYY-NNNN` |
+| projectId | string | FK → Projects.id |
+| budgetDetailId | string | FK → BudgetDetails.id (agar auto-update remaining) |
+| categoryId | string | FK → BudgetCategories.id |
+| requesterId | string | FK → Users.id |
+| amount | number | |
+| currency | string | default IDR |
+| description | text | |
+| vendor | string | |
+| receiptDriveId | string | Drive file ID |
+| status | enum | Draft, Submitted, PendingPM, PendingFinance, PendingDirector, Approved, Rejected, Paid |
+| approvalChain | text | JSON: `[{approver, decision, at, comment}]` |
+| paidAt | datetime | |
+| paidBy | string | FK → Users.id |
+| paymentMethod | enum | Cash, Transfer, Reimbursement, CorporateCard |
+| audit fields | | |
+
+#### 3.4.16 `Notifications`
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `NTF_*` |
+| userId | string | FK → Users.id (recipient) |
+| category | enum | Assignment, Approval, Milestone, Budget, Issue, System |
+| title | string | |
+| body | text | |
+| link | string | in-app deep link |
+| isRead | boolean | default false |
+| readAt | datetime | |
+| emailSent | boolean | |
+| createdAt | datetime | |
+
+Retention: auto-purge > 90 hari (Phase 2 job).
+
+#### 3.4.17 `AuditLogs` (append-only)
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `LOG_*` |
+| timestamp | datetime | NOT NULL |
+| userId | string | FK → Users.id |
+| userEmail | string | denormalized untuk audit tetap valid meski user dihapus |
+| action | string | CREATE, UPDATE, DELETE, LOGIN, LOGOUT, APPROVE, REJECT, PASSWORD_CHANGE |
+| module | string | employee, project, assignment, budget, expense, user, auth |
+| entityId | string | ID record yang berubah |
+| oldValue | text | JSON (untuk UPDATE) |
+| newValue | text | JSON |
+| ipAddress | string | dari `Session.getActiveUser()` metadata bila tersedia |
+| userAgent | string | dari client-sent header |
+
+**No delete, no update**. Append-only.
+
+#### 3.4.18 `Settings` & `Configurations`
+Key-value store untuk konfigurasi global:
+- `Settings`: user-configurable (theme default, timezone, dsb)
+- `Configurations`: system-level (approval thresholds, retention policies)
+
+Format: `id`, `key`, `value` (JSON), `scope`, `description`, audit.
+
+Contoh Configuration keys:
+- `approval.expense.pmThreshold`: 1000000 (di bawah ini bypass PM approval)
+- `approval.expense.financeThreshold`: 5000000
+- `approval.expense.directorThreshold`: 20000000
+- `session.timeoutMinutes`: 480
+- `notification.email.enabled`: true
+
+---
+
+## Section 4. Data Relationships
+
+### 4.1 Entity-Relationship Diagram (Text)
+
+```
+Users ─┬─(1..1)─ Employees (optional)
+       │
+       └─(N..1)─ Roles ──(1..N)── Permissions
+
+Employees ──(N..1)── Departments
+          ──(N..1)── Positions
+          ──(1..N)── ProjectAssignments ──(N..1)── Projects
+                                                       │
+Clients ──(1..N)── Projects ──(1..N)── ProjectMilestones
+                          ──(1..N)── ProjectIssues (Phase 2)
+                          ──(1..1)── Budgets ──(1..N)── BudgetDetails
+                                                        │
+                                                        └─(N..1)─ BudgetCategories
+                          ──(1..N)── Expenses ──(N..1)── BudgetDetails
+                                             ──(N..1)── BudgetCategories
+
+Users ──(1..N)── Notifications
+Users ──(1..N)── AuditLogs
+```
+
+### 4.2 Cardinality Summary
+
+| Relationship | Type | Notes |
+|---|---|---|
+| Client ↔ Project | 1:N | 1 klien punya banyak proyek |
+| Project ↔ Milestone | 1:N | 1 proyek punya banyak milestone |
+| Project ↔ Employee | **N:M via ProjectAssignments** | inti requirement |
+| Employee ↔ Role di Project | N:M dengan attribute `role` | employee bisa punya banyak role di proyek berbeda |
+| Project ↔ Budget | 1:1 | 1 project = 1 budget aktif per fiscal year |
+| Budget ↔ BudgetDetail | 1:N | 1 budget banyak kategori |
+| BudgetDetail ↔ Expense | 1:N | banyak expense akumulasi ke 1 budget detail |
+| User ↔ Notification | 1:N | |
+| User ↔ AuditLog | 1:N | |
+
+### 4.3 Referential Integrity Enforcement (Sheets Workaround)
+
+Karena tidak ada FK constraint native, service layer WAJIB:
+
+1. **On CREATE**: Validasi bahwa semua FK ID exist di sheet target (via cached lookup).
+2. **On DELETE**: Cek dependent records — jika ada, tolak delete atau lakukan soft delete + cascade update.
+3. **On UPDATE ID**: TIDAK DIPERBOLEHKAN. ID immutable.
+4. **Orphan check job** (weekly): scan tiap FK, laporkan orphan ke AuditLog + email Admin.
+
+### 4.4 Cache Strategy (Simulasi Index)
+
+Gunakan `CacheService.getScriptCache()`:
+
+- `emp:byEmail:{email}` → employeeId (TTL 1 jam)
+- `usr:byEmail:{email}` → userId (TTL 1 jam)
+- `prj:byNumber:{num}` → projectId (TTL 1 jam)
+- `asn:byProject:{prjId}` → array of assignmentIds (TTL 15 menit)
+- `asn:byEmployee:{empId}` → array of assignmentIds (TTL 15 menit)
+- `bdg:byProject:{prjId}` → budgetId (TTL 1 jam)
+
+Cache diinvalidate secara **surgical** ketika record berubah.
+
+### 4.5 Data Validation Rules Summary (Sheet-Level + Service-Level)
+
+| Rule | Where |
+|---|---|
+| Email format | Sheet Data Validation + Service regex |
+| Enum values | Sheet Dropdown + Service whitelist |
+| Number range | Service (Sheets validation kurang reliable saat programmatic write) |
+| Date logic (startDate ≤ endDate) | Service only |
+| Uniqueness (email, projectNumber) | Service only via cache lookup |
+| FK exists | Service only |
+| Allocation ≤ 100 (warning only) | Service |
+| Required fields | Service |
+
+### 4.6 Migration Blueprint ke Cloud SQL
+
+Ketika threshold tercapai, tabel Sheets dipetakan 1:1 ke PostgreSQL:
+
+```sql
+-- Contoh skema PostgreSQL (nanti)
+CREATE TABLE project_assignments (
+  id                   VARCHAR(32) PRIMARY KEY,
+  project_id           VARCHAR(32) NOT NULL REFERENCES projects(id),
+  employee_id          VARCHAR(32) NOT NULL REFERENCES employees(id),
+  role                 VARCHAR(32) NOT NULL,
+  assignment_status    VARCHAR(16) NOT NULL,
+  allocation_pct       SMALLINT CHECK (allocation_pct BETWEEN 0 AND 100),
+  start_date           DATE NOT NULL,
+  end_date             DATE,
+  remarks              TEXT,
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_by           VARCHAR(32) NOT NULL,
+  updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_by           VARCHAR(32) NOT NULL,
+  is_deleted           BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+CREATE INDEX idx_asn_project ON project_assignments(project_id) WHERE NOT is_deleted;
+CREATE INDEX idx_asn_employee ON project_assignments(employee_id) WHERE NOT is_deleted;
+CREATE INDEX idx_asn_role ON project_assignments(role);
+```
+
+Repository interface tetap sama, hanya implementasi ganti dari `SpreadsheetApp` calls ke JDBC calls.

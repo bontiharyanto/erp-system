@@ -1,0 +1,147 @@
+/**
+ * Global configuration for the ERP system.
+ *
+ * Values that MUST be customized before deployment are marked with @todo.
+ * Sensitive values (PASSWORD_PEPPER) MUST be set via
+ *   PropertiesService.getScriptProperties().setProperty('PASSWORD_PEPPER', '...')
+ * and NEVER committed to source control.
+ */
+const Config = Object.freeze({
+  /** Human-readable company name, used in emails and UI. */
+  COMPANY_NAME: 'ACME Corp',
+
+  /** Support/admin email shown to users. */
+  SUPPORT_EMAIL: 'admin@example.com',
+
+  /**
+   * Spreadsheet acting as the primary database.
+   * @todo Replace after running OnInstall.setupSpreadsheet() for the first time.
+   *       The install script prints the ID; paste it here and redeploy.
+   */
+  SPREADSHEET_ID: 'REPLACE_WITH_PRIMARY_SPREADSHEET_ID',
+
+  /**
+   * Drive folder where per-project subfolders (contracts, receipts, photos) live.
+   * @todo Replace after running OnInstall.setupDriveRoot() for the first time.
+   */
+  DRIVE_ROOT_FOLDER_ID: 'REPLACE_WITH_DRIVE_ROOT_FOLDER_ID',
+
+  /** Default locale + timezone. */
+  DEFAULT_LOCALE: 'id-ID',
+  DEFAULT_TIMEZONE: 'Asia/Jakarta',
+  DEFAULT_CURRENCY: 'IDR',
+
+  /** Session lifetime (sliding). */
+  SESSION_IDLE_MINUTES: 480, // 8 hours
+  SESSION_REMEMBER_DAYS: 30,
+
+  /** Login lockout policy. */
+  LOGIN_MAX_ATTEMPTS: 5,
+  LOGIN_ATTEMPT_WINDOW_MINUTES: 15,
+
+  /**
+   * Approval thresholds for expense routing (in IDR).
+   *  amount < PM_THRESHOLD                     → skip PM, straight to Finance
+   *  PM_THRESHOLD ≤ amount < FINANCE_THRESHOLD → PM approves
+   *  FINANCE_THRESHOLD ≤ amount < DIRECTOR_THRESHOLD → PM + Finance
+   *  amount ≥ DIRECTOR_THRESHOLD               → PM + Finance + Director
+   *
+   * Chosen profile: CONSERVATIVE.
+   */
+  APPROVAL: {
+    EXPENSE_PM_THRESHOLD: 500000,
+    EXPENSE_FINANCE_THRESHOLD: 3000000,
+    EXPENSE_DIRECTOR_THRESHOLD: 10000000,
+    BUDGET_DIRECTOR_THRESHOLD: 50000000,
+  },
+
+  /** Password hashing parameters. */
+  PASSWORD: {
+    SALT_BYTES: 16,
+    HASH_ITERATIONS: 10000,
+    MIN_LENGTH: 8,
+    REQUIRE_UPPERCASE: true,
+    REQUIRE_DIGIT: true,
+    REQUIRE_SYMBOL: true,
+  },
+
+  /** Notification retention (days). */
+  NOTIFICATION_RETENTION_DAYS: 90,
+
+  /** Audit log retention (days). Set to 0 for indefinite. */
+  AUDIT_LOG_RETENTION_DAYS: 0,
+
+  /** Cache TTLs (seconds). */
+  CACHE_TTL: {
+    LOOKUP: 3600, // 1 hour for by-key lookups
+    LIST: 900, // 15 minutes for aggregate lists
+    SESSION: 480 * 60, // matches SESSION_IDLE_MINUTES
+  },
+
+  /** Feature flags — toggle modules on/off without code removal. */
+  FEATURES: {
+    AUTH: true,
+    EMPLOYEE: true,
+    CLIENT: true,
+    PROJECT: true,
+    ASSIGNMENT: true,
+    BUDGET: true,
+    EXPENSE: true,
+    DASHBOARD: true,
+    NOTIFICATION: true,
+    ISSUES: false, // Phase 2
+    PETTY_CASH: false, // Phase 2
+    REPORT_EXPORT: false, // Phase 2
+    DARK_MODE: false, // Phase 2
+  },
+
+  /** Environment: 'dev' | 'staging' | 'prod'. Read from ScriptProperties at boot. */
+  ENV: (function () {
+    try {
+      return PropertiesService.getScriptProperties().getProperty('ENV') || 'dev';
+    } catch (_) {
+      return 'dev';
+    }
+  })(),
+
+  /** App version — bumped per release. */
+  VERSION: '0.1.0',
+});
+
+/**
+ * Read a script property with a default fallback.
+ * @param {string} key
+ * @param {string=} defaultValue
+ * @returns {string}
+ */
+function getScriptProperty(key, defaultValue) {
+  const value = PropertiesService.getScriptProperties().getProperty(key);
+  return value !== null && value !== undefined ? value : defaultValue || '';
+}
+
+/**
+ * Convenience getter for the primary spreadsheet.
+ * @returns {GoogleAppsScript.Spreadsheet.Spreadsheet}
+ */
+function getSpreadsheet() {
+  if (!Config.SPREADSHEET_ID || Config.SPREADSHEET_ID.startsWith('REPLACE_')) {
+    throw new Error(
+      'Config.SPREADSHEET_ID is not set. Run OnInstall.setupSpreadsheet() first, ' +
+        'copy the printed ID into Config.gs, then redeploy.'
+    );
+  }
+  return SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+}
+
+/**
+ * Convenience getter for the Drive root folder.
+ * @returns {GoogleAppsScript.Drive.Folder}
+ */
+function getDriveRoot() {
+  if (!Config.DRIVE_ROOT_FOLDER_ID || Config.DRIVE_ROOT_FOLDER_ID.startsWith('REPLACE_')) {
+    throw new Error(
+      'Config.DRIVE_ROOT_FOLDER_ID is not set. Run OnInstall.setupDriveRoot() first.'
+    );
+  }
+  return DriveApp.getFolderById(Config.DRIVE_ROOT_FOLDER_ID);
+}

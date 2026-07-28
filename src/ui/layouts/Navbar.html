@@ -1,0 +1,52 @@
+<header class="erp-navbar">
+  <button
+    class="btn btn-link d-md-none p-0"
+    id="erp-sidebar-toggle"
+    aria-label="Toggle navigation"
+  >
+    <span class="material-icons">menu</span>
+  </button>
+
+  <div class="flex-grow-1"></div>
+
+  <button
+    class="btn btn-link position-relative p-0 me-3"
+    id="erp-notifications-btn"
+    aria-label="Notifications"
+  >
+    <span class="material-icons">notifications</span>
+    <span
+      class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger d-none"
+      id="erp-notifications-count"
+    >0</span>
+  </button>
+
+  <div class="dropdown">
+    <button
+      class="btn btn-link dropdown-toggle d-flex align-items-center gap-2 p-0"
+      data-bs-toggle="dropdown"
+      aria-expanded="false"
+    >
+      <span class="material-icons">account_circle</span>
+      <span id="erp-user-email" class="d-none d-sm-inline text-muted small">…</span>
+    </button>
+    <ul class="dropdown-menu dropdown-menu-end">
+      <li>
+        <a class="dropdown-item" href="#/profile">
+          <span class="material-icons align-middle me-2">person</span>Profile
+        </a>
+      </li>
+      <li>
+        <a class="dropdown-item" href="#/change-password">
+          <span class="material-icons align-middle me-2">lock</span>Change password
+        </a>
+      </li>
+      <li><hr class="dropdown-divider" /></li>
+      <li>
+        <a class="dropdown-item text-danger" href="#" id="erp-logout-btn">
+          <span class="material-icons align-middle me-2">logout</span>Sign out
+        </a>
+      </li>
+    </ul>
+  </div>
+</header>

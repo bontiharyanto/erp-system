@@ -1,0 +1,322 @@
+# Doc 05 — Validation Rules, Security & Risks
+
+## Section 9. Validation Rules
+
+### 9.1 Validation Layer Principles
+
+- **Client-side**: UX responsiveness only, TIDAK PERNAH dipercaya untuk security
+- **Server-side**: Otoritas final untuk semua rules (di Validator + Service)
+- **Sheet-level**: Data Validation dropdown/format hanya untuk safety net (bila ada manual edit di Sheets)
+
+### 9.2 Common Validation Utilities
+
+`ValidatorUtil.gs` menyediakan:
+
+- `isRequired(v)`, `isString(v, {min, max})`, `isNumber(v, {min, max, integer})`
+- `isEmail(v)`, `isPhone(v)`, `isDate(v)`, `isEnum(v, allowed[])`
+- `isULID(v)` (ID format)
+- `isCurrency(v)` (2 decimal max, non-negative)
+- `matches(v, regex)`
+- `dateAfter(a, b)`, `dateBetween(v, min, max)`
+
+Semua return `{ok: boolean, message: string}`.
+
+### 9.3 Per-Module Validation Rules
+
+**User**
+- email: required, unique, valid format, max 255
+- password (create/change): required, min 8, min 1 uppercase, 1 digit, 1 symbol
+- roleId: required, must exist in Roles
+- status: enum {Active, Inactive, Locked}
+
+**Employee**
+- firstName, lastName: required, 1–100 char
+- email: unique, valid format (bila ada)
+- employeeNumber: auto-generated, unique
+- phone: optional, valid phone (+62 pattern relaxed)
+- departmentId, positionId: FK exists
+- joinDate: valid date, ≤ today
+- employmentStatus, availabilityStatus: enum
+
+**Client**
+- companyName: required, 2–200 char
+- clientCode: auto-generated, unique
+- contactPersonEmail: valid email (bila ada)
+- contactPersonPhone: valid (bila ada)
+
+**Project**
+- name: required, 3–200 char
+- clientId: FK exists, client isDeleted = false
+- projectNumber: auto, unique
+- projectType: enum
+- startDate ≤ endDate
+- contractValue: number ≥ 0
+- currency: enum (IDR, USD, EUR) — default IDR
+- progress: 0–100 integer
+- status: enum
+- managerId: FK exists (bila ada)
+
+**Milestone**
+- projectId: FK exists
+- name: required
+- weight: 0–100, sum per project akan divalidasi warning (bukan hard)
+- dueDate: ≥ project.startDate & ≤ project.endDate (warning bila lewat)
+
+**Assignment**
+- projectId, employeeId: FK exists, both active
+- role: enum (11 roles)
+- allocationPercentage: 0–100 integer
+- startDate: required, ≥ project.startDate
+- endDate: nullable, jika ada ≥ startDate & ≤ project.endDate (warning bila lewat)
+- assignmentStatus: enum
+- **Warning-only** (bukan hard error):
+  - Sum allocation aktif employee > 100 → warning
+  - Overlap tanggal dengan assignment lain role sama di project sama → warning
+
+**Budget**
+- projectId: FK exists
+- fiscalYear: 2020–2050 range
+- totalPlanned: computed, ≥ 0
+- BudgetDetail.plannedAmount ≥ 0
+- BudgetDetail (budgetId, categoryId): unique
+
+**Expense**
+- projectId, categoryId, requesterId: FK exists
+- amount: ≥ 1 (min IDR 1, tidak boleh 0)
+- description: required, 3–500 char
+- receiptDriveId: FK exists di Drive (Drive.Files.get bila memungkinkan; else skip)
+- status transitions valid (state machine)
+- Payment: hanya bila status = Approved
+
+### 9.4 State Machines
+
+**Expense State Machine**
+```
+Draft ──submit──▶ PendingPM ──approve──▶ PendingFinance ──approve──▶ PendingDirector ──approve──▶ Approved ──markPaid──▶ Paid
+  │                    │                        │                          │
+  └──edit──▶ Draft    └─reject─▶ Rejected     └─reject─▶ Rejected        └─reject─▶ Rejected
+```
+
+**Budget State Machine**
+```
+Draft ──submit──▶ Submitted ──approve──▶ Approved
+                       │
+                       ├─reject─▶ Rejected ──revise──▶ Draft
+                       └─revise─▶ Revised ──▶ Draft (loop)
+```
+
+**Assignment State Machine**
+```
+Active ──complete──▶ Completed
+   ├──suspend──▶ Suspended ──resume──▶ Active
+   └──cancel──▶ Cancelled
+```
+
+**Project State Machine**
+```
+Draft ──activate──▶ Active ──hold──▶ OnHold ──resume──▶ Active
+                       ├──complete──▶ Completed
+                       └──cancel──▶ Cancelled
+```
+
+Semua transition ilegal → `INVALID_STATE_TRANSITION` error.
+
+---
+
+## Section 10. Security Considerations
+
+### 10.1 Authentication
+
+- **Password storage**: bcrypt-equivalent. Phase 1 pakai SHA-256 + per-user salt (16 byte random) + pepper dari `PropertiesService.getScriptProperties().getProperty('PASSWORD_PEPPER')`. Iterasi 10.000x via HMAC-SHA-256 (PBKDF2-like custom impl). *Migration to bcrypt when Apps Script library available in Phase 2.*
+- **Session**: token 32-byte random di UserProperties, expiry 8 jam idle
+- **Session invalidation**: on logout, on password change, on role change
+- **Account lockout**: 5 failed attempts / 15 menit → status Locked, admin unlock
+- **Rate limiting**: 10 login attempts / IP / menit (simulated via ScriptProperties timestamped counter)
+
+### 10.2 Authorization (RBAC)
+
+**Permission Matrix (contoh MVP)**
+
+| Resource / Action | Admin | Director | Finance | PM | OM | Employee |
+|---|---|---|---|---|---|---|
+| user.* | ✓ all | ✗ | ✗ | ✗ | ✗ | ✗ |
+| employee.read | ✓ all | ✓ all | ✓ all | ✓ team | ✓ all | ✓ own |
+| employee.create/update/delete | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| client.* | ✓ | ✓ read | ✓ read | ✓ | ✓ | ✗ |
+| project.read | ✓ | ✓ all | ✓ all | ✓ own+team | ✓ all | ✓ assigned |
+| project.create/update | ✓ | ✓ | ✗ | ✓ own | ✓ | ✗ |
+| project.delete | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| assignment.read | ✓ | ✓ | ✓ | ✓ team | ✓ all | ✓ own |
+| assignment.create/update | ✓ | ✗ | ✗ | ✓ own project | ✓ | ✗ |
+| assignment.cancel | ✓ | ✗ | ✗ | ✓ own | ✓ | ✗ |
+| budget.read | ✓ | ✓ | ✓ | ✓ own | ✓ | ✗ |
+| budget.create/update | ✓ | ✗ | ✓ | ✓ own | ✗ | ✗ |
+| budget.approve | ✓ | ✓ > threshold | ✓ ≤ threshold | ✗ | ✗ | ✗ |
+| expense.create | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ own reimbursement |
+| expense.approve.pm | ✓ | ✓ | ✗ | ✓ own project | ✗ | ✗ |
+| expense.approve.finance | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| expense.approve.director | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
+| expense.markPaid | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| auditLog.read | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
+| dashboard.* | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ own |
+
+Scope:
+- `all`: semua record
+- `team`: record di project mana user assigned
+- `own`: hanya record yang user create/assigned/manage
+- `assigned`: hanya project di mana user is assigned (Employee)
+
+### 10.3 Input Validation & Sanitization
+
+- **All server input** melewati Validator sebelum service
+- **HTML escape** semua text yang di-render di UI menggunakan `<?= ... ?>` (Apps Script auto-escape) — JANGAN pakai `<?!= ... ?>` kecuali untuk content trusted
+- **SQL/Sheet injection**: N/A karena API Sheets sudah aman (bukan text-based query). Tapi hindari passing user input ke `Range.setFormula()`
+- **Drive file upload**: batasi tipe file (image/*, application/pdf), max 10 MB
+- **XSS defense**: Content Security Policy via meta tag (limited di Apps Script sandbox, but set what we can)
+
+### 10.4 Sensitive Data Handling
+
+- Password **tidak pernah** di-log
+- Password **tidak pernah** dikirim ke client (bahkan hash-nya)
+- passwordResetToken hanya di-embed di email link, tidak di-log full value
+- Field sensitif di AuditLog: masked (`old: "***"`, `new: "***"`)
+
+### 10.5 Audit Logs (Requirement Detail)
+
+Wajib log setiap kejadian:
+
+| Event | Module | Notes |
+|---|---|---|
+| Login success/failed | auth | with email (denormalized) |
+| Logout | auth | |
+| Password change | auth | |
+| Password reset request | auth | |
+| Password reset complete | auth | |
+| Session expired | auth | |
+| Permission denied | auth | with resource/action attempted |
+| Employee CRUD | employee | old/new |
+| Client CRUD | client | |
+| Project CRUD | project | |
+| Project status change | project | especially → Completed/Cancelled |
+| Milestone completion | project | |
+| Assignment CRUD | assignment | especially role/allocation changes |
+| Budget submit/approve/reject | budget | |
+| Expense submit/approve/reject/pay | expense | |
+| User role change | user | |
+| Setting change | setting | |
+
+Format entry:
+```json
+{
+  "id": "LOG_...",
+  "timestamp": "2026-07-28T14:30:00+07:00",
+  "userId": "USR_...",
+  "userEmail": "haryanto@company.com",
+  "action": "UPDATE",
+  "module": "assignment",
+  "entityId": "ASN_...",
+  "oldValue": {"allocationPercentage": 50},
+  "newValue": {"allocationPercentage": 80},
+  "ipAddress": null,
+  "userAgent": "Mozilla/5.0..."
+}
+```
+
+### 10.6 Session Handling
+
+- Session token generate: `Utilities.getUuid()` + additional 16 bytes random hex
+- Storage: `PropertiesService.getUserProperties()` (per-user, per-script)
+- Server-side session validation setiap request:
+  ```
+  1. Get sessionToken from client (via google.script.run automatic user context OR explicit header)
+  2. Lookup di sessions map (in-memory + cache)
+  3. Cek expiry
+  4. Rotate expiry (sliding session)
+  ```
+- Note: Karena Apps Script Web App bisa berjalan sebagai "user accessing" mode, kita bisa manfaatkan `Session.getActiveUser().getEmail()` sebagai fallback identity. Namun untuk enforcement custom RBAC, kita tetap butuh custom session.
+
+### 10.7 Deployment Security
+
+- Web App deploy sebagai: **Execute as: Me** + **Access: Anyone with Google account in Workspace** (bila internal), ATAU **Execute as: User accessing** untuk lebih strict (butuh setiap user authorize once)
+- Script Property `PASSWORD_PEPPER` set manual sekali, tidak di-commit
+- Spreadsheet ID di `Config.gs` boleh commit (sheet di-protect ACL Google)
+- Drive folder root: hanya shared ke Workspace domain, tidak public
+
+### 10.8 GDPR / Privacy Considerations (Ready for Future)
+
+- Data karyawan sensitive (emergency contact, salary implicit di budget) → hanya HR/Admin
+- Ability to export/delete personal data on request (Phase 3)
+- Retention policy configurable (default: audit log 7 tahun, notification 90 hari)
+
+---
+
+## Section 11. Risks & Edge Cases
+
+### 11.1 Technical Risks (Google Sheets Backend)
+
+| Risk | Severity | Mitigation |
+|---|---|---|
+| **6-menit execution limit** timeout | High | Batching, chunked processing, background triggers untuk long jobs |
+| **10 juta cell limit** per spreadsheet | Medium | Monitor row count, alert saat > 70%, plan archive/split sheet |
+| **Concurrent write collision** | High | `LockService` untuk semua writes; retry dengan exponential backoff |
+| **Cache eviction unexpected** | Low | Fallback to sheet lookup jika cache miss |
+| **Quota daily** (email 100–1500, script runtime 90 min/day) | Medium | Rate limiting, priority queue untuk notifications, alert admin di 80% quota |
+| **Sheet manually edited by user** | High | Sheet protection (Range Protection API), critical sheets kunci untuk edit manual, snapshot backup daily |
+| **Data corruption** | Medium | Daily backup via `DriveApp.getFileById().makeCopy()`; PropertiesService restore point |
+| **ID collision** (astronomically low tapi mungkin) | Low | ULID collision handling: retry 3x with different random |
+| **Cache poisoning bug** | Medium | Cache versioning, invalidate on schema change |
+
+### 11.2 Business Logic Edge Cases
+
+| Edge Case | Handling |
+|---|---|
+| Employee dihapus tapi masih ada assignment aktif | Soft delete only; block delete jika ada assignment `Active`. Force-close all assignments dulu |
+| Project di-cancel dengan expense pending approval | Auto-reject pending expenses dengan reason "Project cancelled" |
+| Budget disetujui, lalu contract value berkurang | Warning saja; budget tetap valid tapi flag `overContract` |
+| Employee resign di tengah project | Set assignment `endDate = today`, status `Completed`, notify PM untuk re-assign |
+| Milestone weight sum ≠ 100 | Warning UI, tapi progress calculation normalize otomatis |
+| Assignment overlap (multiple PM aktif di project sama) | Diperbolehkan (per requirement multiple PM); UI show semua |
+| User login dari 2 device | Boleh (session terpisah), tapi password change kill semua session |
+| Approval chain skip karena approver resign | Fallback ke role level: cari user aktif dengan role sama, jika kosong escalate ke Admin |
+| Expense currency ≠ project currency | Store both, use exchange rate config (Phase 2); Phase 1 assume IDR everywhere |
+| Timezone (tim remote lintas timezone) | Server pakai UTC internal, display sesuai user timezone setting (default GMT+7) |
+| Import bulk employee dengan email duplikat | Skip duplicate + report error CSV |
+| Assignment start date di masa depan | Diperbolehkan (planned assignment), status `Active` tapi UI tampilkan "Upcoming" badge sebelum tanggal |
+| Drive file receipt dihapus manual user | Cek existence saat view; jika 404 → tampil placeholder + audit log warning |
+| Zero-value expense | Ditolak (min IDR 1) |
+| Negative budget adjustment (revision downward setelah expense recorded) | Warning tapi diperbolehkan; recalculate remaining |
+| Employee re-hired (returning) | Buat record baru (Employee ID baru), OR reactivate old (config choice) |
+| Client name berubah (rebranding) | Update in place, audit log lama tetap show snapshot lama via oldValue |
+| Project delete after approve (should not happen) | Hard block, hanya bisa cancel |
+| Concurrent assignment update oleh 2 PM | LockService serialize; last-write wins with audit log full trace |
+| Password reset link di-forward | Token single-use, invalidate after first successful use |
+| User dihapus tapi punya audit trail | Denormalized `userEmail` di AuditLog tetap valid; user record set `isDeleted` |
+
+### 11.3 UX Edge Cases
+
+- Empty state di semua list (illustration + "No data yet" + CTA create)
+- Loading state (skeleton screen bukan spinner-only)
+- Long text (deskripsi, notes) → truncate + "read more"
+- Very large numbers (contract value miliaran) → format `Rp 1.250.000.000` dengan short mode `Rp 1,25 M`
+- Very long employee name / project name → truncate dengan tooltip full
+- Slow network → toast "Request taking longer than usual..."
+- Offline → detect + show banner (Phase 2)
+
+### 11.4 Operational Risks
+
+| Risk | Mitigation |
+|---|---|
+| **Admin lupa password** | Manual reset via Script Editor (procedure documented) |
+| **Spreadsheet accidentally deleted** | Restore dari Drive trash within 30 hari; automated daily backup |
+| **Wrong permission grant** | Audit log RBAC + weekly review procedure |
+| **Bug produksi** | Feature flag di Config.gs untuk quickly disable module; rollback via clasp version |
+| **Dev workflow tanpa staging** | Setup staging spreadsheet (STAGING_SPREADSHEET_ID env config toggle) |
+
+### 11.5 Migration Risk (Sheets → Cloud SQL Future)
+
+| Risk | Mitigation |
+|---|---|
+| Data type mismatch | Repository layer sudah konversi; type-safe di service |
+| Downtime saat migrasi | Dual-write period (write to both), lalu switchover baca dari SQL |
+| ID collision saat merge | ULID sudah collision-safe |
+| Referential integrity broken data | Migration script include orphan cleanup phase |

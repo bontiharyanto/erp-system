@@ -1,0 +1,18 @@
+# Only push src/ to Apps Script
+**/**
+!appsscript.json
+!src/**/*.gs
+!src/**/*.html
+
+# Never push these
+docs/**
+tests/**
+node_modules/**
+.git/**
+*.md
+package.json
+package-lock.json
+.eslintrc.json
+.prettierrc
+.gitignore
+.clasp.json.example

@@ -1,0 +1,23 @@
+# clasp — do NOT commit real scriptId
+.clasp.json
+
+# Node
+node_modules/
+npm-debug.log
+package-lock.json
+yarn.lock
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Env & secrets
+.env
+.env.*
+secrets.json
