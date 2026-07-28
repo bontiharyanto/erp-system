@@ -98,29 +98,33 @@ Tasks:
 - [x] Referential integrity: client cannot be deactivated while any project references it
 - [ ] Manual test: create project, milestones, mark complete, check progress (**pending user validation**)
 
-### 12.6 Phase 1d — Assignment Engine (Weeks 8–9)
+### 12.6 Phase 1d — Assignment Engine (Weeks 8–9) ✅ DONE
 
 **⭐ Core requirement — banyak PM/OM per project, banyak project per employee**
 
 Tasks:
-- [ ] `AssignmentRepository` dengan efficient index (cache: byProject, byEmployee)
-- [ ] `AssignmentService` (create, createBulk, update, cancel, workloadReport)
-- [ ] `AssignmentValidator` (FK check, allocation warning, overlap warning)
-- [ ] `AssignmentController`
-- [ ] UI: AssignmentByProject (group by role, avatar stack, allocation bar)
-- [ ] UI: AssignmentByEmployee (timeline list, aggregate allocation)
-- [ ] UI: AssignmentForm modal (multi-select employees + role + allocation + dates)
-- [ ] UI: Workload analysis view (top over-allocated)
-- [ ] Notifications on assignment create/update/cancel
-- [ ] Audit log complete field diff
-- [ ] Historical assignments preserved (visual "Past assignments" section)
-- [ ] Manual test: 
+- [x] `AssignmentRepository` dengan efficient index (cache: byProject, byEmployee, byId + `findActiveInRange` for workload/overlap)
+- [x] `AssignmentService` (list, get, create, createBulk, update, cancel, complete, workloadReport)
+- [x] `AssignmentValidator` — hard rules (FK, allocation 0-100, date range, enums) via ValidatorUtil; soft warnings (allocation > 100%, duplicate role, outside project window) surfaced in `response.meta.warnings`
+- [x] `AssignmentController` — 8 RPC routes under `assignment.*`
+- [x] UI: **By project** tab — grouped by role with active-allocation per group, edit/complete/cancel row actions
+- [x] UI: **By employee** tab — Active / History sections + total active allocation banner (flags > 100%)
+- [x] UI: **AssignmentForm** modal — always-mounted at AppShell level; three modes (single create, single edit, bulk create with multi-select + search); warnings shown inline
+- [x] UI: **Workload** tab — simple table per employee × total active allocation for a window (default: current month), flags anyone > 100% with a badge + progress bar
+- [x] UI: Project Detail **Team** tab — replaces Phase 1c placeholder; read-only grouped view + "Add team" (bulk modal) + "Manage" link → assignments page
+- [x] UI: Employee Detail (was deferred from Phase 1b) — Profile + Assignments tabs, active allocation stat card, link to full assignments page
+- [x] Audit log complete field diff on update (`AuditService.log` with `oldValue`, `newValue`, `diff`)
+- [x] Historical assignments preserved — cancel is a status transition, not a soft delete; visible under "History" section in employee timeline and "Cancelled" filter on by-project view
+- [x] Referential integrity: project + employee existence checked before insert; assignment survives after either side goes inactive so the audit trail is preserved
+- [ ] Notifications on assignment create/update/cancel — **deferred to Phase 1f** (notification module lands there; audit-log entries are captured now so the in-app bell can back-fill from history when it ships)
+- [ ] Manual test — **pending user validation**:
   - 1 employee assigned ke 3 project berbeda dengan role berbeda
   - 1 project punya 2 PM + 3 developer + 1 QA
   - Cancel assignment → status Cancelled, tetap muncul di history
   - Filter by role di project detail
+  - Workload report shows over-allocated employees with red flag
 
-Definition of Done: many-to-many multi-role fully functional dengan UI intuitif.
+Definition of Done: many-to-many multi-role fully functional dengan UI intuitif. **Code delivered 2026-07-28.**
 
 ### 12.7 Phase 1e — Budget + Expense (Weeks 10–12)
 

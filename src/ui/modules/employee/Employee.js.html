@@ -86,6 +86,8 @@
             '</td>' +
             '<td><span class="badge text-bg-' + badge + '">' + fmt(e.availabilityStatus) + '</span></td>' +
             '<td class="text-end">' +
+              '<a class="btn btn-sm btn-outline-primary me-1" href="#/employees/' + ERP.escapeHtml(e.id) + '" title="Open profile">' +
+                '<span class="material-icons" style="font-size:16px;">open_in_new</span></a>' +
               '<button type="button" class="btn btn-sm btn-outline-secondary me-1" data-action="edit" title="Edit">' +
                 '<span class="material-icons" style="font-size:16px;">edit</span></button>' +
               '<button type="button" class="btn btn-sm btn-outline-danger" data-action="delete" title="Deactivate">' +
@@ -326,15 +328,146 @@
       });
     }
 
-    ERP.registerRoute('employees', function (content) {
+    // ---------------------------------------------------------------
+    // Detail view
+    // ---------------------------------------------------------------
+
+    function fmtDate(v) { return v ? ERP.escapeHtml(String(v).substring(0, 10)) : '—'; }
+
+    function renderDetail(e) {
+      document.getElementById('erp-emp-detail-name').textContent =
+        e.fullName || [e.firstName, e.lastName].filter(Boolean).join(' ') || '(unnamed)';
+      document.getElementById('erp-emp-detail-sub').innerHTML =
+        '<code class="small">' + fmt(e.employeeNumber) + '</code>' +
+        (e.departmentName ? ' · ' + fmt(e.departmentName) : '') +
+        (e.positionName ? ' · ' + fmt(e.positionName) : '');
+      var avail = document.getElementById('erp-emp-detail-availability');
+      avail.className = 'badge text-bg-' + (AVAIL_BADGES[e.availabilityStatus] || 'secondary');
+      avail.textContent = e.availabilityStatus || '—';
+      document.getElementById('erp-emp-detail-employment').textContent =
+        e.employmentStatus ? 'Employment: ' + e.employmentStatus : '';
+      document.getElementById('erp-emp-detail-number').textContent = e.employeeNumber || '—';
+      document.getElementById('erp-emp-detail-email').textContent = e.email || '—';
+      document.getElementById('erp-emp-detail-phone').textContent = e.phone || '—';
+      document.getElementById('erp-emp-detail-join').textContent = fmtDate(e.joinDate);
+      document.getElementById('erp-emp-detail-dept').textContent = e.departmentName || '—';
+      document.getElementById('erp-emp-detail-position').textContent = e.positionName || '—';
+      document.getElementById('erp-emp-detail-skills').innerHTML =
+        fmtSkills(e.skills) || '<span class="text-muted">—</span>';
+      document.getElementById('erp-emp-detail-certs').innerHTML =
+        fmtSkills(e.certificates) || '<span class="text-muted">—</span>';
+      document.getElementById('erp-emp-detail-notes').innerHTML =
+        e.notes ? fmt(e.notes) : '<span class="text-muted">—</span>';
+      document.getElementById('erp-emp-detail-asn-manage').href = '#/assignments/employee/' + e.id;
+    }
+
+    function loadEmployeeAssignments(employeeId) {
+      var container = document.getElementById('erp-emp-detail-asn-container');
+      var count = document.getElementById('erp-emp-detail-asn-count');
+      var alloc = document.getElementById('erp-emp-detail-alloc');
+      var allocBar = document.getElementById('erp-emp-detail-alloc-bar');
+      var allocDetail = document.getElementById('erp-emp-detail-alloc-detail');
+      if (!ERP.Assignments) {
+        container.innerHTML = '<div class="alert alert-warning">Assignment module not loaded.</div>';
+        return Promise.resolve();
+      }
+      return ERP.Assignments.renderForEmployee(container, employeeId, {
+        onChange: function () { loadEmployeeAssignments(employeeId); },
+      }).then(function (rows) {
+        rows = rows || [];
+        if (count) count.textContent = rows.length;
+        var active = rows.filter(function (a) { return a.assignmentStatus === 'Active'; });
+        var total = active.reduce(function (s, a) {
+          return s + (Number(a.allocationPercentage) || 0);
+        }, 0);
+        if (alloc) {
+          alloc.textContent = total + '%';
+          alloc.className = 'display-6 me-2' + (total > 100 ? ' text-danger' : '');
+        }
+        if (allocBar) {
+          allocBar.style.width = Math.min(100, total) + '%';
+          allocBar.className = 'progress-bar' + (total > 100 ? ' bg-danger' : '');
+        }
+        if (allocDetail) allocDetail.textContent = 'Across ' + active.length + ' active project' +
+          (active.length === 1 ? '' : 's');
+      });
+    }
+
+    function bindDetailTabs() {
+      var tabs = document.querySelectorAll('#erp-emp-detail-tabs .nav-link');
+      var panels = document.querySelectorAll('[data-tab-panel]');
+      tabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          var name = tab.getAttribute('data-tab');
+          tabs.forEach(function (t) { t.classList.toggle('active', t === tab); });
+          panels.forEach(function (p) { p.hidden = p.getAttribute('data-tab-panel') !== name; });
+        });
+      });
+    }
+
+    function loadDetail(id) {
+      var content = document.getElementById('erp-content-root');
+      content.innerHTML =
+        '<div class="text-center text-muted py-5">' +
+        '<div class="spinner-border spinner-border-sm me-2"></div>Loading employee…</div>';
+      return ERP.api('employee.get', { id: id })
+        .then(function (rec) {
+          content.innerHTML = document.getElementById('erp-tpl-employee-detail').innerHTML;
+          renderDetail(rec);
+          bindDetailTabs();
+          document.getElementById('erp-emp-detail-edit').addEventListener('click', function () {
+            // Modal lives in the list template — hop back and open on arrival.
+            pendingEditId = rec.id;
+            window.location.hash = '#/employees';
+          });
+          document.getElementById('erp-emp-detail-asn-new').addEventListener('click', function () {
+            if (!ERP.Assignments) return;
+            ERP.Assignments.openCreate({ employeeId: rec.id }, function () {
+              loadEmployeeAssignments(rec.id);
+            });
+          });
+          // Preload assignments so the badge shows the count and the tab is
+          // instant when clicked.
+          return loadEmployeeAssignments(rec.id);
+        })
+        .catch(function (err) {
+          content.innerHTML = '<div class="alert alert-danger m-3">' +
+            ERP.escapeHtml((err && err.message) || 'Failed to load employee.') +
+            ' <a href="#/employees">Back to list</a></div>';
+        });
+    }
+
+    // ---------------------------------------------------------------
+    // Route registration
+    // ---------------------------------------------------------------
+
+    var pendingEditId = null;
+
+    ERP.registerRoute('employees', function (content, route) {
+      var params = (route && route.params) || [];
+      if (params.length && params[0]) {
+        // Preload master data so the detail view has department + position
+        // names to display alongside the employee record.
+        loadRefData().then(function () { loadDetail(params[0]); });
+        return;
+      }
+
       content.innerHTML = document.getElementById('erp-tpl-employees').innerHTML;
+      // Template was just re-injected — drop the stale modal reference so
+      // openModal binds against the live DOM the next time it's opened.
+      STATE.modal = null;
 
       document.getElementById('erp-emp-new-btn').addEventListener('click', function () { openModal(null); });
       document.getElementById('erp-emp-form').addEventListener('submit', submitForm);
       document.getElementById('erp-emp-tbody').addEventListener('click', handleRowAction);
       bindFilters();
 
-      loadRefData().then(loadRows);
+      loadRefData().then(loadRows).then(function () {
+        if (pendingEditId) {
+          var id = pendingEditId; pendingEditId = null;
+          return ERP.api('employee.get', { id: id }).then(openModal);
+        }
+      });
     });
   })();
 </script>
