@@ -38,6 +38,7 @@ const ReminderService = (function () {
       startedAt: DateUtil.nowIso(),
       milestones: { checked: 0, notified: 0, skipped: 0, errors: 0 },
       assignments: { checked: 0, notified: 0, skipped: 0, errors: 0 },
+      cashAdvances: { checked: 0, notified: 0, skipped: 0, errors: 0 },
     };
     try {
       _runMilestoneSweep(summary.milestones);
@@ -50,6 +51,12 @@ const ReminderService = (function () {
     } catch (e) {
       summary.assignments.errors++;
       console.warn('Assignment reminder sweep failed: ' + e.message);
+    }
+    try {
+      _runCashAdvanceOverdueSweep(summary.cashAdvances);
+    } catch (e) {
+      summary.cashAdvances.errors++;
+      console.warn('Cash-advance overdue sweep failed: ' + e.message);
     }
     summary.finishedAt = DateUtil.nowIso();
     console.log('ReminderService: ' + JSON.stringify(summary));
@@ -152,6 +159,63 @@ const ReminderService = (function () {
       NotificationService.emitAssignmentEndingReminder(a, project, fresh, kind, _systemCtx());
       stats.notified += fresh.length;
     });
+  }
+
+  // -----------------------------------------------------------------
+  // Cash advance overdue sweep (Phase 2b)
+  //
+  // Fires a daily reminder to the requester + project PMs for every
+  // Disbursed advance whose expectedSettlementDate has passed. Uses
+  // the same freshness filter as milestones so re-runs on the same
+  // day are safe.
+  // -----------------------------------------------------------------
+
+  function _runCashAdvanceOverdueSweep(stats) {
+    const today = _today();
+    const todayStr = _todayStr();
+
+    const outstanding = CashAdvanceRepository.findOutstanding().filter(function (a) {
+      return a.status === CASH_ADVANCE_STATUS.DISBURSED && a.expectedSettlementDate;
+    });
+
+    // Pre-index for O(1) project + PM lookup per row.
+    const projectsById = {};
+    ProjectRepository.findAll().forEach(function (p) { projectsById[p.id] = p; });
+    const assignmentsByProject = {};
+    AssignmentRepository.findAll().forEach(function (a) {
+      (assignmentsByProject[a.projectId] = assignmentsByProject[a.projectId] || []).push(a);
+    });
+    const usersByEmployee = _usersByEmployee();
+
+    outstanding.forEach(function (adv) {
+      stats.checked++;
+      const daysUntil = _daysBetween(today, _asDate(adv.expectedSettlementDate));
+      // Fire only after the due date has passed. daysUntil < 0 = overdue.
+      if (isNaN(daysUntil) || daysUntil >= 0) return;
+
+      const project = projectsById[adv.projectId] || null;
+      const pmUserIds = _pmUserIdsForProject(adv.projectId,
+        assignmentsByProject[adv.projectId] || [], usersByEmployee);
+      const recipients = {};
+      if (adv.requesterId) recipients[adv.requesterId] = true;
+      pmUserIds.forEach(function (uid) { recipients[uid] = true; });
+      const userIds = Object.keys(recipients);
+      if (!userIds.length) { stats.skipped++; return; }
+
+      const fresh = _filterFreshRecipients(userIds, NOTIFICATION_TYPE.CASH_ADVANCE_OVERDUE, adv.id, todayStr);
+      if (!fresh.length) { stats.skipped++; return; }
+
+      NotificationService.emitCashAdvanceOverdue(adv, project, fresh, _systemCtx());
+      stats.notified += fresh.length;
+    });
+  }
+
+  function _todayStr() {
+    const d = _today();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return y + '-' + m + '-' + dd;
   }
 
   // -----------------------------------------------------------------

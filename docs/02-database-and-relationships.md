@@ -211,6 +211,7 @@ Seeded: Salary, Tools & Software, Cloud & Infrastructure, Travel, Marketing, Tra
 | plannedAmount | number | |
 | realizedAmount | number | cached |
 | remainingAmount | number | cached = planned − realized |
+| outstandingAdvanceAmount | number | cached, sum of open cash advances against this MA (Phase 2b) |
 | notes | text | |
 | audit fields | | |
 
@@ -235,14 +236,77 @@ Composite Unique: (budgetId, categoryId).
 | paidAt | datetime | |
 | paidBy | string | FK → Users.id |
 | paymentMethod | enum | Cash, Transfer, Reimbursement, CorporateCard |
+| cashAdvanceId | string | FK → CashAdvances.id (nullable, set when this expense is an auto-drafted overspend reimbursement from a cash-advance settlement) |
 | audit fields | | |
 
-#### 3.4.16 `Notifications`
+#### 3.4.16 `CashAdvances` (Phase 2b)
+
+Cash paid to an employee **before** they spend, then reconciled with receipts.
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `CA_*` |
+| advanceNumber | string | UNIQUE, `CA-YYYY-NNNN` |
+| projectId | string | FK → Projects.id |
+| budgetId | string | FK → Budgets.id |
+| budgetDetailId | string | FK → BudgetDetails.id (target MA line) |
+| categoryId | string | FK → BudgetCategories.id (denormalized) |
+| maCode | string | denormalized from BudgetDetails |
+| requesterId | string | FK → Users.id |
+| amount | number | requested advance amount |
+| currency | string | default IDR |
+| purpose | text | required, min 5 chars |
+| expectedSettlementDate | date | required, cannot be in the past at submission |
+| status | enum | Draft, PendingPM, PendingFinance, PendingDirector, Approved, Rejected, Disbursed, PendingSettlement, Settled |
+| approvalChain | text | JSON: `[{approver, role, decision, at, comment}]` |
+| submittedAt | datetime | set on first submit |
+| approvedBy / approvedAt | | terminal-Approved metadata |
+| rejectedBy / rejectedAt / rejectReason | | rejection metadata |
+| disbursedBy / disbursedAt | | Finance disbursement |
+| paymentMethod | enum | Cash, Transfer, CorporateCard |
+| paymentReference | string | e.g. transfer receipt no. |
+| settlementSubmittedAt | datetime | requester submitted receipts |
+| settlementActualAmount | number | actual spend total (from receipts) |
+| settlementExcessAmount | number | actual > advance → surplus returned to company |
+| settlementShortAmount | number | actual < advance → overspend reimbursed via auto-drafted Expense |
+| settledBy / settledAt | | Finance-finalized settlement |
+| linkedExpenseId | string | FK → Expenses.id (nullable, points at auto-drafted reimbursement expense) |
+| notes | text | |
+| audit fields | | |
+
+State transitions (owned by `CashAdvanceService`):
+
+```
+Draft → PendingPM → PendingFinance → PendingDirector → Approved → Disbursed
+                                                                    ↓
+                                                            PendingSettlement → Settled
+                                                    (any pending step) → Rejected
+```
+
+`PendingPM` and `PendingDirector` are skipped when the amount is below the
+`CASH_ADVANCE_PM_THRESHOLD` (default IDR 2M) or
+`CASH_ADVANCE_DIRECTOR_THRESHOLD` (default IDR 20M) respectively.
+
+#### 3.4.17 `CashAdvanceAttachments` (Phase 2b)
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `CAA_*` |
+| cashAdvanceId | string | FK → CashAdvances.id |
+| driveFileId | string | Drive file ID (in the CashAdvance receipts folder) |
+| filename | string | |
+| mimeType | string | must be in the MIME allow-list |
+| sizeBytes | number | ≤ `Config.EXPENSE.MAX_ATTACHMENT_BYTES` |
+| thumbnailUrl | string | |
+| uploadedBy | string | FK → Users.id |
+| uploadedAt | datetime | |
+
+#### 3.4.18 `Notifications`
 | Column | Type | Constraint |
 |---|---|---|
 | id | string | PK, `NTF_*` |
 | userId | string | FK → Users.id (recipient) |
-| category | enum | Assignment, Approval, Milestone, Budget, Issue, System |
+| category | enum | Assignment, Approval, Milestone, Budget, CashAdvance, Issue, System |
 | title | string | |
 | body | text | |
 | link | string | in-app deep link |
@@ -253,7 +317,7 @@ Composite Unique: (budgetId, categoryId).
 
 Retention: auto-purge > 90 hari (Phase 2 job).
 
-#### 3.4.17 `AuditLogs` (append-only)
+#### 3.4.19 `AuditLogs` (append-only)
 | Column | Type | Constraint |
 |---|---|---|
 | id | string | PK, `LOG_*` |
@@ -270,7 +334,7 @@ Retention: auto-purge > 90 hari (Phase 2 job).
 
 **No delete, no update**. Append-only.
 
-#### 3.4.18 `Settings` & `Configurations`
+#### 3.4.20 `Settings` & `Configurations`
 Key-value store untuk konfigurasi global:
 - `Settings`: user-configurable (theme default, timezone, dsb)
 - `Configurations`: system-level (approval thresholds, retention policies)
@@ -306,6 +370,9 @@ Clients ──(1..N)── Projects ──(1..N)── ProjectMilestones
                                                         └─(N..1)─ BudgetCategories
                           ──(1..N)── Expenses ──(N..1)── BudgetDetails
                                              ──(N..1)── BudgetCategories
+                          ──(1..N)── CashAdvances ──(N..1)── BudgetDetails
+                                                 ──(0..1)── Expenses (linked overspend reimbursement)
+                                                 ──(1..N)── CashAdvanceAttachments
 
 Users ──(1..N)── Notifications
 Users ──(1..N)── AuditLogs
@@ -322,6 +389,9 @@ Users ──(1..N)── AuditLogs
 | Project ↔ Budget | 1:1 | 1 project = 1 budget aktif per fiscal year |
 | Budget ↔ BudgetDetail | 1:N | 1 budget banyak kategori |
 | BudgetDetail ↔ Expense | 1:N | banyak expense akumulasi ke 1 budget detail |
+| BudgetDetail ↔ CashAdvance | 1:N | 1 MA line bisa punya beberapa advance; `outstandingAdvanceAmount` = sum of Disbursed-not-Settled |
+| CashAdvance ↔ CashAdvanceAttachment | 1:N | receipts on settlement |
+| CashAdvance ↔ Expense | 0..1:1 | auto-drafted reimbursement Expense when actual > advance |
 | User ↔ Notification | 1:N | |
 | User ↔ AuditLog | 1:N | |
 

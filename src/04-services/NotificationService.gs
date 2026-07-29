@@ -255,6 +255,181 @@ const NotificationService = (function () {
     });
   }
 
+  // -----------------------------------------------------------------
+  // Emit — Cash Advance (Phase 2b)
+  //
+  // Fires 8 events across the CA lifecycle. Rides on the same
+  // `_resolveApproversForStep` + `_emitToMany` plumbing as expenses.
+  // -----------------------------------------------------------------
+
+  function emitCashAdvanceSubmitted(advance, chain, ctx) {
+    if (!advance || !chain) return;
+    _safe(function () {
+      if (chain.terminal && chain.terminalReason === 'approved') {
+        emitCashAdvanceApproved(advance, chain, ctx);
+        return;
+      }
+      const step = _currentStep(chain);
+      if (!step) return;
+      const recipients = _resolveApproversForStep(step, advance);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_STEP_PENDING,
+        title: 'Cash advance awaiting your approval',
+        body: _requesterLabel(ctx) + ' requested ' + advance.advanceNumber +
+          ' (' + _amount(advance) + '). Step ' + (chain.currentIndex + 1) +
+          ' of ' + chain.steps.length + ' — ' + _roleLabel(step.role) + '.',
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  function emitCashAdvanceStepAdvanced(advance, chain, ctx) {
+    if (!advance || !chain || chain.terminal) return;
+    _safe(function () {
+      const step = _currentStep(chain);
+      if (!step) return;
+      const recipients = _resolveApproversForStep(step, advance);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_STEP_PENDING,
+        title: 'Cash advance awaiting your approval',
+        body: _actorLabel(ctx) + ' approved ' + advance.advanceNumber +
+          '. Now waiting on ' + _roleLabel(step.role) + ' — step ' +
+          (chain.currentIndex + 1) + ' of ' + chain.steps.length + '.',
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  function emitCashAdvanceApproved(advance, chain, ctx) {
+    if (!advance) return;
+    _safe(function () {
+      const recipients = [advance.requesterId].filter(Boolean);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_APPROVED,
+        title: 'Your cash advance was approved',
+        body: advance.advanceNumber + ' (' + _amount(advance) +
+          ') is fully approved. Finance will disburse shortly.',
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  function emitCashAdvanceRejected(advance, chain, ctx, reason) {
+    if (!advance) return;
+    _safe(function () {
+      const recipients = [advance.requesterId].filter(Boolean);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_REJECTED,
+        title: 'Your cash advance was rejected',
+        body: advance.advanceNumber + ' was rejected by ' + _actorLabel(ctx) +
+          '. Reason: ' + (reason || '(no reason given)') + '. You can revise and re-submit.',
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  function emitCashAdvanceDisbursed(advance, ctx) {
+    if (!advance) return;
+    _safe(function () {
+      const recipients = [advance.requesterId].filter(Boolean);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_DISBURSED,
+        title: 'Cash advance disbursed',
+        body: advance.advanceNumber + ' (' + _amount(advance) +
+          ') was disbursed by Finance' +
+          (advance.paymentReference ? ' — ref: ' + advance.paymentReference : '') +
+          '. Please settle with receipts by ' + (advance.expectedSettlementDate || 'the agreed date') + '.',
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  function emitCashAdvanceSettlementSubmitted(advance, ctx) {
+    if (!advance) return;
+    _safe(function () {
+      // Notify all Finance users — settlements land in Finance's inbox.
+      const recipients = _usersWithRoleCode('FINANCE');
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_SUBMITTED,
+        title: 'Cash advance settlement submitted',
+        body: _actorLabel(ctx) + ' submitted settlement for ' + advance.advanceNumber +
+          ' (advance ' + _amount(advance) +
+          ', actual ' + _amount({ amount: advance.settlementActualAmount, currency: advance.currency }) + ').',
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  function emitCashAdvanceSettled(advance, ctx) {
+    if (!advance) return;
+    _safe(function () {
+      const recipients = [advance.requesterId].filter(Boolean);
+      const excess = Number(advance.settlementExcessAmount) || 0;
+      const shortAmt = Number(advance.settlementShortAmount) || 0;
+      let tail = '';
+      if (excess > 0) tail = ' Please return the excess ' + _amount({ amount: excess, currency: advance.currency }) + '.';
+      else if (shortAmt > 0) tail = ' A reimbursement expense (' + _amount({ amount: shortAmt, currency: advance.currency }) + ') was drafted for the overage — submit it to get reimbursed.';
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLED,
+        title: 'Cash advance settled',
+        body: advance.advanceNumber + ' has been settled by Finance.' + tail,
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Overdue reminder — fired daily by the reminder worker for every
+   * Disbursed advance whose expectedSettlementDate has passed.
+   *
+   * Signature mirrors emitMilestoneReminder/emitAssignmentEndingReminder:
+   * the caller provides the recipient list so it can pre-filter for
+   * daily idempotency. When called with recipientUserIds omitted, we
+   * fall back to (requester + project PMs).
+   */
+  function emitCashAdvanceOverdue(advance, project, recipientUserIds, ctx) {
+    if (!advance) return;
+    _safe(function () {
+      const recipients = (recipientUserIds && recipientUserIds.length)
+        ? recipientUserIds
+        : [advance.requesterId]
+            .concat(project ? _projectManagersFor(project.id) : [])
+            .filter(Boolean);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_OVERDUE,
+        title: 'Cash advance overdue',
+        body: advance.advanceNumber + ' (' + _amount(advance) +
+          ') was expected to be settled by ' + (advance.expectedSettlementDate || 'the agreed date') +
+          ' and is still outstanding. Please submit receipts to close it.',
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
   function emitBudgetRejected(budget, chain, ctx, reason) {
     if (!budget) return;
     _safe(function () {
@@ -490,6 +665,15 @@ const NotificationService = (function () {
     emitBudgetStepAdvanced: emitBudgetStepAdvanced,
     emitBudgetApproved: emitBudgetApproved,
     emitBudgetRejected: emitBudgetRejected,
+    // Cash advance (Phase 2b)
+    emitCashAdvanceSubmitted: emitCashAdvanceSubmitted,
+    emitCashAdvanceStepAdvanced: emitCashAdvanceStepAdvanced,
+    emitCashAdvanceApproved: emitCashAdvanceApproved,
+    emitCashAdvanceRejected: emitCashAdvanceRejected,
+    emitCashAdvanceDisbursed: emitCashAdvanceDisbursed,
+    emitCashAdvanceSettlementSubmitted: emitCashAdvanceSettlementSubmitted,
+    emitCashAdvanceSettled: emitCashAdvanceSettled,
+    emitCashAdvanceOverdue: emitCashAdvanceOverdue,
     // Reminders (Phase 1f-β2)
     emitMilestoneReminder: emitMilestoneReminder,
     emitAssignmentEndingReminder: emitAssignmentEndingReminder,

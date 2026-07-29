@@ -51,12 +51,18 @@ const Config = Object.freeze({
    * Budget chain: single-step Finance; when totalPlanned exceeds
    * BUDGET_DIRECTOR_THRESHOLD it becomes Finance → Director.
    *
+   * Cash advance chain (Phase 2b) mirrors the Expense shape but with
+   * intentionally lower thresholds — advances are money moving OUT of the
+   * company before a receipt is on hand, so we err toward more approvers.
+   *
    * Chosen profile: CONSERVATIVE.
    */
   APPROVAL: {
     EXPENSE_PM_THRESHOLD: 5000000,       // IDR 5,000,000
     EXPENSE_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
     BUDGET_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
+    CASH_ADVANCE_PM_THRESHOLD: 2000000,       // IDR 2,000,000
+    CASH_ADVANCE_DIRECTOR_THRESHOLD: 20000000, // IDR 20,000,000
   },
 
   /** Password hashing parameters. */
@@ -117,6 +123,28 @@ const Config = Object.freeze({
   },
 
   /**
+   * Expense-attachment limits (Doc 05 §10.3, audit control 10.3.6).
+   *
+   * `MAX_ATTACHMENT_BYTES` — server-side cap enforced by ExpenseValidator
+   *   for each individual receipt in the attachments[] array. Real-world
+   *   receipts: photo (~2–8 MB), multi-page scanned PDF (up to ~20 MB).
+   *   Default 25 MB gives comfortable headroom without inviting abuse.
+   * `MAX_UPLOAD_PAYLOAD_BYTES` — cap on the base64-encoded upload payload
+   *   accepted by ExpenseController.attachReceipt (base64 is ~1.33× the
+   *   raw file size). Should be at least ⌈MAX_ATTACHMENT_BYTES × 1.33⌉.
+   * `MAX_ATTACHMENTS_PER_EXPENSE` — number of separate receipt files
+   *   allowed per expense.
+   *
+   * Operators can lower these to comply with a stricter policy; raising
+   * them requires an explicit doc-05 update.
+   */
+  EXPENSE: {
+    MAX_ATTACHMENT_BYTES: 25 * 1024 * 1024,       // 25 MB
+    MAX_UPLOAD_PAYLOAD_BYTES: 34 * 1024 * 1024,   // ~25 MB × 1.33 (base64)
+    MAX_ATTACHMENTS_PER_EXPENSE: 20,
+  },
+
+  /**
    * Daily backup policy — Phase 1g-α.
    *
    * `runDailyBackup()` copies the primary spreadsheet into a "Backups"
@@ -149,6 +177,7 @@ const Config = Object.freeze({
     ASSIGNMENT: true,
     BUDGET: true,
     EXPENSE: true,
+    CASH_ADVANCE: true, // Phase 2b
     DASHBOARD: true,
     NOTIFICATION: true,
     ISSUES: false, // Phase 2

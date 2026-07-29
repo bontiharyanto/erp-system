@@ -1,0 +1,576 @@
+# Doc 09 — LA ITPS ERP User Manual
+
+Welcome. This manual is organized **by role** so you can jump straight to the
+sections that matter to you. If you use multiple roles (e.g. a PM who also
+approves budgets as Finance), read both sections — the app enforces role
+scope automatically.
+
+> **Support:** [bontih.haryanto@gmail.com](mailto:bontih.haryanto@gmail.com)
+> **First login help:** see `SETUP.md` § "Demo login accounts" for temp
+> credentials, or ask an Admin to seed you an account.
+
+---
+
+## Contents
+
+1. [Common concepts (all roles)](#1-common-concepts-all-roles)
+2. [Admin manual](#2-admin-manual)
+3. [Director manual](#3-director-manual)
+4. [Project Manager (PM) manual](#4-project-manager-pm-manual)
+5. [Finance manual](#5-finance-manual)
+6. [Employee manual](#6-employee-manual)
+7. [Troubleshooting & FAQ](#7-troubleshooting--faq)
+
+---
+
+## 1. Common concepts (all roles)
+
+### 1.1 Logging in
+
+1. Open the app URL your admin sent you.
+2. Enter your **email** and **password**.
+3. First-time users: you'll be prompted to change the temp password.
+
+If you get "Account locked" after several failed tries, ask an Admin to
+unlock. Waiting 15 minutes does **not** auto-unlock (this is deliberate).
+
+### 1.2 Navigating
+
+- **Left sidebar** — main modules (Dashboard, Projects, Employees, …). What
+  you see depends on your role.
+- **Top-right bell** — in-app notifications. Click to read; the badge
+  clears as you view.
+- **Top-right user menu** — Preferences (notification settings), Change
+  password, Logout.
+
+### 1.3 Approvals inbox
+
+Any item that needs your action shows up under **Approvals** in the sidebar.
+The badge tells you how many items are waiting. Empty means you're clear.
+
+### 1.4 Warnings vs. errors
+
+The system distinguishes:
+
+- **Red toast (error)** — hard rule violation. Fix and retry.
+- **Yellow toast (warning)** — soft flag. Data was saved; the warning is
+  informational (e.g. "Employee now 120% allocated"). You can proceed but
+  should be aware.
+
+### 1.5 Data conventions
+
+- **MA (Mata Anggaran)** — every budget line item has a stable code like
+  `BC-2026-001`, unique inside its budget. You'll pick the MA when logging
+  expenses.
+- **Currency** — IDR everywhere. Numbers show like `Rp 1.250.000` or
+  `Rp 1,25 M` for large values.
+- **Dates** — displayed as your local time zone (defaults to Asia/Jakarta).
+
+---
+
+## 2. Admin manual
+
+You are responsible for provisioning users, master data, and keeping the
+system healthy.
+
+### 2.1 Provisioning a new user
+
+1. Sidebar → **Employees** → **New**
+2. Fill first/last name, email, phone, department, position, join date.
+3. Save. The system generates an `EMP-…` number.
+4. Sidebar → **Settings → Users** (Admin-only tab). Create the login row,
+   link it to the employee, assign a **role**, and set a **temporary
+   password** — the user changes it on first login.
+
+### 2.2 Master data (Settings)
+
+Under **Settings** you'll find three lists you should curate before
+onboarding real projects:
+
+- **Departments** — org units employees belong to.
+- **Positions** — job titles with min/max salary bands.
+- **Budget categories** — the taxonomy that budget line items and expenses
+  bucket into (SALARY, TOOLS, TRAVEL, CLOUD, …).
+
+Rules:
+- Codes must be **unique** and are **immutable after creation** (rename the
+  human label freely; the code is a stable key).
+- Soft-delete is blocked if the category is still referenced by a budget
+  line or by an employee.
+
+### 2.3 Unlocking a locked account
+
+If a user gets locked out after 5 failed logins:
+1. Open the underlying Google Sheet → `Users` sheet.
+2. Find their row, change `status` from `Locked` to `Active`, and reset
+   `failedLoginCount` to 0.
+3. Ask the user to try again.
+
+### 2.4 Reseeding demo data
+
+For a training environment: run `SeedDemoData.seedAll()` from the Apps
+Script editor. It's **idempotent** — safe to re-run; it only inserts rows
+that don't yet exist.
+
+### 2.5 Backups
+
+`installBackupTrigger()` (Apps Script → Run) sets up a daily 02:00 copy of
+the primary spreadsheet into `Drive → backups/`, keeping 14 days. To
+inspect what's there: `listBackups()` in the Apps Script log.
+
+### 2.6 Health checks
+
+Once a week:
+- Run `system.health` from the deployed URL — should return `{ok: true}`.
+- Review recent **Audit Log** rows (`AuditLogs` sheet) for repeated
+  `PERMISSION_DENIED` events — those indicate either a legit user with the
+  wrong role or a scan against your app.
+- Check the `EmailQueue`-style `emailStatus` column on the `Notifications`
+  sheet: a growing `failed` count means the daily quota is being exhausted
+  or an SMTP-side issue.
+
+---
+
+## 3. Director manual
+
+You have read-across-the-org access plus final approval on large budgets
+and expenses.
+
+### 3.1 Your dashboard
+
+Four KPI tiles at the top:
+- **Total contract value** — sum of active project contracts
+- **Active projects** — count in `Active` status
+- **Pending approvals** — items awaiting **your** action (includes cash advances ≥ IDR 20 M since Phase 2b)
+- **Monthly burn** — current-month realized expense
+- **Outstanding cash advances** — total disbursed-not-settled (Phase 2b)
+
+Below that:
+- **Projects by status** donut
+- **Monthly expense trend** line
+- **Top 5 over-budget projects** table with variance
+
+Click any KPI or row to drill into the underlying data.
+
+### 3.2 Approving budgets
+
+Budgets over `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD` (default
+**IDR 50 M**) come to you *after* Finance approves.
+
+1. Sidebar → **Approvals** — items where "next step" is Director
+2. Open the row → review the budget detail (line items, MA codes,
+   totals)
+3. Click **Approve** or **Reject** — a reject requires a reason (≥ 3
+   chars) which is recorded in the audit log.
+
+### 3.3 Approving expenses
+
+Expenses ≥ `Config.APPROVAL.EXPENSE_DIRECTOR_THRESHOLD` (default
+**IDR 50 M**) arrive at your inbox after PM and Finance have already
+approved.
+
+The **overspend banner** at the top of the detail modal flags if the
+expense pushes the MA over the planned budget — that's a soft warning, not
+a block. Use judgment: an approved expense over MA will be included in the
+budget's realization total but reported as variance.
+
+### 3.4 Approving cash advances (Phase 2b)
+
+Advances ≥ `Config.APPROVAL.CASH_ADVANCE_DIRECTOR_THRESHOLD` (default
+**IDR 20 M**) arrive at your inbox after PM and Finance have approved.
+Because you're gating money leaving the company *before* receipts
+exist, spend an extra beat on:
+
+- **Purpose** — is it a legitimate business need?
+- **MA remaining vs outstanding advances** — is this stacking on top of
+  other advances on the same MA?
+- **Expected settlement date** — is it soon enough that you'll actually
+  see receipts back?
+
+Approve or reject with reason. Rejected advances are stopped cold — the
+requester will need to revise and resubmit.
+
+### 3.5 Reviewing dashboards without approving
+
+Everything visible on the dashboard is **read-only** from the Director
+seat except the approvals module — you cannot edit projects or employees.
+For master-data changes, ask Admin.
+
+---
+
+## 4. Project Manager (PM) manual
+
+You own one or more projects end-to-end: scope, budget, team, and expense
+gatekeeping.
+
+### 4.1 Your dashboard
+
+- **Active projects (mine)** — count
+- **Team headcount** — unique employees currently assigned to your
+  projects
+- **Budget health** — projects whose realized > 80% of planned
+- **My projects** table with progress bars
+- **Team allocation** chart — who's booked at what percent
+
+### 4.2 Creating a project
+
+1. Sidebar → **Projects** → **New**
+2. Fill:
+   - Client (from the master list — ask Admin if missing)
+   - Project name, description
+   - Start / end dates (start ≤ end)
+   - Contract value (IDR)
+   - Type, priority, currency (IDR default)
+3. Save → the project detail opens with tabs: **Overview**, **Milestones**,
+   **Team**, **Budget**.
+
+### 4.3 Milestones
+
+On the **Milestones** tab:
+- Add each phase (name, weight %, due date).
+- Weights should sum to ~100. Off by a lot triggers a soft warning; the
+  progress calculation normalizes anyway.
+- When work completes, click a row → mark **Completed**. The project
+  progress bar updates automatically.
+
+### 4.4 Team (assignments)
+
+On the **Team** tab:
+- Click **Add assignment** → pick employee, role, allocation %, start /
+  end date.
+- Soft warnings you may see (all non-blocking):
+  - **Over-allocated** — sum of active allocations > 100% across all
+    projects for that employee.
+  - **Overlap** — same employee, same role, same project, overlapping
+    dates.
+  - **Multi-project** — only ProjectManager and OperationManager are
+    silently allowed on multiple projects; others trigger a soft warning.
+
+### 4.5 Budget planning
+
+On the **Budget** tab:
+1. Click **New budget** → pick fiscal year (typically the current year).
+2. Add **line items**: one per budget category. Each auto-generates a
+   stable **MA code** (e.g. `BC-2026-001`, `BC-2026-002`, …). MAs never
+   change even if you edit the amount or reorder rows.
+3. Click **Submit for approval** when done.
+
+Approval chain:
+- **Total < IDR 50 M** → Finance only.
+- **Total ≥ IDR 50 M** → Finance → Director.
+
+You'll see the status advance (`Submitted` → `PendingFinance` →
+`PendingDirector` → `Approved`) as each step completes.
+
+### 4.6 Approving expenses (as project PM)
+
+For expenses **IDR 5 M – IDR 50 M** in your project, you are the first
+approver. Sidebar → **Approvals** → open item → **Approve** / **Reject**.
+
+**Self-approval**: if the expense requester is *you* (PM = requester), the
+PM step auto-approves with an audit note "self-approved (PM = requester)"
+and the chain advances directly to Finance. This is by design so you don't
+approve your own request twice.
+
+### 4.7 Approving cash advances (Phase 2b)
+
+Cash advances have their own (lower) thresholds because they move money
+*before* receipts exist:
+
+| Amount | Chain |
+|---|---|
+| < IDR 2 M | Finance only |
+| IDR 2 – 20 M | **PM** → Finance |
+| ≥ IDR 20 M | **PM** → Finance → Director |
+
+For advances IDR 2 – 20 M in your project you're the first approver.
+Sidebar → **Approvals** → filter *Cash advance*. Same self-approval rule
+applies. Look at:
+- Requester + purpose
+- MA line + its **outstanding advances** balance (shown next to remaining)
+- `expectedSettlementDate` — is it realistic?
+
+If the advance overlaps a soon-to-close project, reject with reason
+instead of approving.
+
+---
+
+## 5. Finance manual
+
+You're the final gate on money out — approvals for every expense, and the
+one who marks bills paid.
+
+### 5.1 Your dashboard
+
+- **Pending approvals** — items waiting on Finance (includes budgets,
+  expenses, cash advances)
+- **Cash out this month** — realized expense sum, current month
+- **YTD expense** — realized sum, current fiscal year
+- **Outstanding cash advances** — sum of disbursed-not-settled (Phase 2b)
+- **Advances ready to disburse** — approved-but-not-disbursed
+- **Advances ready for settlement** — settlement submitted, awaiting Finance finalize
+- **Expense by category** donut
+- **Pending expenses** table
+- **Outstanding cash advances** table with overdue flag
+
+### 5.2 Approving a budget
+
+1. Sidebar → **Approvals** → filter to *Budget*
+2. Open → review line items (MAs), totals, over-contract flag
+3. **Approve** or **Reject with reason**
+
+If total ≥ IDR 50 M the chain forwards to Director after your approval.
+
+### 5.3 Approving an expense
+
+Every expense passes through Finance. The routing:
+
+| Amount | Chain |
+|---|---|
+| < IDR 5 M | Finance only |
+| IDR 5–50 M | PM → **Finance** |
+| ≥ IDR 50 M | PM → **Finance** → Director |
+
+Check on the expense detail:
+- **Project** and **MA** — is it the right budget bucket?
+- **Attachment thumbnail** — click to open the receipt in Drive. Only PDFs
+  and images are accepted at upload time; if you see anything else, that's
+  a bug — report it.
+- **Overspend banner** — soft warning if this expense pushes the MA over
+  planned. Approve if authorized, reject otherwise.
+
+### 5.4 Marking Paid
+
+After the full approval chain completes, the expense goes to `Approved`.
+**Only Finance can mark it Paid**:
+
+1. Open the expense → **Mark paid** button.
+2. Choose payment method (bank transfer, cash, card).
+3. Optional payment reference (bank transaction ID).
+4. Save.
+
+The moment you mark Paid:
+- Expense status → `Paid`
+- The realized total on the MA's budget line updates
+- The requester gets a notification
+
+### 5.5 Rejecting
+
+Rejects always require a reason (≥ 3 chars). The reason is stored in the
+audit trail and shown on the frozen approvalChain view. The requester can
+edit and resubmit.
+
+### 5.6 Cash advances (Phase 2b)
+
+Cash advances are money you hand out **before** receipts exist. Every
+advance passes through Finance twice: once at approval, once at
+settlement.
+
+#### 5.6.1 Approving an advance
+
+Sidebar → **Approvals** → filter *Cash advance*. Same thresholds as in
+§ 4.7 (PM 2 M / Director 20 M) apply, only Finance is always in the
+chain. Approve or reject with a reason — the requester + PM are notified.
+
+#### 5.6.2 Disbursing
+
+After the chain approves the advance, its status is `Approved` and it
+shows a **Disburse** button in its detail page:
+
+1. Choose payment method (Transfer / Cash / CorporateCard).
+2. Optional payment reference (bank transaction ID).
+3. Optional actual disbursement date.
+4. Save.
+
+The advance goes to `Disbursed`, `BudgetDetails.outstandingAdvanceAmount`
+for the MA is bumped by the advance amount, and the requester is
+notified. Do **not** disburse cash outside the app and skip this step —
+the MA outstanding accounting depends on it.
+
+#### 5.6.3 Finalizing settlement
+
+When the requester submits their receipts the advance goes to
+`PendingSettlement`. Open the detail:
+
+- **Actual amount** vs **advance amount** — the delta is highlighted.
+- **Receipts** — verify PDFs / images.
+- Click **Finalize settlement**.
+
+Three post-finalize outcomes:
+| Case | System behavior |
+|---|---|
+| actual = advance | Status → `Settled`; MA outstanding −amount; MA realized +amount. |
+| actual < advance | Status → `Settled`; `settlementExcessAmount` recorded for physical return; MA realized += actual. |
+| actual > advance | Status → `Settled`; a new **Expense** is auto-drafted for the overage (linked via `linkedExpenseId`). The employee submits that reimbursement expense through the normal expense flow. |
+
+#### 5.6.4 Overdue
+
+Advances past their `expectedSettlementDate` but still `Disbursed` get a
+daily reminder to the requester and project PMs, and appear in your
+"Outstanding cash advances" table with an overdue badge. Chase these to
+close the loop.
+
+### 5.7 Reports
+
+For reporting, Finance can:
+- Filter Expenses list by date range + status
+- Export to CSV (browser → Ctrl+P → Save as PDF for now; formal export in
+  Phase 2)
+- Cross-check the Budget list against the Expenses realized total per MA
+
+---
+
+## 6. Employee manual
+
+You track your own assignments, submit reimbursement expenses, and
+generally use the app more read-only than mutating.
+
+### 6.1 Your dashboard
+
+- **My active assignments** — count and detail table
+- **My utilization** — allocation % across the current period
+- **My pending expenses** — expenses you submitted that aren't yet Paid
+
+### 6.2 Viewing your assignments
+
+Sidebar → **Assignments** shows only assignments where you are the
+employee. You cannot create or modify assignments — ask your PM. When an
+assignment nears its `endDate` (7 days out and again on the day-of), you
+get an in-app + email reminder.
+
+### 6.3 Submitting an expense (reimbursement)
+
+1. Sidebar → **Expenses** → **New**
+2. Pick a project you're assigned to (only your projects appear).
+3. Pick the **MA** (budget line) — the dropdown shows approved budget
+   lines with their remaining balance.
+4. Enter amount, date, description, vendor.
+5. **Attach receipt** — PDF or image only, up to 50 MB per file, up to 20
+   files per expense.
+6. Click **Submit**.
+
+The chain advances automatically based on amount and returns to you as
+each step completes.
+
+### 6.4 Requesting a cash advance (Phase 2b)
+
+Use cash advances when you need money **before** you spend — for
+example travel, on-site purchases, or supplier down-payments. If you
+already paid out of pocket, submit a normal Expense (§ 6.3) instead.
+
+1. Sidebar → **Cash advances** → **New**.
+2. Pick a project you're assigned to.
+3. Pick the **MA** — the dropdown shows approved budget lines with
+   remaining balance **and current outstanding advances** on the line.
+4. Enter amount, purpose (≥ 5 chars), and `expectedSettlementDate`
+   (when you plan to return with receipts — must not be in the past).
+5. **Submit**.
+
+The approval chain runs automatically:
+
+| Amount | Chain |
+|---|---|
+| < IDR 2 M | Finance only |
+| IDR 2 – 20 M | PM → Finance |
+| ≥ IDR 20 M | PM → Finance → Director |
+
+You'll get notifications as each step advances.
+
+Once Finance disburses, the advance shows `Disbursed`. You now owe the
+company receipts by `expectedSettlementDate`.
+
+#### 6.4.1 Submitting settlement
+
+When you're back with receipts:
+
+1. Open your advance → **Attach receipts** (PDF or image, up to 20).
+2. Click **Submit settlement**.
+3. Enter your **actual amount spent** (from receipts total).
+4. Save.
+
+The advance goes to `PendingSettlement` for Finance to finalize.
+
+- If your actual ≤ advance, you return the surplus in cash to Finance
+  (they'll reconcile physically; the app records the amount).
+- If your actual > advance, the app **auto-drafts a reimbursement
+  Expense** for the difference and links it to the advance. Sidebar →
+  **Expenses** → find the draft → review + **Submit**; it runs through
+  the normal expense chain.
+
+#### 6.4.2 Overdue
+
+If your `expectedSettlementDate` passes and you haven't submitted
+settlement, you'll get a daily reminder (in-app + email if you have
+approval emails on). Your PM and Finance also see it in their overdue
+list — close it out to avoid nagging.
+
+### 6.6 Editing / resubmitting
+
+If your expense **or cash advance** is `Rejected`:
+1. Sidebar → **Expenses** / **Cash advances** → find the row → open
+2. Read the rejection reason (top of the detail)
+3. **Edit** the fields that were wrong (or attach a better receipt)
+4. **Resubmit** — the chain starts over
+
+### 6.7 Notifications
+
+The bell (top-right) shows updates on:
+- Your expenses moving through approval / rejection / payment
+- Your assignments ending soon
+- Milestones on your projects (nice-to-know, not action items)
+
+Turn off email delivery per category under **Preferences** (user menu →
+Preferences).
+
+---
+
+## 7. Troubleshooting & FAQ
+
+### 7.1 "Session expired or invalid" and I just logged in
+
+Your session token is fine for 8 hours of activity, but a **password
+change on another device** kills every session for your account. Log in
+again.
+
+### 7.2 A file I attached won't upload
+
+The upload validator only accepts:
+- PDF (`application/pdf`)
+- Any image (`image/*` — jpeg, png, gif, webp, heic, …)
+
+Anything else (Word docs, ZIPs, executables) is rejected before hitting
+Drive. Convert to PDF and try again.
+
+Size cap: 50 MB per file, 30 MB per base64 upload payload. If you have a
+larger scan, compress it first.
+
+### 7.3 My expense is stuck at PendingPM
+
+The chain waits on the human at the current step. Ping your PM directly.
+The system does not auto-escalate today (Phase 2 backlog).
+
+### 7.4 I don't see a project I should see
+
+Check with Admin that you have an active **assignment** to that project.
+Employees see only projects where they are on the roster.
+
+### 7.5 The bell says I have 5 unread but the dropdown is empty
+
+That's usually a stale badge. Click **Mark all read** or reload the page.
+If it persists, ping [support](mailto:bontih.haryanto@gmail.com).
+
+### 7.6 I want to change my email
+
+Ask Admin. Emails are stable identifiers (they feed the audit trail) and
+are not self-serviceable in Phase 1.
+
+### 7.7 Feedback / bugs
+
+Send a message to [bontih.haryanto@gmail.com](mailto:bontih.haryanto@gmail.com)
+with:
+- What you were trying to do
+- What actually happened (screenshot ideal)
+- Approximate date/time so we can find the right audit-log rows
+
+We track feedback in the UAT tracking sheet (see `docs/10-uat-template.md`)
+during the UAT period.

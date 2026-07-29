@@ -61,6 +61,9 @@ erp-system/
 │   │   ├── BudgetDetailRepository.gs
 │   │   ├── BudgetCategoryRepository.gs
 │   │   ├── ExpenseRepository.gs
+│   │   ├── ExpenseAttachmentRepository.gs
+│   │   ├── CashAdvanceRepository.gs
+│   │   ├── CashAdvanceAttachmentRepository.gs
 │   │   ├── NotificationRepository.gs
 │   │   ├── AuditLogRepository.gs
 │   │   └── SettingRepository.gs
@@ -74,6 +77,7 @@ erp-system/
 │   │   ├── AssignmentService.gs
 │   │   ├── BudgetService.gs
 │   │   ├── ExpenseService.gs
+│   │   ├── CashAdvanceService.gs
 │   │   ├── ApprovalService.gs
 │   │   ├── NotificationService.gs
 │   │   ├── EmailService.gs
@@ -87,7 +91,8 @@ erp-system/
 │   │   ├── ProjectValidator.gs
 │   │   ├── AssignmentValidator.gs
 │   │   ├── BudgetValidator.gs
-│   │   └── ExpenseValidator.gs
+│   │   ├── ExpenseValidator.gs
+│   │   └── CashAdvanceValidator.gs
 │   │
 │   ├── 06-controllers/
 │   │   ├── AuthController.gs
@@ -97,6 +102,7 @@ erp-system/
 │   │   ├── AssignmentController.gs
 │   │   ├── BudgetController.gs
 │   │   ├── ExpenseController.gs
+│   │   ├── CashAdvanceController.gs
 │   │   ├── DashboardController.gs
 │   │   └── NotificationController.gs
 │   │
@@ -148,6 +154,10 @@ erp-system/
 │       │   ├── expenses/
 │       │   │   ├── ExpenseList.html
 │       │   │   └── ExpenseForm.html
+│       │   ├── cashAdvance/
+│       │   │   ├── CashAdvance.html
+│       │   │   ├── CashAdvanceDetail.html
+│       │   │   └── CashAdvance.js.html
 │       │   └── settings/
 │       │       ├── UserManagement.html
 │       │       └── SystemConfig.html
@@ -287,6 +297,24 @@ Semua controller return:
 | `expense.reject` | `{id, comment}` |
 | `expense.markPaid` | `{id, paymentMethod, paidAt}` |
 | `expense.myPending` | `{}` |
+
+**Cash Advance (Phase 2b)**
+| Action | Payload |
+|---|---|
+| `cashAdvance.list` | `{status?, projectId?, requesterId?, awaitingMe?, page, pageSize}` |
+| `cashAdvance.get` | `{id}` |
+| `cashAdvance.upsert` | `{id?, projectId, budgetDetailId, amount, purpose, expectedSettlementDate, notes?}` |
+| `cashAdvance.submit` | `{id, comment?}` |
+| `cashAdvance.approve` | `{id, comment?}` |
+| `cashAdvance.reject` | `{id, reason}` |
+| `cashAdvance.revise` | `{id, comment?}` (requester bounces rejected back to Draft) |
+| `cashAdvance.disburse` | `{id, paymentMethod, paymentReference?, disbursedAt?}` (Finance) |
+| `cashAdvance.attachReceipt` | `{cashAdvanceId, filename, mimeType, dataBase64}` (settlement receipts) |
+| `cashAdvance.removeAttachment` | `{attachmentId}` |
+| `cashAdvance.submitSettlement` | `{id, actualAmount, notes?}` (requester) |
+| `cashAdvance.finalizeSettlement` | `{id, comment?}` (Finance; auto-drafts overspend Expense) |
+| `cashAdvance.delete` | `{id}` (Draft only) |
+| `cashAdvance.listOutstanding` | `{}` (Finance dashboard) |
 
 **Dashboard**
 | Action | Payload |

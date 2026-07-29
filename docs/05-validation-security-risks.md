@@ -88,6 +88,17 @@ Semua return `{ok: boolean, message: string}`.
 - status transitions valid (state machine)
 - Payment: hanya bila status = Approved
 
+**Cash Advance (Phase 2b)**
+- projectId, budgetDetailId, requesterId: FK exists
+- amount: ≥ 0.01 (min IDR 1)
+- purpose: required, 5–2000 char
+- expectedSettlementDate: required, not in past at submission, not more than 12 months out
+- status transitions valid (state machine below)
+- Disburse: only when status = Approved
+- Settlement submit: only when status = Disbursed; `actualAmount ≥ 0`
+- Settlement finalize: only when status = PendingSettlement; if `actualAmount > amount`, auto-draft a reimbursement Expense linked back via `linkedExpenseId`; if `actualAmount < amount`, record the surplus in `settlementExcessAmount` (physical return handled outside the app)
+- Attachments: MIME allow-list + size caps identical to Expense
+
 ### 9.4 State Machines
 
 **Expense State Machine**
@@ -96,6 +107,23 @@ Draft ──submit──▶ PendingPM ──approve──▶ PendingFinance ─�
   │                    │                        │                          │
   └──edit──▶ Draft    └─reject─▶ Rejected     └─reject─▶ Rejected        └─reject─▶ Rejected
 ```
+
+**Cash Advance State Machine (Phase 2b)**
+```
+Draft ──submit──▶ PendingPM ──approve──▶ PendingFinance ──approve──▶ PendingDirector ──approve──▶ Approved
+  │                    │                        │                          │                         │
+  │                    └─reject─▶ Rejected     └─reject─▶ Rejected        └─reject─▶ Rejected         │
+  │                                                                                                    │
+  └──edit──▶ Draft                                                                                     ▼
+                                                                                                Disbursed
+                                                                                                    │
+                                                                          submitSettlement ─────────▶ PendingSettlement
+                                                                                                    │
+                                                                                    finalizeSettlement ─▶ Settled
+```
+- `PendingPM` skipped if amount < `CASH_ADVANCE_PM_THRESHOLD` (default IDR 2,000,000).
+- `PendingDirector` skipped if amount < `CASH_ADVANCE_DIRECTOR_THRESHOLD` (default IDR 20,000,000).
+- `finalizeSettlement` with `actualAmount > amount` auto-drafts an `Expense` (linked back via `Expenses.cashAdvanceId` and `CashAdvances.linkedExpenseId`) so the employee reclaims the overspend through the normal Expense approval chain.
 
 **Budget State Machine**
 ```
@@ -157,6 +185,13 @@ Semua transition ilegal → `INVALID_STATE_TRANSITION` error.
 | expense.approve.finance | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
 | expense.approve.director | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
 | expense.markPaid | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| cashAdvance.create | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ own |
+| cashAdvance.approve.pm | ✓ | ✓ | ✗ | ✓ own project | ✗ | ✗ |
+| cashAdvance.approve.finance | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| cashAdvance.approve.director | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
+| cashAdvance.disburse | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| cashAdvance.settlement.submit | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ own advance |
+| cashAdvance.settlement.finalize | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
 | auditLog.read | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
 | dashboard.* | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ own |
 
@@ -171,7 +206,7 @@ Scope:
 - **All server input** melewati Validator sebelum service
 - **HTML escape** semua text yang di-render di UI menggunakan `<?= ... ?>` (Apps Script auto-escape) — JANGAN pakai `<?!= ... ?>` kecuali untuk content trusted
 - **SQL/Sheet injection**: N/A karena API Sheets sudah aman (bukan text-based query). Tapi hindari passing user input ke `Range.setFormula()`
-- **Drive file upload**: batasi tipe file (image/*, application/pdf), max 10 MB
+- **Drive file upload**: MIME allow-list (`application/pdf` + `image/*`) enforced by `ExpenseValidator._mimeRule()` and `CashAdvanceValidator._mimeRule()`; size caps configurable via `Config.EXPENSE` — defaults 25 MB per attachment, ~34 MB per base64 upload payload, 20 attachments per expense/advance. Operators can lower these; raising them requires updating this doc.
 - **XSS defense**: Content Security Policy via meta tag (limited di Apps Script sandbox, but set what we can)
 
 ### 10.4 Sensitive Data Handling
@@ -202,6 +237,7 @@ Wajib log setiap kejadian:
 | Assignment CRUD | assignment | especially role/allocation changes |
 | Budget submit/approve/reject | budget | |
 | Expense submit/approve/reject/pay | expense | |
+| Cash advance submit/approve/reject/disburse/settle | cashAdvance | old/new status per action |
 | User role change | user | |
 | Setting change | setting | |
 

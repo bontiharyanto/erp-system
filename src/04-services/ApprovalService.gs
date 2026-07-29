@@ -99,6 +99,37 @@ const ApprovalService = (function () {
     return _autoSkipSelfApprovals(chain, requesterUserId);
   }
 
+  /**
+   * Cash advance chain (Phase 2b). Same shape as Expense — Finance is always
+   * in the chain; PM and Director are added based on amount. Thresholds are
+   * intentionally lower than Expense (advances are money paid out BEFORE a
+   * receipt is on hand).
+   */
+  function buildCashAdvanceChain(advance, requesterUserId) {
+    const amount = Number(advance.amount) || 0;
+    const steps = [];
+    let idx = 0;
+
+    if (amount >= (Config.APPROVAL.CASH_ADVANCE_PM_THRESHOLD || 0)) {
+      steps.push(_makeStep(idx++, 'PM', 'cashAdvance', 'approve.pm', advance.projectId || null));
+    }
+    steps.push(_makeStep(idx++, 'FINANCE', 'cashAdvance', 'approve.finance', null));
+    if (amount >= (Config.APPROVAL.CASH_ADVANCE_DIRECTOR_THRESHOLD || 0)) {
+      steps.push(_makeStep(idx++, 'DIRECTOR', 'cashAdvance', 'approve.director', null));
+    }
+
+    const chain = {
+      version: VERSION,
+      kind: 'cashAdvance',
+      createdAt: DateUtil.nowIso(),
+      steps: steps,
+      currentIndex: 0,
+      terminal: false,
+      terminalReason: null,
+    };
+    return _autoSkipSelfApprovals(chain, requesterUserId);
+  }
+
   function _makeStep(index, role, resource, actionSuffix, projectId) {
     return {
       index: index,
@@ -153,6 +184,28 @@ const ApprovalService = (function () {
     const step = currentStep(chain);
     if (!step) return BUDGET_STATUS.APPROVED;
     return BUDGET_STATUS.SUBMITTED;
+  }
+
+  /**
+   * Cash advance mapping — mirrors statusFor() but uses CASH_ADVANCE_STATUS
+   * values so the caller can write the result directly into the header
+   * without needing to translate.
+   */
+  function cashAdvanceStatusFor(chain) {
+    if (!chain) return null;
+    if (chain.terminal) {
+      return chain.terminalReason === 'approved'
+        ? CASH_ADVANCE_STATUS.APPROVED
+        : CASH_ADVANCE_STATUS.REJECTED;
+    }
+    const step = currentStep(chain);
+    if (!step) return CASH_ADVANCE_STATUS.APPROVED;
+    switch (step.role) {
+      case 'PM': return CASH_ADVANCE_STATUS.PENDING_PM;
+      case 'FINANCE': return CASH_ADVANCE_STATUS.PENDING_FINANCE;
+      case 'DIRECTOR': return CASH_ADVANCE_STATUS.PENDING_DIRECTOR;
+      default: return CASH_ADVANCE_STATUS.PENDING_FINANCE;
+    }
   }
 
   function isComplete(chain) {
@@ -389,9 +442,11 @@ const ApprovalService = (function () {
   return {
     buildExpenseChain: buildExpenseChain,
     buildBudgetChain: buildBudgetChain,
+    buildCashAdvanceChain: buildCashAdvanceChain,
     currentStep: currentStep,
     statusFor: statusFor,
     budgetStatusFor: budgetStatusFor,
+    cashAdvanceStatusFor: cashAdvanceStatusFor,
     isComplete: isComplete,
     canActOnCurrent: canActOnCurrent,
     advanceOnApprove: advanceOnApprove,
