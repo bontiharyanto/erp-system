@@ -568,12 +568,15 @@ const OnInstall = (function () {
         }
       });
 
-      // Deterministic order for fresh assignments — sort by categoryId so
-      // repeated runs on the same data produce identical MA numbers.
+      // Fresh assignments follow **sheet row order** — the order the user
+      // (or seed) actually added the categories. This matches how
+      // Indonesian budget reports are laid out (SALARY on top → MA-01,
+      // contingency near the bottom → higher MA) and stays stable across
+      // repeated migration runs because sheet order is stable.
       rows.filter(function (r) {
         return !byCategory[r.categoryId] && !MA_RE.exec(String(r.existingMa || ''));
       }).sort(function (a, b) {
-        return String(a.categoryId).localeCompare(String(b.categoryId));
+        return a.arrayIndex - b.arrayIndex;
       }).forEach(function (r) {
         if (byCategory[r.categoryId]) return; // covered by a sibling row
         maxSeq += 1;
