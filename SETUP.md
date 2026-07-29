@@ -23,7 +23,7 @@ npx clasp login
 ## 2. Create the Apps Script project
 
 ```bash
-npx clasp create --type webapp --title "ACME Corp ERP" --rootDir ./src
+npx clasp create --type webapp --title "LA ITPS ERP" --rootDir ./src
 ```
 
 `clasp` creates two artifacts:
@@ -95,7 +95,7 @@ The log will print:
 
 ```
 DEFAULT ADMIN CREATED
-Email:    admin@example.com
+Email:    bontih.haryanto@gmail.com
 Password: <12-char temp password>
 ```
 

@@ -8,10 +8,10 @@
  */
 const Config = Object.freeze({
   /** Human-readable company name, used in emails and UI. */
-  COMPANY_NAME: 'ACME Corp',
+  COMPANY_NAME: 'LA ITPS',
 
   /** Support/admin email shown to users. */
-  SUPPORT_EMAIL: 'admin@example.com',
+  SUPPORT_EMAIL: 'bontih.haryanto@gmail.com',
 
   /**
    * Spreadsheet acting as the primary database.
