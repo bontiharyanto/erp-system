@@ -1,51 +1,55 @@
 /**
  * ExpenseService — orchestrates Expense headers, Drive receipt attachments,
- * and Budget realization.
+ * Budget realization, and (Phase 1e-β2) the multi-step approval chain.
  *
  * Public surface:
  *   list, get, upsert, submit, approve, reject, revise, pay, remove,
  *   attachReceipt, removeAttachment
  *
- * Status transitions (Phase 1e-β1, single-step approval):
- *   Draft     → Submitted (submit, owner)
- *   Submitted → Approved  (approve, anyone with expense.approve)
- *   Submitted → Rejected  (reject, anyone with expense.approve, reason required)
- *   Rejected  → Draft     (revise, owner — reopens for edits)
- *   Approved  → Paid      (pay, anyone with expense.markPaid)
- *   ↳ On Paid, we auto-increment BudgetDetail.realizedAmount for the
- *     referenced MA and recompute Budget.totalRealized.
+ * Status transitions (Phase 1e-β2, threshold-based chain):
+ *   Draft            → PendingPM / PendingFinance (via submit; chain built
+ *                      by ApprovalService.buildExpenseChain based on amount)
+ *   PendingPM        → PendingFinance             (approve, PM step actor)
+ *   PendingFinance   → PendingDirector | Approved (approve, Finance step actor)
+ *   PendingDirector  → Approved                   (approve, Director step actor)
+ *   PendingXxx       → Rejected                   (reject, active step actor, reason required)
+ *   Rejected         → Draft                      (revise, owner reopens)
+ *   Approved         → Paid                       (pay, anyone with expense.markPaid)
+ *   ↳ On Paid we auto-increment BudgetDetail.realizedAmount for the MA
+ *     and roll up Budget.totalRealized (unchanged from β1).
  *
- * The `approvalChain` field stays empty in β1; β2's chain engine will
- * populate it and switch approve() to route through the chain.
+ * Backward compat: β1 rows with status='Submitted' and no `approvalChain`
+ * are treated as PendingFinance implicitly (a Finance-only chain is
+ * synthesized on first approve/reject). The `migrateApprovalChain` helper
+ * populates real chains for these rows in a single sweep so filters work.
  *
- * Soft warnings on submit/approve (surfaced via response.meta.warnings,
- * do not throw):
- *   - MA_OVER_BUDGET — expense would push the MA line above its planned
- *     amount (approver decides whether to proceed)
- *   - MA_ON_UNAPPROVED_BUDGET — expense sits on an MA whose parent Budget
- *     hasn't been Approved yet (unusual but not forbidden)
- *   - BUDGET_TOTAL_OVER — the whole Budget's realized+pending would go
- *     over totalPlanned
+ * Soft warnings on submit/approve (surfaced via response.meta.warnings):
+ *   - MA_OVER_BUDGET, MA_ON_UNAPPROVED_BUDGET, BUDGET_TOTAL_OVER (β1)
+ *   - NO_RECEIPT (β1)
+ *   - AUTO_APPROVED_SELF (β2) — one or more steps were auto-skipped because
+ *     the requester matched the approver role
  */
 
 const ExpenseService = (function () {
-  const TRANSITIONS = {
-    Draft: ['Submitted'],
-    Submitted: ['Approved', 'Rejected'],
-    Approved: ['Paid'],
-    Rejected: ['Draft'],
-    Paid: [],
-  };
+  // Statuses that can move to a Pending* state via submit.
+  const SUBMITTABLE = { Draft: true };
+  // Statuses that can transition to Paid.
+  const PAYABLE = { Approved: true };
+  // Statuses considered "in-chain" for approve/reject actions.
+  const IN_CHAIN = { Submitted: true, PendingPM: true, PendingFinance: true, PendingDirector: true };
+  // Statuses that can be edited by the owner.
+  const EDITABLE = { Draft: true };
 
   // -------------------------------------------------------------------------
   // Helpers
   // -------------------------------------------------------------------------
 
-  function _assertTransition(from, to) {
-    const allowed = TRANSITIONS[from] || [];
-    if (allowed.indexOf(to) === -1) {
-      throw StateTransitionError(from, to, 'Expense');
-    }
+  function _assertIn(bag, from, action) {
+    if (!bag[from]) throw StateTransitionError(from, action, 'Expense');
+  }
+
+  function _isEditable(status) {
+    return !!EDITABLE[status];
   }
 
   function _isEditable(status) {
@@ -164,6 +168,12 @@ const ExpenseService = (function () {
     const rejecter = _resolveUserDisplay(rec.rejectedBy);
     const payer = _resolveUserDisplay(rec.paidBy);
 
+    // Decode the approval chain into a display-ready structure so the
+    // UI doesn't have to parse JSON or resolve user IDs itself. Returns
+    // null when no chain exists (β1 rows).
+    const chain = ApprovalService.parse(rec.approvalChain);
+    const decoratedChain = chain ? ApprovalService.decorate(chain) : null;
+
     const out = Object.assign({}, rec, {
       projectName: project ? project.name : null,
       projectNumber: project ? project.projectNumber : null,
@@ -178,6 +188,7 @@ const ExpenseService = (function () {
       rejectedByEmail: rejecter.email,
       paidByName: payer.name,
       paidByEmail: payer.email,
+      chain: decoratedChain,
     });
 
     if (opts && opts.includeAttachments) {
@@ -252,6 +263,20 @@ const ExpenseService = (function () {
       if (payload.mine === true) {
         rows = rows.filter(function (e) { return e.requesterId === ctx.userId; });
       }
+      if (payload.awaitingMe === true) {
+        // Chain step where this user can act — the Approval Inbox view.
+        rows = rows.filter(function (e) {
+          if (!IN_CHAIN[e.status]) return false;
+          const chain = ApprovalService.parse(e.approvalChain);
+          if (!chain) {
+            // β1 backward compat: synthesize a Finance-only chain and
+            // check whether the user could act on it.
+            const synth = ApprovalService.buildExpenseChain(e, e.requesterId || 'system');
+            return ApprovalService.canActOnCurrent(synth, ctx);
+          }
+          return ApprovalService.canActOnCurrent(chain, ctx);
+        });
+      }
       if (payload.dateFrom) {
         const from = Date.parse(payload.dateFrom);
         if (!isNaN(from)) {
@@ -272,12 +297,16 @@ const ExpenseService = (function () {
       }
     }
 
-    // Sort: pending states first (Submitted, Draft), then Approved, then
-    // Rejected, then Paid. Within a bucket, newest expenseDate first.
-    const bucket = { Submitted: 0, Draft: 1, Approved: 2, Rejected: 3, Paid: 4 };
+    // Sort: chain-active states first (in the order they walk the chain),
+    // then Draft (waiting on requester), then Approved, then Rejected,
+    // then Paid. Within a bucket, newest expenseDate first.
+    const bucket = {
+      PendingPM: 0, PendingFinance: 1, PendingDirector: 2, Submitted: 3,
+      Draft: 4, Approved: 5, Rejected: 6, Paid: 7,
+    };
     rows.sort(function (a, b) {
-      const ba = bucket[a.status] != null ? bucket[a.status] : 5;
-      const bb = bucket[b.status] != null ? bucket[b.status] : 5;
+      const ba = bucket[a.status] != null ? bucket[a.status] : 9;
+      const bb = bucket[b.status] != null ? bucket[b.status] : 9;
       if (ba !== bb) return ba - bb;
       return String(b.expenseDate || '').localeCompare(String(a.expenseDate || ''));
     });
@@ -311,8 +340,8 @@ const ExpenseService = (function () {
       if (!isCreate) {
         const existing = ExpenseRepository.findById(payload.id);
         if (!existing) throw NotFoundError('Expense', payload.id);
-        if (!_isEditable(existing.status)) {
-          throw StateTransitionError(existing.status, 'editable', 'Expense');
+        if (!EDITABLE[existing.status]) {
+          throw StateTransitionError(existing.status, 'edit', 'Expense');
         }
 
         // Owner-only edit unless caller has expense.update.all.
@@ -385,12 +414,26 @@ const ExpenseService = (function () {
     });
   }
 
+  /**
+   * Ensure `rec` has a chain we can act on. Rows saved by β1 have status
+   * 'Submitted' and no chain — treat that as an implicit Finance-only
+   * chain so old expenses still approve/reject cleanly under β2. The
+   * synthesized chain is NOT written back here — the caller does that
+   * as part of its own update, avoiding a stray no-op mutation.
+   */
+  function _chainOrSynthesize(rec) {
+    const existing = ApprovalService.parse(rec.approvalChain);
+    if (existing) return { chain: existing, synthesized: false };
+    const synth = ApprovalService.buildExpenseChain(rec, rec.requesterId || 'system');
+    return { chain: synth, synthesized: true };
+  }
+
   function submit(payload, ctx) {
     if (!payload || !payload.id) throw ValidationError('id is required.');
     return LockHelper.withLock(function () {
       const rec = ExpenseRepository.findById(payload.id);
       if (!rec) throw NotFoundError('Expense', payload.id);
-      _assertTransition(rec.status, EXPENSE_STATUS.SUBMITTED);
+      _assertIn(SUBMITTABLE, rec.status, 'submit');
 
       if (rec.requesterId !== ctx.userId
         && !PermissionService.can(ctx, 'expense', 'update', 'all')) {
@@ -398,15 +441,28 @@ const ExpenseService = (function () {
       }
 
       const attachments = ExpenseAttachmentRepository.findByExpense(rec.id);
-      if (!attachments.length) {
-        // Not a hard block, but usually a mistake. Soft-warn for now; can
-        // be tightened later.
+
+      // Build a fresh chain based on current amount + project. Note:
+      // buildExpenseChain runs auto-skip for the requester internally,
+      // so a PM submitting their own expense on their own project starts
+      // one step ahead.
+      const chain = ApprovalService.buildExpenseChain(rec, ctx.userId);
+      const status = ApprovalService.statusFor(chain);
+
+      const patch = {
+        status: status,
+        approvalChain: ApprovalService.serialize(chain),
+        submittedAt: DateUtil.nowIso(),
+      };
+      // If the entire chain skipped straight to approved, stamp the
+      // legacy approved-by so downstream code (pay, list rendering)
+      // keeps working without special-casing.
+      if (chain.terminal && chain.terminalReason === 'approved') {
+        patch.approvedBy = ctx.userId;
+        patch.approvedAt = DateUtil.nowIso();
       }
 
-      const result = ExpenseRepository.update(rec.id, {
-        status: EXPENSE_STATUS.SUBMITTED,
-        submittedAt: DateUtil.nowIso(),
-      }, ctx);
+      const result = ExpenseRepository.update(rec.id, patch, ctx);
       AuditService.log({
         action: AUDIT_ACTION.UPDATE,
         module: AUDIT_MODULE.EXPENSE,
@@ -424,6 +480,14 @@ const ExpenseService = (function () {
           message: 'This expense has no receipts attached. Finance may reject on approval.',
         });
       }
+      const skipped = chain.steps.filter(function (s) { return s.status === 'skipped'; });
+      if (skipped.length) {
+        warnings.push({
+          code: 'AUTO_APPROVED_SELF',
+          message: 'Auto-approved ' + skipped.length + ' step(s) where you are also the approver (' +
+            skipped.map(function (s) { return s.role; }).join(', ') + ').',
+        });
+      }
 
       return Response.ok(_expand(result.newRecord, { includeAttachments: true }), {
         warnings: warnings,
@@ -433,18 +497,26 @@ const ExpenseService = (function () {
 
   function approve(payload, ctx) {
     if (!payload || !payload.id) throw ValidationError('id is required.');
-    if (!_canApproveOrReject(ctx)) throw PermissionError('expense', 'approve');
 
     return LockHelper.withLock(function () {
       const rec = ExpenseRepository.findById(payload.id);
       if (!rec) throw NotFoundError('Expense', payload.id);
-      _assertTransition(rec.status, EXPENSE_STATUS.APPROVED);
+      _assertIn(IN_CHAIN, rec.status, 'approve');
 
-      const result = ExpenseRepository.update(rec.id, {
-        status: EXPENSE_STATUS.APPROVED,
-        approvedBy: ctx.userId,
-        approvedAt: DateUtil.nowIso(),
-      }, ctx);
+      const info = _chainOrSynthesize(rec);
+      const updated = ApprovalService.advanceOnApprove(info.chain, ctx, payload.note || null);
+      const status = ApprovalService.statusFor(updated);
+
+      const patch = {
+        status: status,
+        approvalChain: ApprovalService.serialize(updated),
+      };
+      if (updated.terminal && updated.terminalReason === 'approved') {
+        patch.approvedBy = ctx.userId;
+        patch.approvedAt = DateUtil.nowIso();
+      }
+
+      const result = ExpenseRepository.update(rec.id, patch, ctx);
 
       AuditService.log({
         action: AUDIT_ACTION.APPROVE,
@@ -469,19 +541,23 @@ const ExpenseService = (function () {
         reason: 'required',
       });
     }
-    if (!_canApproveOrReject(ctx)) throw PermissionError('expense', 'reject');
 
     return LockHelper.withLock(function () {
       const rec = ExpenseRepository.findById(payload.id);
       if (!rec) throw NotFoundError('Expense', payload.id);
-      _assertTransition(rec.status, EXPENSE_STATUS.REJECTED);
+      _assertIn(IN_CHAIN, rec.status, 'reject');
 
+      const info = _chainOrSynthesize(rec);
       const reason = String(payload.reason).trim();
+      const updated = ApprovalService.advanceOnReject(info.chain, ctx, reason);
+      const status = ApprovalService.statusFor(updated);
+
       const note = '[Rejected on ' + DateUtil.nowIso() + '] ' + reason;
       const notes = (rec.notes || '') + (rec.notes ? '\n' : '') + note;
 
       const result = ExpenseRepository.update(rec.id, {
-        status: EXPENSE_STATUS.REJECTED,
+        status: status,
+        approvalChain: ApprovalService.serialize(updated),
         rejectedBy: ctx.userId,
         rejectedAt: DateUtil.nowIso(),
         rejectReason: reason,
@@ -506,15 +582,20 @@ const ExpenseService = (function () {
     return LockHelper.withLock(function () {
       const rec = ExpenseRepository.findById(payload.id);
       if (!rec) throw NotFoundError('Expense', payload.id);
-      _assertTransition(rec.status, EXPENSE_STATUS.DRAFT);
+      if (rec.status !== EXPENSE_STATUS.REJECTED) {
+        throw StateTransitionError(rec.status, 'revise', 'Expense');
+      }
 
       if (rec.requesterId !== ctx.userId
         && !PermissionService.can(ctx, 'expense', 'update', 'all')) {
         throw PermissionError('expense', 'revise');
       }
 
+      // Clear the chain — a fresh submit will build a new one, giving
+      // the requester a chance to edit the amount (which may re-route).
       const result = ExpenseRepository.update(rec.id, {
         status: EXPENSE_STATUS.DRAFT,
+        approvalChain: '',
       }, ctx);
       AuditService.log({
         action: AUDIT_ACTION.UPDATE,
@@ -535,7 +616,7 @@ const ExpenseService = (function () {
     return LockHelper.withLock(function () {
       const rec = ExpenseRepository.findById(payload.id);
       if (!rec) throw NotFoundError('Expense', payload.id);
-      _assertTransition(rec.status, EXPENSE_STATUS.PAID);
+      _assertIn(PAYABLE, rec.status, 'pay');
 
       // First move the header to Paid, THEN apply realization — that way
       // if realization somehow fails, the header rollback is straightforward.
@@ -620,9 +701,10 @@ const ExpenseService = (function () {
       const rec = ExpenseRepository.findById(payload.expenseId);
       if (!rec) throw NotFoundError('Expense', payload.expenseId);
 
-      // Only Draft + Submitted can gain receipts. Once Approved/Paid, the
-      // audit trail is locked.
-      if (rec.status !== EXPENSE_STATUS.DRAFT && rec.status !== EXPENSE_STATUS.SUBMITTED) {
+      // Draft or any in-chain status can gain receipts (so a requester
+      // can add a missing receipt after Finance kicks it back). Once
+      // Approved/Paid the audit trail is locked.
+      if (!EDITABLE[rec.status] && !IN_CHAIN[rec.status]) {
         throw StateTransitionError(rec.status, 'receipt-attachable', 'Expense');
       }
       if (rec.requesterId !== ctx.userId
@@ -683,7 +765,7 @@ const ExpenseService = (function () {
       const rec = ExpenseRepository.findById(attach.expenseId);
       if (!rec) throw NotFoundError('Expense', attach.expenseId);
 
-      if (rec.status !== EXPENSE_STATUS.DRAFT && rec.status !== EXPENSE_STATUS.SUBMITTED) {
+      if (!EDITABLE[rec.status] && !IN_CHAIN[rec.status]) {
         throw StateTransitionError(rec.status, 'receipt-detachable', 'Expense');
       }
       if (rec.requesterId !== ctx.userId

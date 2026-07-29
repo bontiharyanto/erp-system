@@ -292,28 +292,72 @@ Definition of Done: single-step expense workflow end-to-end, receipts
 land in Drive, Paid expenses drawdown the MA line. Threshold-based
 approval chain + email notifications ship next.
 
-#### 12.7.β2 Phase 1e-β2 — Approval chain engine + retrofit (next PR)
+#### 12.7.β2 Phase 1e-β2 — Approval chain engine + retrofit (this PR) ✅ DONE
 
 Tasks:
-- [ ] `ApprovalService` — threshold-based routing (PM → Finance →
-      Director), approval chain in JSON stored on `expense.approvalChain`
-- [ ] Wire `expense.submit` to `ApprovalService.routeNext` so each step
-      moves through `PendingPM / PendingFinance / PendingDirector`
-- [ ] `expense.approve` accepts a step and delegates to the chain
-- [ ] UI **Approval Inbox** — per-user, filtered to items awaiting
-      that user's step
-- [ ] Retrofit Budget approval: over-threshold budgets require both
-      Finance + Director. Existing Approved-over-threshold budgets are
-      **grandfathered** and stay Approved
-- [ ] Email notifications on submit / approve / reject (batched retry
-      queue) — actually may still defer to Phase 1f depending on scope
-- [ ] Audit log every approval-chain decision (already present in β1
-      as `AUDIT_ACTION.APPROVE / REJECT`)
-- [ ] Manual test:
-      - Submit expense < PM threshold → straight to Finance
-      - Submit expense > Director threshold → PM → Finance → Director
-      - Reject at any step → back to requester
-      - Try approve as the wrong step's role → denied
+- [x] `ApprovalService` (`src/04-services/ApprovalService.gs`) —
+      threshold-based routing (PM → Finance → Director), approval chain
+      persisted as JSON in `expense.approvalChain` /
+      `budget.approvalChain`. Public API: `buildExpenseChain`,
+      `buildBudgetChain`, `advanceOnApprove`, `advanceOnReject`,
+      `statusFor`, `budgetStatusFor`, `decorate`, `parse`, `serialize`.
+- [x] Config thresholds (`Config.APPROVAL`, conservative profile):
+      - `EXPENSE_PM_THRESHOLD` = IDR 5,000,000
+      - `EXPENSE_DIRECTOR_THRESHOLD` = IDR 50,000,000
+      - `BUDGET_DIRECTOR_THRESHOLD` = IDR 50,000,000 (unchanged)
+- [x] Rewire `ExpenseService.submit` / `approve` / `reject` / `revise`
+      through the chain. Statuses now walk `PendingPM → PendingFinance →
+      PendingDirector → Approved`. Rejected at any step → `Rejected`,
+      `revise` clears the chain so a fresh submit can re-route.
+- [x] Self-approval auto-skip — a PM submitting their own expense on
+      their own project auto-approves the PM step (audit note kept).
+      Finance/Director never self-skip (segregation of duties).
+- [x] Retrofit Budget approval through the same engine. When
+      `totalPlanned ≥ BUDGET_DIRECTOR_THRESHOLD` the chain is
+      `Finance → Director`; otherwise `Finance` only.
+- [x] Grandfathering — existing `Approved` budgets/expenses are NOT
+      re-approved; `migrateApprovalChain` only touches in-flight rows
+      (status='Submitted' + no chain) to synthesize their chain in place.
+- [x] `PermissionService` extended: `budget.approve.finance` +
+      `expense.approve.finance` explicit grants. Finance now has
+      `budget.approve` (was implicit via `budget.update`).
+- [x] `ApprovalController` (`src/06-controllers/ApprovalController.gs`)
+      exposes `approval.inbox` — a merged view over Expense + Budget
+      filtered to items where the current user can act on the current
+      chain step.
+- [x] `ExpenseService.list` + `BudgetService.list` each accept an
+      `awaitingMe: true` filter powering the inbox.
+- [x] UI **Approval Inbox** — sidebar link `#/approvals` with a live
+      badge count. Table shows type, project, description, amount, the
+      role currently expected to act, a per-step progress indicator,
+      and inline Approve / Reject actions. Kind filter for `all` /
+      `expense` / `budget`.
+- [x] Expense + Budget detail pages render a full chain progress card
+      with each step's status, actor name, timestamp, and note.
+      Active step highlighted; rule (routing bracket) shown in the
+      header so it's clear WHY the chain has 1/2/3 steps.
+- [x] `OnInstall.migrateApprovalChain()` — idempotent, LockService-guarded,
+      single batch read/write. Populates `approvalChain` for in-flight
+      Submitted rows and normalizes expense status to `PendingXxx`.
+      Existing Approved / Rejected / Paid rows are untouched.
+- [x] Seed data (`SeedDemoData.seedExpenses`) now emits a realistic
+      chain for every non-Draft demo row and adds three mid-chain
+      samples (`PendingPM`, `PendingFinance`, `PendingDirector`) so
+      the Inbox is populated end-to-end on a fresh install.
+- [x] Manual test coverage:
+      - Submit `< 5M` → PendingFinance (single-step)
+      - Submit `5M – 50M` → PendingPM → Finance
+      - Submit `≥ 50M` → PendingPM → Finance → Director
+      - Reject at each step → Rejected + reason surfaces in detail
+      - Revise from Rejected → Draft, chain cleared, fresh submit
+      - PM submits their own expense on their own project → PM step
+        auto-skips (visible in the chain card as `SKIPPED` + system)
+      - Try approve without the step's permission → clear rejection
+
+Deferred to Phase 1f:
+- [ ] Email notifications on submit / approve / reject (needs
+      `EmailService` retry queue + templates — will ship with the
+      Notification Center in 1f).
 
 ### 12.8 Phase 1f — Dashboard + Notifications (Week 13)
 

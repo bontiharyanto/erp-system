@@ -40,19 +40,23 @@ const Config = Object.freeze({
   LOGIN_ATTEMPT_WINDOW_MINUTES: 15,
 
   /**
-   * Approval thresholds for expense routing (in IDR).
-   *  amount < PM_THRESHOLD                     → skip PM, straight to Finance
-   *  PM_THRESHOLD ≤ amount < FINANCE_THRESHOLD → PM approves
-   *  FINANCE_THRESHOLD ≤ amount < DIRECTOR_THRESHOLD → PM + Finance
-   *  amount ≥ DIRECTOR_THRESHOLD               → PM + Finance + Director
+   * Approval thresholds for expense routing (in IDR). Finance is always in
+   * the chain; PM and Director are added based on amount.
+   *
+   *  amount < EXPENSE_PM_THRESHOLD                 → Finance only
+   *  EXPENSE_PM_THRESHOLD ≤ amount < EXPENSE_DIRECTOR_THRESHOLD
+   *                                                → PM → Finance
+   *  amount ≥ EXPENSE_DIRECTOR_THRESHOLD           → PM → Finance → Director
+   *
+   * Budget chain: single-step Finance; when totalPlanned exceeds
+   * BUDGET_DIRECTOR_THRESHOLD it becomes Finance → Director.
    *
    * Chosen profile: CONSERVATIVE.
    */
   APPROVAL: {
-    EXPENSE_PM_THRESHOLD: 500000,
-    EXPENSE_FINANCE_THRESHOLD: 3000000,
-    EXPENSE_DIRECTOR_THRESHOLD: 10000000,
-    BUDGET_DIRECTOR_THRESHOLD: 50000000,
+    EXPENSE_PM_THRESHOLD: 5000000,       // IDR 5,000,000
+    EXPENSE_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
+    BUDGET_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
   },
 
   /** Password hashing parameters. */

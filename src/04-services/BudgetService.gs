@@ -226,12 +226,14 @@ const BudgetService = (function () {
         if (emp) approverName = [emp.firstName, emp.lastName].filter(Boolean).join(' ');
       }
     }
+    const chain = ApprovalService.parse(header.approvalChain);
     const out = Object.assign({}, header, {
       projectName: project ? project.name : null,
       projectNumber: project ? project.projectNumber : null,
       clientId: project ? project.clientId : null,
       approvedByName: approverName || approverEmail || null,
       approvedByEmail: approverEmail,
+      chain: chain ? ApprovalService.decorate(chain) : null,
     });
     if (opts && opts.includeDetails) {
       const details = BudgetDetailRepository.findByBudget(header.id);
@@ -316,6 +318,17 @@ const BudgetService = (function () {
         rows = rows.filter(function (b) { return Number(b.fiscalYear) === yr; });
       }
       if (payload.status) rows = rows.filter(function (b) { return b.status === payload.status; });
+      if (payload.awaitingMe === true) {
+        rows = rows.filter(function (b) {
+          if (b.status !== BUDGET_STATUS.SUBMITTED) return false;
+          const chain = ApprovalService.parse(b.approvalChain);
+          if (!chain) {
+            const synth = ApprovalService.buildBudgetChain(b, b.createdBy || 'system');
+            return ApprovalService.canActOnCurrent(synth, ctx);
+          }
+          return ApprovalService.canActOnCurrent(chain, ctx);
+        });
+      }
     }
 
     rows.sort(function (a, b) {
@@ -414,6 +427,17 @@ const BudgetService = (function () {
     });
   }
 
+  /**
+   * Parse the chain if present, else synthesize one so β1 rows still work.
+   * The synthesized chain is NOT persisted here — callers write it back
+   * as part of their own update.
+   */
+  function _chainOrSynthesize(rec) {
+    const existing = ApprovalService.parse(rec.approvalChain);
+    if (existing) return existing;
+    return ApprovalService.buildBudgetChain(rec, rec.createdBy || 'system');
+  }
+
   function submit(payload, ctx) {
     if (!payload || !payload.id) throw ValidationError('id is required.');
     PermissionService.require(ctx, 'budget', 'update', 'own');
@@ -427,9 +451,20 @@ const BudgetService = (function () {
         throw ValidationError('Budget has no line items. Add at least one category before submitting.');
       }
 
-      const result = BudgetRepository.update(rec.id, {
-        status: BUDGET_STATUS.SUBMITTED,
-      }, ctx);
+      // Build the chain based on totalPlanned. β2 routes to Finance
+      // always, and Director only when the total is above threshold.
+      const chain = ApprovalService.buildBudgetChain(rec, ctx.userId);
+      const status = ApprovalService.budgetStatusFor(chain);
+      const patch = {
+        status: status,
+        approvalChain: ApprovalService.serialize(chain),
+      };
+      if (chain.terminal && chain.terminalReason === 'approved') {
+        patch.approvedBy = ctx.userId;
+        patch.approvedAt = DateUtil.nowIso();
+      }
+
+      const result = BudgetRepository.update(rec.id, patch, ctx);
       AuditService.log({
         action: AUDIT_ACTION.UPDATE,
         module: AUDIT_MODULE.BUDGET,
@@ -446,25 +481,31 @@ const BudgetService = (function () {
 
   function approve(payload, ctx) {
     if (!payload || !payload.id) throw ValidationError('id is required.');
-    // Approvers are either Finance (budget.update.all) or Director (budget.approve.director).
-    // In Phase 1e-α we treat "any of these" as sufficient. Director sign-off for large
-    // budgets becomes a hard requirement when the multi-step engine lands in Phase 1e-β.
-    const canApprove =
-      PermissionService.can(ctx, 'budget', 'update', 'all') ||
-      PermissionService.can(ctx, 'budget', 'approve.director', 'all');
-    if (!canApprove) throw PermissionError('budget', 'approve');
 
     return LockHelper.withLock(function () {
       const rec = BudgetRepository.findById(payload.id);
       if (!rec) throw NotFoundError('Budget', payload.id);
-      _assertTransition(rec.status, BUDGET_STATUS.APPROVED);
+      // Only allow approve when the budget is Submitted (i.e. in-chain).
+      // Approved / Rejected / Draft / Revised are all invalid.
+      if (rec.status !== BUDGET_STATUS.SUBMITTED) {
+        throw StateTransitionError(rec.status, 'approve', 'Budget');
+      }
 
-      const result = BudgetRepository.update(rec.id, {
-        status: BUDGET_STATUS.APPROVED,
-        approvedBy: ctx.userId,
-        approvedAt: DateUtil.nowIso(),
+      const chain = _chainOrSynthesize(rec);
+      const updated = ApprovalService.advanceOnApprove(chain, ctx, payload.notes || null);
+      const status = ApprovalService.budgetStatusFor(updated);
+
+      const patch = {
+        status: status,
+        approvalChain: ApprovalService.serialize(updated),
         notes: payload.notes || rec.notes || '',
-      }, ctx);
+      };
+      if (updated.terminal && updated.terminalReason === 'approved') {
+        patch.approvedBy = ctx.userId;
+        patch.approvedAt = DateUtil.nowIso();
+      }
+
+      const result = BudgetRepository.update(rec.id, patch, ctx);
 
       AuditService.log({
         action: AUDIT_ACTION.APPROVE,
@@ -485,22 +526,26 @@ const BudgetService = (function () {
         reason: 'required',
       });
     }
-    const canApprove =
-      PermissionService.can(ctx, 'budget', 'update', 'all') ||
-      PermissionService.can(ctx, 'budget', 'approve.director', 'all');
-    if (!canApprove) throw PermissionError('budget', 'reject');
 
     return LockHelper.withLock(function () {
       const rec = BudgetRepository.findById(payload.id);
       if (!rec) throw NotFoundError('Budget', payload.id);
-      _assertTransition(rec.status, BUDGET_STATUS.REJECTED);
+      if (rec.status !== BUDGET_STATUS.SUBMITTED) {
+        throw StateTransitionError(rec.status, 'reject', 'Budget');
+      }
+
+      const chain = _chainOrSynthesize(rec);
+      const reason = String(payload.reason).trim();
+      const updated = ApprovalService.advanceOnReject(chain, ctx, reason);
+      const status = ApprovalService.budgetStatusFor(updated);
 
       const notes = (rec.notes || '') +
         (rec.notes ? '\n' : '') +
-        '[Rejected on ' + DateUtil.nowIso() + '] ' + payload.reason;
+        '[Rejected on ' + DateUtil.nowIso() + '] ' + reason;
 
       const result = BudgetRepository.update(rec.id, {
-        status: BUDGET_STATUS.REJECTED,
+        status: status,
+        approvalChain: ApprovalService.serialize(updated),
         notes: notes,
       }, ctx);
 
@@ -526,6 +571,7 @@ const BudgetService = (function () {
 
       const result = BudgetRepository.update(rec.id, {
         status: BUDGET_STATUS.REVISED,
+        approvalChain: '', // fresh submit rebuilds; may re-route thresholds
       }, ctx);
       AuditService.log({
         action: AUDIT_ACTION.UPDATE,

@@ -50,6 +50,7 @@
     "src/04-services/MilestoneService.gs",
     "src/04-services/AssignmentService.gs",
     "src/04-services/BudgetCategoryService.gs",
+    "src/04-services/ApprovalService.gs",
     "src/04-services/BudgetService.gs",
     "src/04-services/ExpenseService.gs",
     "src/05-validators/AuthValidator.gs",
@@ -68,6 +69,7 @@
     "src/06-controllers/AssignmentController.gs",
     "src/06-controllers/BudgetController.gs",
     "src/06-controllers/ExpenseController.gs",
+    "src/06-controllers/ApprovalController.gs",
     "src/07-triggers/OnInstall.gs",
     "src/07-triggers/SeedDemoData.gs"
   ]

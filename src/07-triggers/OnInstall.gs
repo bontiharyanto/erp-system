@@ -73,7 +73,7 @@ const OnInstall = (function () {
     [SHEETS.BUDGETS]: [
       'id', 'projectId', 'fiscalYear',
       'totalPlanned', 'totalRealized',
-      'status', 'approvedBy', 'approvedAt', 'notes',
+      'status', 'approvalChain', 'approvedBy', 'approvedAt', 'notes',
     ],
     [SHEETS.BUDGET_DETAILS]: [
       'id', 'budgetId', 'categoryId', 'maCode',
@@ -685,6 +685,161 @@ const OnInstall = (function () {
     return result;
   }
 
+  // -------------------------------------------------------------------------
+  // migrateApprovalChain — Phase 1e-β2 retrofit
+  //
+  // Populates the `approvalChain` column for in-flight rows on Budgets +
+  // Expenses so the multi-step engine has real data to walk. Idempotent:
+  // rows that already have a chain (β2-native) or that are terminal
+  // (Approved/Rejected/Paid, i.e. no longer in-chain) are left alone.
+  //
+  // Behavior:
+  //   Expenses:
+  //     status='Submitted', no chain →
+  //       build a chain matching the row's current amount (β1's
+  //       single-step Finance is captured as the whole chain by design;
+  //       β2's builder may add PM + Director if amount is above threshold).
+  //       Also normalize status to PendingPM/Finance/Director to match.
+  //   Budgets:
+  //     status='Submitted', no chain →
+  //       build a chain matching totalPlanned (Finance-only or
+  //       Finance+Director). Budget status stays 'Submitted' — the chain
+  //       carries which step is currently active.
+  //
+  // Existing Approved budgets/expenses are GRANDFATHERED — we don't
+  // re-approve them, we don't create backfilled chains, they remain
+  // exactly as they were.
+  // -------------------------------------------------------------------------
+
+  function migrateApprovalChain() {
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(60 * 1000)) {
+      throw ConflictError('migrateApprovalChain', 'Another migration is already running.');
+    }
+    try {
+      return _migrateApprovalChainLocked();
+    } finally {
+      try { lock.releaseLock(); } catch (_e) { /* ignore */ }
+    }
+  }
+
+  function _migrateApprovalChainLocked() {
+    const result = { expensesUpdated: 0, budgetsUpdated: 0, skipped: 0, columnsAdded: {} };
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+
+    // Reconcile missing columns first so both sheets have `approvalChain`
+    // available before we try to write to it. Idempotent — silently
+    // skips sheets that already have every expected column.
+    _ensureColumns(ss, SHEETS.BUDGETS, ['approvalChain'], result);
+    _ensureColumns(ss, SHEETS.EXPENSES, ['approvalChain'], result);
+
+    // --- Expenses -----------------------------------------------------------
+    const expSheet = ss.getSheetByName(SHEETS.EXPENSES);
+    if (expSheet && expSheet.getLastRow() > 1) {
+      const headers = expSheet.getRange(1, 1, 1, expSheet.getLastColumn()).getValues()[0];
+      const H = _headerIndex(headers);
+      const range = expSheet.getRange(2, 1, expSheet.getLastRow() - 1, headers.length);
+      const values = range.getValues();
+      let touched = false;
+
+      for (let i = 0; i < values.length; i++) {
+        const row = values[i];
+        const status = row[H.status];
+        const rawChain = H.approvalChain != null ? row[H.approvalChain] : '';
+        // Only in-chain, unmigrated rows.
+        if (status !== 'Submitted' || rawChain) { result.skipped++; continue; }
+
+        const rec = {
+          id: row[H.id],
+          amount: Number(row[H.amount]) || 0,
+          projectId: row[H.projectId],
+          requesterId: row[H.requesterId],
+        };
+        const chain = ApprovalService.buildExpenseChain(rec, rec.requesterId || 'system');
+        const newStatus = ApprovalService.statusFor(chain);
+
+        row[H.approvalChain] = ApprovalService.serialize(chain);
+        row[H.status] = newStatus;
+        // If the chain skipped straight to approved (self-approval), also
+        // stamp legacy approved-by so later markPaid still works.
+        if (chain.terminal && chain.terminalReason === 'approved') {
+          if (H.approvedBy != null) row[H.approvedBy] = rec.requesterId || '';
+          if (H.approvedAt != null) row[H.approvedAt] = DateUtil.nowIso();
+        }
+        touched = true;
+        result.expensesUpdated++;
+      }
+      if (touched) {
+        range.setValues(values);
+        // CacheService entries expire on their own; nothing else to
+        // invalidate here (repositories don't hold in-process caches
+        // across function invocations in Apps Script).
+      }
+    }
+
+    // --- Budgets ------------------------------------------------------------
+    const budSheet = ss.getSheetByName(SHEETS.BUDGETS);
+    if (budSheet && budSheet.getLastRow() > 1) {
+      const headers = budSheet.getRange(1, 1, 1, budSheet.getLastColumn()).getValues()[0];
+      const H = _headerIndex(headers);
+      const range = budSheet.getRange(2, 1, budSheet.getLastRow() - 1, headers.length);
+      const values = range.getValues();
+      let touched = false;
+
+      for (let i = 0; i < values.length; i++) {
+        const row = values[i];
+        const status = row[H.status];
+        const rawChain = H.approvalChain != null ? row[H.approvalChain] : '';
+        if (status !== 'Submitted' || rawChain) { result.skipped++; continue; }
+
+        const rec = {
+          id: row[H.id],
+          totalPlanned: Number(row[H.totalPlanned]) || 0,
+          createdBy: H.createdBy != null ? row[H.createdBy] : '',
+        };
+        const chain = ApprovalService.buildBudgetChain(rec, rec.createdBy || 'system');
+        // Budget status stays 'Submitted'; the chain carries the active step.
+        row[H.approvalChain] = ApprovalService.serialize(chain);
+        touched = true;
+        result.budgetsUpdated++;
+      }
+      if (touched) {
+        range.setValues(values);
+      }
+    }
+
+    console.log('Approval-chain migration: expenses updated=' + result.expensesUpdated +
+      ', budgets updated=' + result.budgetsUpdated + ', skipped=' + result.skipped);
+    return result;
+  }
+
+  function _headerIndex(headers) {
+    const idx = {};
+    for (let i = 0; i < headers.length; i++) {
+      idx[String(headers[i])] = i;
+    }
+    return idx;
+  }
+
+  function _ensureColumns(ss, sheetName, wantedColumns, result) {
+    const sheet = ss.getSheetByName(sheetName);
+    if (!sheet) return;
+    const lastCol = sheet.getLastColumn() || 1;
+    const existing = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(String);
+    const seen = {};
+    existing.forEach(function (h) { seen[h] = true; });
+    const missing = wantedColumns.filter(function (h) { return !seen[h]; });
+    if (!missing.length) return;
+    const startCol = lastCol + 1;
+    sheet.getRange(1, startCol, 1, missing.length).setValues([missing]);
+    sheet.getRange(1, startCol, 1, missing.length)
+      .setFontWeight('bold')
+      .setBackground('#f1f3f5');
+    if (result && result.columnsAdded) {
+      result.columnsAdded[sheetName] = missing;
+    }
+  }
+
   return {
     setupSpreadsheet: setupSpreadsheet,
     setupDriveRoot: setupDriveRoot,
@@ -698,6 +853,7 @@ const OnInstall = (function () {
     seedAll: seedAll,
     migrateBudgetAddMaCode: migrateBudgetAddMaCode,
     migrateExpenseSheets: migrateExpenseSheets,
+    migrateApprovalChain: migrateApprovalChain,
     _SCHEMA: SCHEMA,
   };
 })();
@@ -757,4 +913,8 @@ function migrateBudgetAddMaCode() {
 
 function migrateExpenseSheets() {
   return OnInstall.migrateExpenseSheets();
+}
+
+function migrateApprovalChain() {
+  return OnInstall.migrateApprovalChain();
 }

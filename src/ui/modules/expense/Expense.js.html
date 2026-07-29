@@ -34,9 +34,20 @@
     var STATUS_BADGES = {
       Draft: 'secondary',
       Submitted: 'info',
+      PendingPM: 'info',
+      PendingFinance: 'info',
+      PendingDirector: 'info',
       Approved: 'success',
       Rejected: 'danger',
       Paid: 'primary',
+    };
+
+    var STEP_LABEL = { PM: 'Project Manager', FINANCE: 'Finance', DIRECTOR: 'Director' };
+    var STEP_ICON = {
+      approved: { icon: 'check_circle', cls: 'text-success' },
+      rejected: { icon: 'cancel', cls: 'text-danger' },
+      skipped:  { icon: 'skip_next', cls: 'text-muted' },
+      pending:  { icon: 'schedule', cls: 'text-primary' },
     };
 
     var CURRENCY = 'IDR';
@@ -648,12 +659,20 @@
         statusNote = 'Paid on ' + (rec.paidAt || '—') + (rec.paymentReference ? ' · ref ' + rec.paymentReference : '');
       } else if (rec.status === 'Approved') {
         statusNote = 'Awaiting payment.';
+      } else if (rec.status === 'PendingPM') {
+        statusNote = 'Waiting on Project Manager approval.';
+      } else if (rec.status === 'PendingFinance') {
+        statusNote = 'Waiting on Finance approval.';
+      } else if (rec.status === 'PendingDirector') {
+        statusNote = 'Waiting on Director approval.';
       } else if (rec.status === 'Submitted') {
         statusNote = 'Waiting on approver.';
       } else if (rec.status === 'Draft') {
         statusNote = 'Not yet submitted for review.';
       }
       document.getElementById('erp-exp-detail-status-note').textContent = statusNote;
+
+      renderChain(rec.chain, rec.amount);
 
       document.getElementById('erp-exp-detail-number').textContent = rec.expenseNumber || '—';
       document.getElementById('erp-exp-detail-project').textContent = (rec.projectNumber || '') + ' — ' + (rec.projectName || '');
@@ -671,6 +690,52 @@
 
       renderReceipts(rec.attachments || []);
       renderDetailActions(rec);
+    }
+
+    function renderChain(chain, amount) {
+      var card = document.getElementById('erp-exp-detail-chain-card');
+      var list = document.getElementById('erp-exp-detail-chain-steps');
+      var rule = document.getElementById('erp-exp-detail-chain-rule');
+      if (!card || !list) return;
+      if (!chain || !chain.steps || !chain.steps.length) {
+        card.hidden = true;
+        return;
+      }
+      card.hidden = false;
+
+      var n = Number(amount) || 0;
+      var ruleLabel;
+      if (n >= 50000000) ruleLabel = 'PM → Finance → Director (≥ IDR 50M)';
+      else if (n >= 5000000) ruleLabel = 'PM → Finance (IDR 5M – 50M)';
+      else ruleLabel = 'Finance only (< IDR 5M)';
+      if (rule) rule.textContent = ruleLabel;
+
+      list.innerHTML = chain.steps.map(function (s, i) {
+        var icon = STEP_ICON[s.status] || STEP_ICON.pending;
+        var isActive = !chain.terminal && i === chain.currentIndex;
+        var actorText = '';
+        if (s.actorName && s.actorLabel !== 'system') {
+          actorText = ' · ' + ERP.escapeHtml(s.actorName);
+        } else if (s.actorLabel === 'system') {
+          actorText = ' · <em class="text-muted">system</em>';
+        }
+        var timestamp = s.actedAt ? ' <span class="text-muted small">' + ERP.escapeHtml(s.actedAt) + '</span>' : '';
+        var noteHtml = s.note
+          ? '<div class="small text-muted mt-1">' + ERP.escapeHtml(s.note) + '</div>'
+          : '';
+        return '<li class="d-flex align-items-start gap-2 py-2 border-bottom' + (isActive ? ' bg-primary-subtle rounded px-2' : '') + '">' +
+          '<span class="material-icons ' + icon.cls + '" style="line-height:1.5;">' + icon.icon + '</span>' +
+          '<div class="flex-grow-1">' +
+            '<div>' +
+              '<strong>' + ERP.escapeHtml(STEP_LABEL[s.role] || s.role) + '</strong>' +
+              (isActive ? ' <span class="badge bg-primary ms-1">Current</span>' : '') +
+              actorText + timestamp +
+            '</div>' +
+            noteHtml +
+          '</div>' +
+          '<span class="text-uppercase small text-muted">' + ERP.escapeHtml(s.status) + '</span>' +
+        '</li>';
+      }).join('');
     }
 
     function renderReceipts(attachments) {
@@ -710,11 +775,16 @@
       var canApprove = ERP.can('expense', 'approve') || ERP.can('expense', 'approve.finance') || ERP.can('expense', 'approve.director');
       var canPay = ERP.can('expense', 'markPaid');
 
+      var inChain = (rec.status === 'Submitted' ||
+                     rec.status === 'PendingPM' ||
+                     rec.status === 'PendingFinance' ||
+                     rec.status === 'PendingDirector');
+
       if (rec.status === 'Draft') {
         buttons.push({ action: 'edit',   label: 'Edit',           cls: 'btn-outline-primary' });
         buttons.push({ action: 'submit', label: 'Submit for review', cls: 'btn-primary' });
         buttons.push({ action: 'delete', label: 'Delete',         cls: 'btn-outline-danger ms-auto' });
-      } else if (rec.status === 'Submitted' && canApprove) {
+      } else if (inChain && canApprove) {
         buttons.push({ action: 'approve', label: 'Approve', cls: 'btn-success' });
         buttons.push({ action: 'reject',  label: 'Reject',  cls: 'btn-outline-danger' });
       } else if (rec.status === 'Approved' && canPay) {

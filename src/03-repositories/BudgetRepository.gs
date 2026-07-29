@@ -17,7 +17,7 @@ const BudgetRepository = (function () {
     columns: [
       'id', 'projectId', 'fiscalYear',
       'totalPlanned', 'totalRealized',
-      'status', 'approvedBy', 'approvedAt', 'notes',
+      'status', 'approvalChain', 'approvedBy', 'approvedAt', 'notes',
     ],
   });
 

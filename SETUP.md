@@ -118,6 +118,27 @@ Save the temp password.
 >    every workflow state, including one Paid expense that applies its
 >    realization to the `MA-03 Travel` line on Sinar Jaya HQ Tower FY 2026
 
+> **Upgrading to Phase 1e-β2 (Approval chain)**: your DB rows still use
+> the β1 single-step statuses (`Submitted` / `Approved`). β2 introduces
+> `PendingPM` / `PendingFinance` / `PendingDirector`, stores a
+> multi-step `approvalChain` JSON on each Budget + Expense header, and
+> adds an Approval Inbox at `#/approvals`. Run these functions in
+> order:
+>
+> 1. `seedPermissions` — picks up the new `budget.approve.finance` +
+>    `expense.approve.finance` explicit grants
+> 2. `migrateApprovalChain` — for every in-flight `Submitted` row
+>    (Budget or Expense) with no chain yet, builds a synthetic chain
+>    matching the row's amount and normalizes expense status to the
+>    matching `PendingXxx` state. Existing `Approved` / `Rejected` /
+>    `Paid` rows are **grandfathered** — the migration does not touch
+>    them. Idempotent; safe to re-run.
+> 3. `seedDemoExpenses` (optional; only useful on a demo DB) — adds
+>    three new mid-chain samples: a `PendingDirector` steel-delivery
+>    expense (IDR 120M), a `PendingPM` consulting expense (IDR 18M),
+>    and a `PendingFinance` device purchase (IDR 1.8M). Existing seeded
+>    expenses are skipped by their unique key.
+
 ## 9. Deploy the Web App
 
 In the Apps Script editor: **Deploy → New deployment** → *Type: Web app*:
@@ -446,3 +467,65 @@ onto the Budget module land in **1e-β2**.
   Finance → Director), Approval Inbox view, retrofit of multi-step
   approval to the Budget module (grandfathering existing Approved
   budgets), email notifications through the approval chain
+
+## What ships in Phase 1e-β2
+
+**⭐ Core requirement — Threshold-based multi-step approval routing +
+per-user Approval Inbox + Budget retrofit.**
+
+- **`ApprovalService`** (`src/04-services/ApprovalService.gs`) — the
+  shared engine. Builds a chain based on amount (or budget total),
+  advances it on approve, terminates on reject, and auto-skips PM
+  steps where the requester is the project's PM. Chain persisted as
+  JSON in `approvalChain`. Reused by both Budget + Expense
+- **Thresholds** (`Config.APPROVAL`, conservative profile):
+  `EXPENSE_PM_THRESHOLD = IDR 5,000,000`,
+  `EXPENSE_DIRECTOR_THRESHOLD = IDR 50,000,000`,
+  `BUDGET_DIRECTOR_THRESHOLD = IDR 50,000,000`. Tune per environment
+- **Expense status model** now walks
+  `Draft → PendingPM → PendingFinance → PendingDirector → Approved →
+  Paid`. Any active step can reject → `Rejected`. Revise clears the
+  chain so the next submit re-evaluates thresholds against the
+  (possibly edited) amount. `Submitted` remains a valid legacy state
+  and is treated as PendingFinance implicitly for backward compat
+- **Budget status model** stays `Draft/Revised → Submitted → Approved`;
+  when Submitted, the chain carries which step (Finance or Director)
+  is currently active
+- **Self-approval auto-skip** — a PM submitting their own expense on
+  their own project has the PM step auto-approved with an audit
+  note. Finance and Director never self-skip (segregation of duties)
+- **Grandfathering** — `migrateApprovalChain()` only fills in chains
+  for in-flight `Submitted` rows. Existing Approved / Rejected / Paid
+  rows are left exactly as they were
+- **New permissions** (re-seed with `seedPermissions`):
+  `budget.approve.finance` explicit for Finance + Director,
+  `budget.approve` explicit on Finance
+- **`approval.inbox` RPC** — merged Expense + Budget rows where the
+  current user can act on the currently-active chain step. Powers
+  the sidebar Approvals link + badge + `#/approvals` page
+- UI pages:
+  - **Approvals inbox** (`#/approvals`) — sidebar badge shows the
+    live count. Table lists type (Expense / Budget), number, project,
+    description, amount, "waiting for" role, per-step progress
+    indicator, inline Approve / Reject actions. Kind filter for
+    `all` / `expense` / `budget`
+  - **Expense detail → Approval chain card** — every step listed
+    with its status (pending / approved / rejected / skipped),
+    actor name, timestamp, and note. Active step highlighted.
+    Header shows the routing rule that applied (e.g.
+    "PM → Finance → Director (≥ IDR 50M)")
+  - **Budget detail → Approval chain card** — same shape as the
+    Expense one, using the Budget-side routing rule
+- **Demo seed additions**: three new mid-chain expenses land after
+  `seedDemoExpenses` — one waiting on Director (IDR 120M steel),
+  one waiting on PM (IDR 18M consulting), one waiting on Finance
+  (IDR 1.8M devices). The Approvals inbox is populated end-to-end
+  on a fresh install
+- **Migration helper**: `migrateApprovalChain()` — idempotent,
+  LockService-guarded single batch read/write. Builds a synthetic
+  chain matching each in-flight row's current amount, and for
+  expenses normalizes status from `Submitted` to the correct
+  `PendingXxx`. Skips rows that already have a chain
+- **Deferred to Phase 1f**: email notifications on approval events
+  (needs `EmailService` retry queue + templates — will ship with
+  the Notification Center)

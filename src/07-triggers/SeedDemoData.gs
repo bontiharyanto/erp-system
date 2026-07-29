@@ -682,6 +682,52 @@ const SeedDemoData = (function () {
       status: 'Rejected',
       rejectReason: 'Overlaps with existing photography contract. Confirm scope with agency first.',
     },
+
+    // --- Phase 1e-β2 mid-chain samples ---------------------------------
+    // Large expense that has cleared PM + Finance and is waiting for
+    // Director sign-off. Surfaces the "PendingDirector" state in the
+    // Inbox for the demo Director user (admin plays that role).
+    {
+      projectName: 'Sinar Jaya HQ Tower',
+      fiscalYear: 2026,
+      categoryCode: 'MATERIALS',
+      requesterEmail: 'admin@acme.example',
+      approverEmail: 'eka.pratiwi@acme.example', // PM + Finance approver
+      amount: 120000000,
+      expenseDate: '2026-04-18',
+      description: 'Rebar + structural steel delivery (Level 3 slab)',
+      vendor: 'PT Krakatau Steel',
+      paymentMethod: 'Transfer',
+      status: 'PendingDirector',
+    },
+    // Medium expense waiting on the project's PM (5M ≤ amount < 50M).
+    {
+      projectName: 'Core Banking Migration',
+      fiscalYear: 2026,
+      categoryCode: 'CONSULTING',
+      requesterEmail: 'admin@acme.example',
+      approverEmail: 'eka.pratiwi@acme.example',
+      amount: 18000000,
+      expenseDate: '2026-05-22',
+      description: 'Data-migration architect (weekly workshop)',
+      vendor: 'Nusantara Consulting',
+      paymentMethod: 'Transfer',
+      status: 'PendingPM',
+    },
+    // Small expense that routed straight to Finance (< 5M).
+    {
+      projectName: 'MediCare Patient Portal',
+      fiscalYear: 2026,
+      categoryCode: 'TOOLS',
+      requesterEmail: 'admin@acme.example',
+      approverEmail: 'eka.pratiwi@acme.example',
+      amount: 1800000,
+      expenseDate: '2026-06-04',
+      description: 'Testing devices — Android tablets (2 units)',
+      vendor: 'Erafone',
+      paymentMethod: 'CorporateCard',
+      status: 'PendingFinance',
+    },
   ];
 
   function seedExpenses() {
@@ -771,29 +817,91 @@ const SeedDemoData = (function () {
           notes: spec.notes || '',
         };
 
-        // For non-Draft statuses, populate the audit-trail columns as if the
-        // workflow had run. This gives approver names + timestamps on the
-        // detail page without needing the demo user to click through.
+        // For non-Draft rows we synthesize a realistic approval chain
+        // and walk it forward to the desired demo state. Chain is JSON
+        // in the approvalChain column and mirrors what the runtime engine
+        // would produce.
+        const approverId = (approver && approver.id) || 'system';
+        const payerId = (payer && payer.id) || approverId;
+
         if (spec.status !== 'Draft') {
           record.submittedAt = nowIso;
-        }
-        if (spec.status === 'Approved' || spec.status === 'Paid') {
-          record.status = 'Approved';
-          record.approvedBy = (approver && approver.id) || 'system';
-          record.approvedAt = nowIso;
-        }
-        if (spec.status === 'Rejected') {
-          record.status = 'Rejected';
-          record.rejectedBy = (approver && approver.id) || 'system';
-          record.rejectedAt = nowIso;
-          record.rejectReason = spec.rejectReason || 'No reason recorded.';
-          record.notes = (record.notes ? record.notes + '\n' : '') +
-            '[Rejected on ' + nowIso + '] ' + record.rejectReason;
-        }
-        if (spec.status === 'Submitted') {
-          record.status = 'Submitted';
+          const chain = ApprovalService.buildExpenseChain({
+            amount: record.amount,
+            projectId: record.projectId,
+          }, requesterId);
+
+          // targetSteps: how many pending/skipped steps to approve
+          // *before* landing on the demo state.
+          let targetSteps = 0;
+          switch (spec.status) {
+            case 'PendingPM': targetSteps = 0; break;
+            case 'PendingFinance':
+              targetSteps = chain.steps.findIndex(function (s) { return s.role === 'FINANCE'; });
+              if (targetSteps < 0) targetSteps = 0;
+              break;
+            case 'PendingDirector':
+              targetSteps = chain.steps.findIndex(function (s) { return s.role === 'DIRECTOR'; });
+              if (targetSteps < 0) targetSteps = 0;
+              break;
+            case 'Submitted':
+              // No pre-approvals — leave at chain.currentIndex.
+              targetSteps = chain.currentIndex;
+              break;
+            case 'Rejected':
+              targetSteps = chain.currentIndex; // reject the active step
+              break;
+            case 'Approved':
+            case 'Paid':
+              targetSteps = chain.steps.length; // all steps approved
+              break;
+          }
+
+          // Fast-forward approvals from currentIndex → targetSteps.
+          while (chain.currentIndex < targetSteps && chain.currentIndex < chain.steps.length) {
+            const step = chain.steps[chain.currentIndex];
+            if (step.status === 'pending') {
+              step.status = 'approved';
+              step.actorId = approverId;
+              step.actorLabel = spec.approverEmail || null;
+              step.actedAt = nowIso;
+              step.note = 'Seeded approval';
+            }
+            chain.currentIndex++;
+          }
+          if (chain.currentIndex >= chain.steps.length) {
+            chain.terminal = true;
+            chain.terminalReason = 'approved';
+          }
+
+          if (spec.status === 'Rejected') {
+            const step = chain.steps[chain.currentIndex] || chain.steps[chain.steps.length - 1];
+            step.status = 'rejected';
+            step.actorId = approverId;
+            step.actorLabel = spec.approverEmail || null;
+            step.actedAt = nowIso;
+            step.note = spec.rejectReason || 'No reason recorded.';
+            chain.terminal = true;
+            chain.terminalReason = 'rejected';
+            record.rejectedBy = approverId;
+            record.rejectedAt = nowIso;
+            record.rejectReason = spec.rejectReason || 'No reason recorded.';
+            record.notes = (record.notes ? record.notes + '\n' : '') +
+              '[Rejected on ' + nowIso + '] ' + record.rejectReason;
+          }
+
+          record.approvalChain = ApprovalService.serialize(chain);
+          record.status = ApprovalService.statusFor(chain);
+          if (chain.terminal && chain.terminalReason === 'approved') {
+            record.approvedBy = approverId;
+            record.approvedAt = nowIso;
+          }
+          // Cache the payerId for the Paid post-processing block below.
+          record._payerId = payerId;
         }
 
+        const payerIdCached = record._payerId || (payer && payer.id) || 'system';
+        delete record._payerId; // never persist the transient field
         const inserted_rec = ExpenseRepository.insert(record, SYSTEM_CTX);
         inserted++;
 
@@ -804,7 +912,7 @@ const SeedDemoData = (function () {
           const realizedIso = spec.paidAt || nowIso;
           const updateResult = ExpenseRepository.update(inserted_rec.id, {
             status: 'Paid',
-            paidBy: (payer && payer.id) || 'system',
+            paidBy: payerIdCached,
             paidAt: realizedIso,
             paymentReference: spec.paymentReference || '',
           }, SYSTEM_CTX);
