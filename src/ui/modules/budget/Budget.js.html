@@ -560,15 +560,27 @@
             ? '<span class="badge text-bg-primary-subtle text-primary border border-primary-subtle">' +
                 ERP.escapeHtml(d.maCode) + '</span>'
             : '<span class="text-muted small">—</span>';
+          // Highlight MA lines that are over-realized so overspend is
+          // visible at a glance without opening the expenses page.
+          var remClass = (p > 0 && r > p) ? 'text-danger fw-semibold' : '';
+          var canCreateExpense = ERP.can('expense', 'create');
+          var addExpenseBtn = canCreateExpense
+            ? '<button type="button" class="btn btn-sm btn-outline-primary" data-role="add-expense" ' +
+                'data-project="' + ERP.escapeHtml(rec.projectId) + '" ' +
+                'data-ma="' + ERP.escapeHtml(d.id) + '" ' +
+                'title="Log a new expense on ' + ERP.escapeHtml(d.maCode || d.categoryCode || '') + '">' +
+                '<span class="material-icons align-middle" style="font-size:14px;">add</span> Expense</button>'
+            : '';
           return (
             '<tr>' +
               '<td>' + maCell + '</td>' +
               '<td><code class="small">' + fmt(d.categoryCode) + '</code></td>' +
               '<td>' + fmt(d.categoryName) + '</td>' +
               '<td class="text-end">' + fmtCurrency(p) + '</td>' +
-              '<td class="text-end">' + fmtCurrency(r) + '</td>' +
+              '<td class="text-end ' + remClass + '">' + fmtCurrency(r) + '</td>' +
               '<td class="text-end">' + fmtCurrency(rem) + '</td>' +
               '<td class="text-muted small">' + fmt(d.notes, '') + '</td>' +
+              '<td class="text-end">' + addExpenseBtn + '</td>' +
             '</tr>'
           );
         }).join('');
@@ -642,6 +654,21 @@
     }
 
     function handleDetailAction(e) {
+      // Deep link from an MA line row → open the expense form pre-filled
+      // for that (project, MA) pair. Uses sessionStorage as the transport
+      // because the router doesn't parse query strings on hash routes.
+      var addExp = e.target.closest('button[data-role="add-expense"]');
+      if (addExp) {
+        try {
+          sessionStorage.setItem('erp:expensePrefill', JSON.stringify({
+            projectId: addExp.getAttribute('data-project'),
+            budgetDetailId: addExp.getAttribute('data-ma'),
+          }));
+        } catch (_e) { /* private mode etc.; the target page will just show a blank form */ }
+        window.location.hash = '#/expenses';
+        return;
+      }
+
       var btn = e.target.closest('button[data-action]');
       if (!btn) return;
       var action = btn.getAttribute('data-action');

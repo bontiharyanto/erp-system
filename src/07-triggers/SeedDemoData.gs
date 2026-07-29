@@ -586,6 +586,248 @@ const SeedDemoData = (function () {
     console.log('Assignments inserted=' + inserted + ' skipped=' + skipped);
   }
 
+  // ---------- Expenses (Phase 1e-β1) ----------
+  //
+  // We attach expenses to specific MAs on the seeded budgets so demo users
+  // can immediately see: over-budget warnings, approval workflow buttons,
+  // realized totals lighting up on Paid.
+  //
+  // MAs are resolved by (project name, category code) at seed time — no
+  // hard-coded IDs so this stays stable when the underlying IdGenerator
+  // outputs different keys.
+
+  const EXPENSES = [
+    // --- Sinar Jaya HQ Tower · Approved FY 2026 ---
+    {
+      projectName: 'Sinar Jaya HQ Tower',
+      fiscalYear: 2026,
+      categoryCode: 'TRAVEL',
+      requesterEmail: 'admin@acme.example',
+      approverEmail: 'eka.pratiwi@acme.example',
+      payerEmail: 'eka.pratiwi@acme.example',
+      amount: 12500000,
+      expenseDate: '2026-03-05',
+      description: 'Site visit — foundation kickoff meeting with client',
+      vendor: 'Grab / Blue Bird',
+      paymentMethod: 'Reimbursement',
+      status: 'Paid',
+      paymentReference: 'TR-2026-03-05-882',
+    },
+    {
+      projectName: 'Sinar Jaya HQ Tower',
+      fiscalYear: 2026,
+      categoryCode: 'TOOLS',
+      requesterEmail: 'admin@acme.example',
+      approverEmail: 'eka.pratiwi@acme.example',
+      amount: 4800000,
+      expenseDate: '2026-03-12',
+      description: 'Autodesk AEC Collection annual seats',
+      vendor: 'Autodesk',
+      paymentMethod: 'CorporateCard',
+      status: 'Approved',
+    },
+    {
+      projectName: 'Sinar Jaya HQ Tower',
+      fiscalYear: 2026,
+      categoryCode: 'EQUIPMENT',
+      requesterEmail: 'admin@acme.example',
+      amount: 85000000,
+      expenseDate: '2026-04-02',
+      description: 'Tower crane weekly rental',
+      vendor: 'PT Wijaya Crane',
+      paymentMethod: 'Transfer',
+      status: 'Submitted',
+    },
+
+    // --- Core Banking Migration · Submitted FY 2026 ---
+    {
+      projectName: 'Core Banking Migration',
+      fiscalYear: 2026,
+      categoryCode: 'CLOUD',
+      requesterEmail: 'admin@acme.example',
+      amount: 45000000,
+      expenseDate: '2026-05-14',
+      description: 'AWS credits for parallel-run environment (May)',
+      vendor: 'Amazon Web Services',
+      paymentMethod: 'CorporateCard',
+      status: 'Submitted',
+    },
+
+    // --- MediCare Patient Portal · Draft FY 2026 ---
+    {
+      projectName: 'MediCare Patient Portal',
+      fiscalYear: 2026,
+      categoryCode: 'TOOLS',
+      requesterEmail: 'admin@acme.example',
+      amount: 2400000,
+      expenseDate: '2026-06-01',
+      description: 'Figma team plan — 3 designers',
+      vendor: 'Figma',
+      paymentMethod: 'CorporateCard',
+      status: 'Draft',
+    },
+
+    // --- Rejected sample, so the Rejected badge + reason surface in the UI ---
+    {
+      projectName: 'Sinar Jaya HQ Tower',
+      fiscalYear: 2026,
+      categoryCode: 'MARKETING',
+      requesterEmail: 'admin@acme.example',
+      approverEmail: 'eka.pratiwi@acme.example',
+      amount: 65000000,
+      expenseDate: '2026-03-20',
+      description: 'Aerial drone footage for launch teaser',
+      vendor: 'Skyframe Studio',
+      paymentMethod: 'Transfer',
+      status: 'Rejected',
+      rejectReason: 'Overlaps with existing photography contract. Confirm scope with agency first.',
+    },
+  ];
+
+  function seedExpenses() {
+    console.log('--- Seeding expenses ---');
+    // Prerequisite: the Expenses + ExpenseAttachments sheets must exist.
+    // Idempotently migrate first so a mixed environment (old DB + new code)
+    // still Just Works.
+    try {
+      OnInstall.migrateExpenseSheets();
+    } catch (e) {
+      console.warn('Expense sheets migration failed: ' + String(e && e.message || e));
+    }
+
+    let inserted = 0, skipped = 0, realized = 0;
+
+    LockHelper.withLock(function () {
+      EXPENSES.forEach(function (spec) {
+        const proj = ProjectRepository.findAll().find(function (p) {
+          return p.name === spec.projectName;
+        });
+        if (!proj) {
+          console.warn('Skipping expense — project not found: ' + spec.projectName);
+          skipped++;
+          return;
+        }
+        const budget = BudgetRepository.findByProjectAndYear(proj.id, spec.fiscalYear);
+        if (!budget) {
+          console.warn('Skipping expense — budget not found: ' +
+            spec.projectName + ' FY ' + spec.fiscalYear);
+          skipped++;
+          return;
+        }
+        const cat = BudgetCategoryRepository.findByCode(spec.categoryCode);
+        if (!cat) {
+          console.warn('Skipping expense — category not found: ' + spec.categoryCode);
+          skipped++;
+          return;
+        }
+        const details = BudgetDetailRepository.findByBudget(budget.id);
+        const detail = details.find(function (d) { return d.categoryId === cat.id; });
+        if (!detail) {
+          console.warn('Skipping expense — MA line not found: ' +
+            spec.projectName + ' / ' + spec.categoryCode);
+          skipped++;
+          return;
+        }
+
+        const requester = spec.requesterEmail
+          ? UserRepository.findByEmail(spec.requesterEmail)
+          : null;
+        const requesterId = (requester && requester.id) || 'system';
+
+        const approver = spec.approverEmail
+          ? UserRepository.findByEmail(spec.approverEmail)
+          : null;
+        const payer = spec.payerEmail
+          ? UserRepository.findByEmail(spec.payerEmail)
+          : approver;
+
+        // Idempotency: skip if we already inserted an expense with the same
+        // (projectId, budgetDetailId, expenseDate, amount, description).
+        const existing = ExpenseRepository.findByProject(proj.id).find(function (e) {
+          return e.budgetDetailId === detail.id
+            && String(e.expenseDate).slice(0, 10) === spec.expenseDate
+            && Math.abs((Number(e.amount) || 0) - (Number(spec.amount) || 0)) < 0.01
+            && e.description === spec.description;
+        });
+        if (existing) { skipped++; return; }
+
+        const nowIso = DateUtil.nowIso();
+        const record = {
+          expenseNumber: IdGenerator.nextSequential('EXPENSE', 'EXP-{year}-{seq:4}'),
+          projectId: proj.id,
+          budgetId: budget.id,
+          budgetDetailId: detail.id,
+          categoryId: detail.categoryId,
+          maCode: detail.maCode || '',
+          requesterId: requesterId,
+          amount: Number(spec.amount) || 0,
+          currency: Config.DEFAULT_CURRENCY || 'IDR',
+          expenseDate: spec.expenseDate,
+          description: spec.description || '',
+          vendor: spec.vendor || '',
+          paymentMethod: spec.paymentMethod || 'Transfer',
+          status: 'Draft',
+          approvalChain: '',
+          notes: spec.notes || '',
+        };
+
+        // For non-Draft statuses, populate the audit-trail columns as if the
+        // workflow had run. This gives approver names + timestamps on the
+        // detail page without needing the demo user to click through.
+        if (spec.status !== 'Draft') {
+          record.submittedAt = nowIso;
+        }
+        if (spec.status === 'Approved' || spec.status === 'Paid') {
+          record.status = 'Approved';
+          record.approvedBy = (approver && approver.id) || 'system';
+          record.approvedAt = nowIso;
+        }
+        if (spec.status === 'Rejected') {
+          record.status = 'Rejected';
+          record.rejectedBy = (approver && approver.id) || 'system';
+          record.rejectedAt = nowIso;
+          record.rejectReason = spec.rejectReason || 'No reason recorded.';
+          record.notes = (record.notes ? record.notes + '\n' : '') +
+            '[Rejected on ' + nowIso + '] ' + record.rejectReason;
+        }
+        if (spec.status === 'Submitted') {
+          record.status = 'Submitted';
+        }
+
+        const inserted_rec = ExpenseRepository.insert(record, SYSTEM_CTX);
+        inserted++;
+
+        // If the seed says Paid → move to Paid AFTER insert so we go through
+        // the realization path (BudgetDetail.realizedAmount + totalRealized
+        // roll-up).
+        if (spec.status === 'Paid') {
+          const realizedIso = spec.paidAt || nowIso;
+          const updateResult = ExpenseRepository.update(inserted_rec.id, {
+            status: 'Paid',
+            paidBy: (payer && payer.id) || 'system',
+            paidAt: realizedIso,
+            paymentReference: spec.paymentReference || '',
+          }, SYSTEM_CTX);
+
+          const amount = Number(inserted_rec.amount) || 0;
+          const newRealized = (Number(detail.realizedAmount) || 0) + amount;
+          const planned = Number(detail.plannedAmount) || 0;
+          BudgetDetailRepository.update(detail.id, {
+            realizedAmount: newRealized,
+            remainingAmount: planned - newRealized,
+          }, SYSTEM_CTX);
+          const freshBudget = BudgetRepository.findById(budget.id);
+          const totalRealized = (Number(freshBudget.totalRealized) || 0) + amount;
+          BudgetRepository.update(budget.id, { totalRealized: totalRealized }, SYSTEM_CTX);
+          realized++;
+        }
+      });
+    });
+
+    console.log('Expenses inserted=' + inserted + ' skipped=' + skipped +
+      '; realized applied=' + realized);
+  }
+
   function seedAll() {
     console.log('==========================================================');
     console.log('DEMO DATA SEED — begin');
@@ -595,6 +837,7 @@ const SeedDemoData = (function () {
     seedProjectsAndMilestones();
     seedAssignments();
     seedBudgets();
+    seedExpenses();
     console.log('==========================================================');
     console.log('DEMO DATA SEED — complete.');
     console.log('Log in as ' + Config.SUPPORT_EMAIL + ' and open #/assignments.');
@@ -607,6 +850,7 @@ const SeedDemoData = (function () {
     seedProjectsAndMilestones: seedProjectsAndMilestones,
     seedAssignments: seedAssignments,
     seedBudgets: seedBudgets,
+    seedExpenses: seedExpenses,
     seedAll: seedAll,
   };
 })();
@@ -637,4 +881,8 @@ function seedDemoAssignments() {
 
 function seedDemoBudgets() {
   return SeedDemoData.seedBudgets();
+}
+
+function seedDemoExpenses() {
+  return SeedDemoData.seedExpenses();
 }

@@ -215,24 +215,105 @@ Tasks:
 Definition of Done: budget-only workflow fully functional; Expenses,
 Director-two-step, and email notifications ship in the next PRs.
 
-#### 12.7.β Phase 1e-β — Expense + approval chain + realization (next PR)
+#### 12.7.β1 Phase 1e-β1 — Expense + single-step approval + auto realization (this PR)
 
 Tasks:
-- [ ] `ExpenseRepository`, `ExpenseService`, `ExpenseValidator`, `ExpenseController`
-- [ ] Approval workflow engine: threshold-based routing, approval chain in JSON
-- [ ] `ApprovalService` (routeNext, approve, reject)
-- [ ] UI Expense: ExpenseList (filter by status, project, date), ExpenseForm (with Drive receipt upload)
-- [ ] UI Approval Inbox (per user role)
-- [ ] Realtime remaining budget update on expense pay
-- [ ] Email notification untuk approval chain
-- [ ] Retrofit multi-step Director approval to Budget module
-- [ ] Audit log semua approval decision
+- [x] `ExpenseRepository`, `ExpenseAttachmentRepository`
+      (cache invalidation by id / number / project / MA / requester;
+      denormalized `budgetId` + `categoryId` + `maCode` cached on insert
+      so list views don't join)
+- [x] `ExpenseValidator` — hard rules (FK, amount > 0, expenseDate sane,
+      description/vendor shape); soft warnings live in the service
+- [x] `ExpenseService`:
+    - `upsert` — create Draft / update Draft (owner-only unless
+      `expense.update.all`); refuses on non-Draft rows
+    - `submit` (Draft → Submitted)
+    - `approve` (Submitted → Approved, any user with `expense.approve` /
+      `.finance` / `.director`)
+    - `reject` (Submitted → Rejected, reason required, `[Rejected on …]`
+      appended to notes)
+    - `revise` (Rejected → Draft, owner reopens for edits)
+    - `pay` (Approved → Paid, requires `expense.markPaid`) — **auto
+      realization**: on Paid we increment `BudgetDetail.realizedAmount`
+      for the referenced MA and roll up `Budget.totalRealized`. Header
+      status is rolled back if realization ever fails
+    - `remove` — soft-delete a Draft + trash its Drive receipts
+    - `attachReceipt` / `removeAttachment` — Drive upload/trash inside a
+      per-expense folder under the project's `receipts/`
+- [x] `ExpenseController` — routes:
+      `expense.list/.get/.upsert/.submit/.approve/.reject/.revise/.pay/.delete`
+      + `expense.attachReceipt/.removeAttachment`
+- [x] Soft warnings on upsert / submit / approve:
+    - `MA_OVER_BUDGET` — this expense would push the MA line's realized
+      total over the planned amount
+    - `MA_ON_UNAPPROVED_BUDGET` — the MA sits on a Draft / Submitted /
+      Rejected budget (approver decides whether to proceed)
+    - `BUDGET_TOTAL_OVER` — the whole Budget's realized + this expense
+      exceeds totalPlanned
+    - `NO_RECEIPT` — surfaces on submit if the expense has zero
+      attachments (approver may reject)
+- [x] `DriveHelper.ensureExpenseFolder` + `.uploadBase64` +
+      `.trashFile` — receipts land in `<project folder>/receipts/EXP-YYYY-####/`;
+      one folder per expense
+- [x] UI: **Expense list** — filters by project + status + date range +
+      "only mine"; status buckets sort pending states first; status
+      badges match the shared Budget palette
+- [x] UI: **Expense form (modal)** — project → MA cascade (fetches every
+      budget on the project and groups MAs by fiscal year × budget status;
+      Approved budgets appear first, Draft/Submitted flagged as a soft
+      warning); amount + expense date + description + vendor + payment
+      method + notes; receipts uploader (multiple files, base64 encoded
+      in the browser, uploaded after Save Draft in a sequential queue)
+- [x] UI: **Expense detail** — 3-stat card (Amount / MA / Status),
+      full audit fields (requester / approver / payer), receipts gallery
+      with image previews, action buttons gated by status + permissions
+- [x] UI: **Budget detail line item table** — each MA row now has a
+      "+ Expense" affordance that opens the expense form pre-filled for
+      that (project, MA) pair (via sessionStorage so it survives the hash
+      navigation); realized amounts appear in red when over-planned
+- [x] Demo seed (`SeedDemoData.seedExpenses`) — 6 expenses covering every
+      workflow state (Draft, Submitted, Approved, Paid + realization,
+      Rejected with reason); attaches per-MA so the seed exercises the
+      cascade end-to-end
+- [x] `migrateExpenseSheets()` — idempotent migration that creates the
+      `Expenses` and `ExpenseAttachments` sheets on existing databases
+      and appends any missing columns to the header row without
+      shifting existing data
+- [ ] Manual test — **pending user validation**:
+    - Draft → submit → approve → pay happy path; realized total updates
+    - Attach + remove receipts on a Draft
+    - Attach receipts on a Submitted expense (allowed; blocked once Approved)
+    - Over-budget soft warning fires (create an expense larger than the
+      MA's remaining amount)
+    - Reject → revise cycle; notes accumulate `[Rejected on …]` prefix
+    - Delete a Draft with receipts; verify Drive files are trashed
+
+Definition of Done: single-step expense workflow end-to-end, receipts
+land in Drive, Paid expenses drawdown the MA line. Threshold-based
+approval chain + email notifications ship next.
+
+#### 12.7.β2 Phase 1e-β2 — Approval chain engine + retrofit (next PR)
+
+Tasks:
+- [ ] `ApprovalService` — threshold-based routing (PM → Finance →
+      Director), approval chain in JSON stored on `expense.approvalChain`
+- [ ] Wire `expense.submit` to `ApprovalService.routeNext` so each step
+      moves through `PendingPM / PendingFinance / PendingDirector`
+- [ ] `expense.approve` accepts a step and delegates to the chain
+- [ ] UI **Approval Inbox** — per-user, filtered to items awaiting
+      that user's step
+- [ ] Retrofit Budget approval: over-threshold budgets require both
+      Finance + Director. Existing Approved-over-threshold budgets are
+      **grandfathered** and stay Approved
+- [ ] Email notifications on submit / approve / reject (batched retry
+      queue) — actually may still defer to Phase 1f depending on scope
+- [ ] Audit log every approval-chain decision (already present in β1
+      as `AUDIT_ACTION.APPROVE / REJECT`)
 - [ ] Manual test:
-  - Submit expense < PM threshold → langsung ke Finance
-  - Submit expense > Director threshold → PM → Finance → Director
-  - Reject di step manapun → notif requester
-  - Pay approved expense → budget remaining update
-  - Try approve without permission → denied
+      - Submit expense < PM threshold → straight to Finance
+      - Submit expense > Director threshold → PM → Finance → Director
+      - Reject at any step → back to requester
+      - Try approve as the wrong step's role → denied
 
 ### 12.8 Phase 1f — Dashboard + Notifications (Week 13)
 

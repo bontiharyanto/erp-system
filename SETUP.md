@@ -103,6 +103,21 @@ Save the temp password.
 
 > **Upgrading from Phase 0/1a**: if your DB already has data, `seedAll()` will only insert the *new* seed rows (departments + positions in Phase 1b) — existing rows are skipped. You can also run `OnInstall.seedDepartments` and `OnInstall.seedPositions` individually.
 
+> **Upgrading to Phase 1e-β1 (Expenses)**: your existing DB is missing
+> the `Expenses` + `ExpenseAttachments` sheets and the permission matrix
+> is missing the new expense permissions. Run these three functions from
+> the Apps Script editor in order:
+>
+> 1. `migrateExpenseSheets` — creates the two sheets (idempotent; also
+>    appends any missing columns to an old Expenses sheet without
+>    disturbing existing rows)
+> 2. `seedPermissions` — full-replace of the Permissions sheet;
+>    picks up `expense.update`, `expense.delete`, `expense.approve`,
+>    `expense.markPaid` for Finance / Director / Admin
+> 3. `seedDemoExpenses` (optional) — inserts 6 sample expenses across
+>    every workflow state, including one Paid expense that applies its
+>    realization to the `MA-03 Travel` line on Sinar Jaya HQ Tower FY 2026
+
 ## 9. Deploy the Web App
 
 In the Apps Script editor: **Deploy → New deployment** → *Type: Web app*:
@@ -331,3 +346,103 @@ realtime remaining-budget drawdown all land in **1e-β**.
   chain engine, realtime budget realization on Paid, email
   notifications through the approval chain, retrofit of multi-step
   Director approval to the Budget module
+
+## What ships in Phase 1e-β1
+
+**⭐ Core requirement — Expense entry, Drive receipts, single-step
+approval, and automatic budget realization on Paid.**
+
+Phase 1e-β is being shipped in two sub-PRs. This one — **1e-β1** —
+covers the whole expense lifecycle end-to-end, plus the auto-drawdown
+against the referenced MA line. The threshold-based approval chain
+engine (PM → Finance → Director) + the retrofit of multi-step approval
+onto the Budget module land in **1e-β2**.
+
+- Repositories:
+  - `ExpenseRepository` — cached by id / expenseNumber / project /
+    budgetDetailId / requester. Denormalizes `budgetId`, `categoryId`,
+    `maCode` on insert so list views never join
+  - `ExpenseAttachmentRepository` — one row per receipt; sorted by
+    uploadedAt on read
+- Services:
+  - `ExpenseService` — 11 methods: `list / get / upsert / submit /
+    approve / reject / revise / pay / remove / attachReceipt /
+    removeAttachment`. `pay` runs `_applyRealization` which increments
+    the referenced MA's `realizedAmount` and rolls up the parent
+    Budget's `totalRealized`; on realization failure it rolls the
+    expense back from Paid → Approved
+- Validator: `ExpenseValidator` — FK + amount > 0 (max 2 dp) + sane
+  `expenseDate` (rejects >90 days in the future) + attachment shape
+  (mimetype / filename / size ≤ 50MB); a separate `validateUploadPayload`
+  gate runs before any Drive write so bad requests never create Drive
+  files
+- Controller: `ExpenseController` — 11 `expense.*` routes
+- **Status transitions** enforced centrally:
+  `Draft → Submitted → Approved → Paid` (happy path);
+  `Submitted → Rejected → Draft (revise) → Submitted → …` (revise cycle);
+  Paid is terminal in β1 (no un-pay). Illegal transitions throw
+  `INVALID_STATE_TRANSITION`
+- **Soft warnings** (non-blocking, surfaced in `response.meta.warnings`):
+  - `MA_OVER_BUDGET` — this expense would push the MA line's realized
+    total over the planned amount
+  - `MA_ON_UNAPPROVED_BUDGET` — MA sits on a Draft / Submitted / Rejected
+    budget (approver decides whether to proceed)
+  - `BUDGET_TOTAL_OVER` — the whole Budget's realized + this expense
+    exceeds `totalPlanned`
+  - `NO_RECEIPT` — surfaces on submit if the expense has no attachments
+- **Automatic realization on Paid**:
+  `BudgetDetail.realizedAmount` += `expense.amount`;
+  `BudgetDetail.remainingAmount` = `plannedAmount - realizedAmount`;
+  `Budget.totalRealized` is rolled up accordingly. Cache invalidation is
+  handled by the repository layer. Un-pay is deferred to a later phase
+- **Drive receipts**: per-expense subfolder inside the project's
+  `receipts/` folder, path `<root>/projects/<PRJ-####>/receipts/<EXP-YYYY-####>/`.
+  Files upload via base64 encoded in the browser (`FileReader.readAsDataURL`);
+  the server decodes with `Utilities.base64Decode` and creates the file
+  with public "anyone with the link can view" sharing. Trashing a receipt
+  from the UI moves the underlying Drive file to trash
+- **New permissions on the matrix** (re-seed with `seedPermissions`):
+  `expense.update`, `expense.delete`, `expense.approve` (single-step
+  gate for β1), `expense.approve.finance`, `expense.approve.director`,
+  `expense.markPaid`. FINANCE + DIRECTOR + ADMIN can approve; only
+  FINANCE + ADMIN can mark Paid
+- UI pages:
+  - **Expenses** — list with filters (project + status + date range +
+    "only mine"), status buckets ordered pending → done, per-row Open
+    button; footer shows the result count
+  - **Expense form (modal)** — project selector cascades into a grouped
+    MA dropdown (Approved budgets first, then Draft/Submitted; grouped
+    by fiscal year × budget status); amount + expense date + description
+    + vendor + payment method + notes; multi-file receipt uploader with
+    file-size / mimetype pill and queued-then-flushed upload after Save
+    Draft; existing receipts are trashable inline
+  - **Expense detail** — three-stat card (Amount / MA / Status),
+    full audit fields (Requester / Approver / Payer with timestamps
+    and reasons), receipts gallery with image previews + Drive open
+    links, status-and-permission-gated action row (Edit / Submit /
+    Delete for Draft; Approve / Reject for Submitted; Mark as Paid
+    for Approved; Reopen for Rejected)
+  - **Reject modal + Mark-as-Paid modal** — the reject captures a
+    required reason appended to notes with `[Rejected on <iso>]`
+    prefix; the pay modal captures an optional payment reference
+    (transfer number, invoice #, …) for finance reconciliation
+  - **Budget detail line-item table** — each MA row now shows a
+    `+ Expense` button that opens the expense form pre-populated for
+    that (project, MA) pair; realized amounts appear in red when they
+    exceed the planned amount
+- **Demo seed additions** (`SeedDemoData.seedExpenses`, wired into
+  `seedDemoData`): 6 expenses across the four seeded budgets covering
+  every workflow state — Paid (with realization applied), Approved,
+  Submitted, Draft, and a Rejected one with a captured reason. Row 1
+  is the Paid TRAVEL reimbursement on Sinar Jaya HQ Tower so the
+  Budget detail's `MA-03 Travel` row lights up with a non-zero
+  `realizedAmount` right after seed
+- **Migration helper**: `migrateExpenseSheets()` — idempotent one-shot
+  that creates the `Expenses` and `ExpenseAttachments` sheets on
+  existing databases and appends any missing columns to the header row
+  without shifting existing data. `seedDemoExpenses` calls it up-front
+  so mixed environments just work
+- **Deferred to Phase 1e-β2**: threshold-based approval chain (PM →
+  Finance → Director), Approval Inbox view, retrofit of multi-step
+  approval to the Budget module (grandfathering existing Approved
+  budgets), email notifications through the approval chain

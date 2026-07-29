@@ -8,8 +8,14 @@
  *   scope ∈ 'own' | 'team' | 'all'
  *
  * Actions:
- *   read | create | update | delete | approve.pm | approve.finance |
- *   approve.director | markPaid | cancel
+ *   read | create | update | delete | submit | approve | reject | revise |
+ *   approve.pm | approve.finance | approve.director | markPaid | cancel
+ *
+ * Note on `expense.approve`:
+ *   Phase 1e-β1 ships single-step approval — any user with `expense.approve`
+ *   can approve/reject a Submitted expense. Phase 1e-β2 introduces the
+ *   threshold-based chain and starts routing through `.pm/.finance/.director`
+ *   specifically; `approve` will remain a "high-level bypass" for Admin/Director.
  */
 
 const PERMISSION_MATRIX = Object.freeze({
@@ -32,8 +38,12 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'budget', action: 'approve.director', scope: 'all' },
     { resource: 'expense', action: 'read', scope: 'all' },
     { resource: 'expense', action: 'create', scope: 'all' },
+    { resource: 'expense', action: 'update', scope: 'all' },
+    { resource: 'expense', action: 'delete', scope: 'all' },
+    { resource: 'expense', action: 'approve', scope: 'all' },
     { resource: 'expense', action: 'approve.director', scope: 'all' },
     { resource: 'expense', action: 'approve.pm', scope: 'all' },
+    { resource: 'expense', action: 'markPaid', scope: 'all' },
     { resource: 'notification', action: 'read', scope: 'own' },
     { resource: 'auditLog', action: 'read', scope: 'all' },
     { resource: 'report', action: 'read', scope: 'all' },
@@ -53,6 +63,9 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'budget', action: 'update', scope: 'all' },
     { resource: 'expense', action: 'read', scope: 'all' },
     { resource: 'expense', action: 'create', scope: 'all' },
+    { resource: 'expense', action: 'update', scope: 'all' },
+    { resource: 'expense', action: 'delete', scope: 'all' },
+    { resource: 'expense', action: 'approve', scope: 'all' },
     { resource: 'expense', action: 'approve.finance', scope: 'all' },
     { resource: 'expense', action: 'markPaid', scope: 'all' },
     { resource: 'notification', action: 'read', scope: 'own' },
@@ -81,7 +94,9 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'budget', action: 'create', scope: 'own' },
     { resource: 'budget', action: 'update', scope: 'own' },
     { resource: 'expense', action: 'read', scope: 'team' },
-    { resource: 'expense', action: 'create', scope: 'all' },
+    { resource: 'expense', action: 'create', scope: 'own' },
+    { resource: 'expense', action: 'update', scope: 'own' },
+    { resource: 'expense', action: 'delete', scope: 'own' },
     { resource: 'expense', action: 'approve.pm', scope: 'own' },
     { resource: 'notification', action: 'read', scope: 'own' },
     { resource: 'report', action: 'read', scope: 'own' },
@@ -108,6 +123,8 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'budget', action: 'read', scope: 'all' },
     { resource: 'expense', action: 'read', scope: 'all' },
     { resource: 'expense', action: 'create', scope: 'all' },
+    { resource: 'expense', action: 'update', scope: 'all' },
+    { resource: 'expense', action: 'delete', scope: 'own' },
     { resource: 'notification', action: 'read', scope: 'own' },
     { resource: 'report', action: 'read', scope: 'all' },
   ],
@@ -120,6 +137,8 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'milestone', action: 'update', scope: 'team' },
     { resource: 'assignment', action: 'read', scope: 'team' },
     { resource: 'expense', action: 'create', scope: 'own' },
+    { resource: 'expense', action: 'update', scope: 'own' },
+    { resource: 'expense', action: 'delete', scope: 'own' },
     { resource: 'expense', action: 'read', scope: 'own' },
     { resource: 'notification', action: 'read', scope: 'own' },
   ],
@@ -131,6 +150,8 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'milestone', action: 'read', scope: 'own' },
     { resource: 'assignment', action: 'read', scope: 'own' },
     { resource: 'expense', action: 'create', scope: 'own' },
+    { resource: 'expense', action: 'update', scope: 'own' },
+    { resource: 'expense', action: 'delete', scope: 'own' },
     { resource: 'expense', action: 'read', scope: 'own' },
     { resource: 'notification', action: 'read', scope: 'own' },
   ],

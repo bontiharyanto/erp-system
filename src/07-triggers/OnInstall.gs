@@ -80,10 +80,22 @@ const OnInstall = (function () {
       'plannedAmount', 'realizedAmount', 'remainingAmount', 'notes',
     ],
     [SHEETS.EXPENSES]: [
-      'id', 'expenseNumber', 'projectId', 'budgetDetailId', 'categoryId',
-      'requesterId', 'amount', 'currency', 'description', 'vendor',
-      'receiptDriveId', 'status', 'approvalChain',
-      'paidAt', 'paidBy', 'paymentMethod',
+      'id', 'expenseNumber',
+      'projectId', 'budgetId', 'budgetDetailId', 'categoryId', 'maCode',
+      'requesterId',
+      'amount', 'currency', 'expenseDate',
+      'description', 'vendor', 'paymentMethod',
+      'status', 'approvalChain',
+      'submittedAt',
+      'approvedBy', 'approvedAt',
+      'rejectedBy', 'rejectedAt', 'rejectReason',
+      'paidBy', 'paidAt', 'paymentReference',
+      'notes',
+    ],
+    [SHEETS.EXPENSE_ATTACHMENTS]: [
+      'id', 'expenseId',
+      'driveFileId', 'filename', 'mimeType', 'sizeBytes', 'thumbnailUrl',
+      'uploadedBy', 'uploadedAt',
     ],
 
     [SHEETS.NOTIFICATIONS]: [
@@ -607,6 +619,72 @@ const OnInstall = (function () {
     return { addedColumn: addedColumn, backfilledRows: changed };
   }
 
+  // -------------------------------------------------------------------------
+  // Migration: create the Phase 1e-β1 Expense sheets (Expenses +
+  // ExpenseAttachments) on an existing database. Idempotent.
+  //
+  // Handles three cases:
+  //   1. Neither sheet exists → creates both with the current schema headers
+  //   2. Expenses exists with an old (pre-β1) schema → appends any missing
+  //      columns to the end of the header row so BaseRepository can read/write
+  //      new fields. Existing rows keep their data intact.
+  //   3. Both sheets exist and up-to-date → no-op, safe to re-run
+  // -------------------------------------------------------------------------
+
+  function migrateExpenseSheets() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = { created: [], addedColumns: {} };
+
+    function ensureSheet(name) {
+      let sheet = ss.getSheetByName(name);
+      if (!sheet) {
+        sheet = ss.insertSheet(name);
+        const headers = columnsFor(name);
+        sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+        sheet.setFrozenRows(1);
+        sheet.getRange(1, 1, 1, headers.length)
+          .setFontWeight('bold')
+          .setBackground('#f1f3f5');
+        try { sheet.autoResizeColumns(1, headers.length); } catch (_e) { /* ignore */ }
+        result.created.push(name);
+        return sheet;
+      }
+      return sheet;
+    }
+
+    function reconcileColumns(sheet, name) {
+      const expected = columnsFor(name);
+      const lastCol = sheet.getLastColumn() || 1;
+      const existing = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(String);
+      const existingSet = {};
+      existing.forEach(function (h) { existingSet[h] = true; });
+
+      const missing = expected.filter(function (h) { return !existingSet[h]; });
+      if (!missing.length) return;
+
+      // Append missing columns at the far right so existing data isn't shifted.
+      const startCol = lastCol + 1;
+      sheet.getRange(1, startCol, 1, missing.length).setValues([missing]);
+      sheet.getRange(1, startCol, 1, missing.length)
+        .setFontWeight('bold')
+        .setBackground('#f1f3f5');
+      result.addedColumns[name] = missing;
+    }
+
+    const expenses = ensureSheet(SHEETS.EXPENSES);
+    reconcileColumns(expenses, SHEETS.EXPENSES);
+
+    const attachments = ensureSheet(SHEETS.EXPENSE_ATTACHMENTS);
+    reconcileColumns(attachments, SHEETS.EXPENSE_ATTACHMENTS);
+
+    console.log('Expense sheets migration:');
+    console.log('  created: ' + (result.created.join(', ') || '(none)'));
+    Object.keys(result.addedColumns).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.addedColumns[name].join(', '));
+    });
+    return result;
+  }
+
   return {
     setupSpreadsheet: setupSpreadsheet,
     setupDriveRoot: setupDriveRoot,
@@ -619,6 +697,7 @@ const OnInstall = (function () {
     seedDefaultAdmin: seedDefaultAdmin,
     seedAll: seedAll,
     migrateBudgetAddMaCode: migrateBudgetAddMaCode,
+    migrateExpenseSheets: migrateExpenseSheets,
     _SCHEMA: SCHEMA,
   };
 })();
@@ -674,4 +753,8 @@ function seedAll() {
 
 function migrateBudgetAddMaCode() {
   return OnInstall.migrateBudgetAddMaCode();
+}
+
+function migrateExpenseSheets() {
+  return OnInstall.migrateExpenseSheets();
 }
