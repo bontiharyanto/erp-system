@@ -656,6 +656,34 @@ delivery, reminder triggers, and preferences land in **1f-β2**.
   delivery, reminder triggers (assignment-expire, milestone
   reminders), notification preferences page
 
+## Demo login accounts (all roles)
+
+The base `seedDefaultAdmin()` only creates the admin account. To
+see the **role-aware** views (Employee dashboard vs PM dashboard vs
+Finance dashboard, etc.) run:
+
+```
+seedDemoUsers()      // or just re-run seedDemoData() — it now includes it
+```
+
+This creates one login per role, all with password **`Demo1234!`**:
+
+| Role        | Email                          | Persona                       |
+|-------------|--------------------------------|-------------------------------|
+| DIRECTOR    | `andi.wijaya@acme.example`     | Company director              |
+| FINANCE     | `eka.pratiwi@acme.example`     | Finance manager               |
+| PM          | `budi.santoso@acme.example`    | Multi-project PM              |
+| PM          | `citra.dewi@acme.example`      | Healthcare-IT PM              |
+| OM          | `deni.kurniawan@acme.example`  | Operations manager            |
+| SUPERVISOR  | `fajar.nugroho@acme.example`   | Site supervisor               |
+| EMPLOYEE    | `gita.rahayu@acme.example`     | Senior engineer               |
+| EMPLOYEE    | `hendra.lesmana@acme.example`  | Engineer                      |
+
+Idempotent — accounts already present are skipped. Change the
+password after your first login. Each account is linked to its
+seeded Employee record so the "my assignments / my in-flight
+expenses / milestones next 30 days" widgets have real data.
+
 ## Upgrading to Phase 1f-β2 (Email + Preferences + Reminders)
 
 Phase 1f-β2 completes the Notification Center: emails delivered via

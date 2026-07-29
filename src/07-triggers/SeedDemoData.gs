@@ -936,6 +936,101 @@ const SeedDemoData = (function () {
       '; realized applied=' + realized);
   }
 
+  // ---------- Demo login accounts ----------
+  //
+  // Creates one User row per role code so you can log in as each
+  // persona and see the role-aware Dashboard, Approval Inbox, and
+  // Preferences pages behave differently. Links each User to its
+  // seeded Employee so the "my assignments / my expenses" widgets
+  // have data to show.
+  //
+  // Every account uses the same well-known password below because
+  // this is demo data — safe to change once you're done exploring.
+  // Idempotent: skips rows where a User with that email already
+  // exists.
+
+  const DEMO_PASSWORD = 'Demo1234!';
+
+  const DEMO_USERS = [
+    { employeeEmail: 'andi.wijaya@acme.example',   roleCode: 'DIRECTOR' },
+    { employeeEmail: 'eka.pratiwi@acme.example',   roleCode: 'FINANCE'  },
+    { employeeEmail: 'budi.santoso@acme.example',  roleCode: 'PM'       },
+    { employeeEmail: 'citra.dewi@acme.example',    roleCode: 'PM'       },
+    { employeeEmail: 'deni.kurniawan@acme.example',roleCode: 'OM'       },
+    { employeeEmail: 'fajar.nugroho@acme.example', roleCode: 'SUPERVISOR' },
+    { employeeEmail: 'gita.rahayu@acme.example',   roleCode: 'EMPLOYEE' },
+    { employeeEmail: 'hendra.lesmana@acme.example',roleCode: 'EMPLOYEE' },
+  ];
+
+  function seedDemoUsers() {
+    console.log('--- Seeding demo login accounts ---');
+    let created = 0, skipped = 0;
+    const summary = [];
+
+    DEMO_USERS.forEach(function (spec) {
+      // Skip if an active User for this email already exists.
+      const existing = UserRepository.findByEmail(spec.employeeEmail);
+      if (existing) {
+        skipped++;
+        summary.push('  · SKIP ' + spec.employeeEmail + ' (' + spec.roleCode + ') — already exists');
+        return;
+      }
+
+      const employee = EmployeeRepository.findByEmail(spec.employeeEmail);
+      if (!employee) {
+        skipped++;
+        summary.push('  · SKIP ' + spec.employeeEmail + ' (' + spec.roleCode +
+          ') — employee record missing; run seedDemoEmployees first');
+        return;
+      }
+
+      const role = RoleRepository.findByCode(spec.roleCode);
+      if (!role) {
+        skipped++;
+        summary.push('  · SKIP ' + spec.employeeEmail + ' (' + spec.roleCode +
+          ') — role not found; run seedRoles first');
+        return;
+      }
+
+      // Sheet-level write so we don't hit the AuthService's "cannot
+      // create user with existing employeeId" guard — this is seed
+      // data and we deliberately want the mapping.
+      const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+      const userSheet = ss.getSheetByName(SHEETS.USERS);
+      const now = DateUtil.nowIso();
+      userSheet.appendRow([
+        IdGenerator.generate(ID_PREFIX.USER),
+        spec.employeeEmail,
+        Hasher.hash(DEMO_PASSWORD),
+        role.id,
+        employee.id,
+        USER_STATUS.ACTIVE,
+        '',    // lastLoginAt
+        0,     // failedLoginCount
+        '',    // passwordResetToken
+        '',    // passwordResetExpiry
+        now, 'system', now, 'system', false,
+      ]);
+      created++;
+      summary.push('  · OK   ' + spec.employeeEmail + ' (' + spec.roleCode + ')');
+    });
+
+    console.log(summary.join('\n'));
+    console.log('==========================================================');
+    console.log('DEMO LOGINS — ' + created + ' created, ' + skipped + ' skipped');
+    console.log('Password for every account below: ' + DEMO_PASSWORD);
+    console.log('==========================================================');
+    DEMO_USERS.forEach(function (spec) {
+      console.log('  ' + spec.roleCode.padEnd(10) + ' → ' + spec.employeeEmail);
+    });
+    console.log('==========================================================');
+    console.log('Log in with any of these to see the matching Dashboard');
+    console.log('variant, Approval Inbox scope, and preferences page.');
+    console.log('==========================================================');
+
+    return { created: created, skipped: skipped };
+  }
+
   // ---------- Notifications ----------
 
   /**
@@ -1059,10 +1154,12 @@ const SeedDemoData = (function () {
     seedAssignments();
     seedBudgets();
     seedExpenses();
+    seedDemoUsers();
     seedNotifications();
     console.log('==========================================================');
     console.log('DEMO DATA SEED — complete.');
-    console.log('Log in as ' + Config.SUPPORT_EMAIL + ' and open #/assignments.');
+    console.log('Log in as ' + Config.SUPPORT_EMAIL + ' (admin) or any demo');
+    console.log('user (password: ' + DEMO_PASSWORD + ') to explore the app.');
     console.log('==========================================================');
   }
 
@@ -1073,6 +1170,7 @@ const SeedDemoData = (function () {
     seedAssignments: seedAssignments,
     seedBudgets: seedBudgets,
     seedExpenses: seedExpenses,
+    seedDemoUsers: seedDemoUsers,
     seedNotifications: seedNotifications,
     seedAll: seedAll,
   };
@@ -1108,6 +1206,10 @@ function seedDemoBudgets() {
 
 function seedDemoExpenses() {
   return SeedDemoData.seedExpenses();
+}
+
+function seedDemoUsers() {
+  return SeedDemoData.seedDemoUsers();
 }
 
 function seedDemoNotifications() {
