@@ -529,3 +529,53 @@ per-user Approval Inbox + Budget retrofit.**
 - **Deferred to Phase 1f**: email notifications on approval events
   (needs `EmailService` retry queue + templates — will ship with
   the Notification Center)
+
+## What ships in Phase 1f-α
+
+**⭐ Core requirement — Role-aware dashboards for Director, Finance,
+PM, and Employee.**
+
+Phase 1f is split into two sub-PRs. This one (**1f-α**) ships the
+dashboards for all four roles. The Notification Center + Bell icon +
+Email delivery + reminder triggers land in **1f-β**.
+
+- **`DashboardService`** (`src/04-services/DashboardService.gs`) —
+  a single `load(payload, ctx)` that picks widgets based on
+  `ctx.roleCode` and returns a uniform envelope: `{ role, cards[],
+  charts, tables, meta }`. Reads only — no writes.
+  - Batches every repository read once at the top so the four
+    widgets don't re-fetch the same lists
+  - Uses `ApprovalService.parse` to determine *which* chain step
+    is currently active for the Finance / PM inboxes (so the
+    dashboard mirrors the Approval Inbox exactly)
+- **`DashboardController`** — exposes `dashboard.load`. Any user with
+  a `dashboard.read` grant can call it
+- **Role → widgets** (already-seeded permissions gate the call, the
+  service picks what to compute):
+  - **Director / Admin** — Active projects · Active contract value
+    · Pending approvals · Budget utilisation. Charts: paid-expenses
+    by month, projects by status. Table: overdue milestones (deep
+    link into project detail)
+  - **Finance** — My approval inbox · Approved-not-yet-paid ·
+    Paid YTD · Utilisation YTD. Charts: cashflow by month,
+    expense by category. Table: approved awaiting-payment (deep
+    link to expense detail)
+  - **PM / OM** — My active projects · Team headcount ·
+    Awaiting-my-approval (PM step only) · Overdue milestones on
+    my projects. Chart: team allocation by project. Table: my
+    active projects with per-row progress bar
+  - **Supervisor / Employee** — Active assignments · Expenses
+    in-flight · Milestones next 30 days · Reimbursed to date.
+    Tables: my assignments, my in-flight expenses, upcoming
+    milestones on my projects
+- **Client**: `src/ui/modules/dashboard/*` — a single template with
+  named slots (`erp-dash-cards`, `erp-dash-charts`, `erp-dash-tables`)
+  populated by the role-agnostic renderer. Chart.js instances are
+  destroyed on refresh / route exit to prevent canvas leaks. Cards
+  can carry a `linkTo` hash so tiles are clickable (e.g. Pending
+  approvals → `#/approvals`)
+- **KPI card CSS** — subtle hover elevation for clickable cards
+  (`.dashboard-kpi-clickable`)
+- **Deferred to Phase 1f-β**: `NotificationService`, `EmailService`
+  retry queue + templates, Bell icon + unread count in the navbar,
+  daily reminder triggers, notification preferences page

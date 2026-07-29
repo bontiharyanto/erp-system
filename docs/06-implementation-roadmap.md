@@ -361,20 +361,63 @@ Deferred to Phase 1f:
 
 ### 12.8 Phase 1f — Dashboard + Notifications (Week 13)
 
+Sliced into two sub-PRs: **1f-α Dashboards** ships first (this PR),
+**1f-β Notifications + Email** follows.
+
+#### 12.8.α Phase 1f-α — Dashboards (this PR) ✅ DONE
+
 Tasks:
-- [ ] `DashboardService` — aggregate queries per role
-- [ ] `NotificationService` + `NotificationRepository`
-- [ ] `EmailService` (template render + Gmail send + retry queue)
-- [ ] `DashboardController`, `NotificationController`
-- [ ] UI Dashboard Director: 4 KPI + 2 chart + late projects table
-- [ ] UI Dashboard PM: my projects, team allocation donut
-- [ ] UI Dashboard Finance: pending approval, cash flow, expense by category
-- [ ] UI Dashboard Employee: my assignments
-- [ ] Bell icon dengan unread count + dropdown notification list
-- [ ] Notification preferences page
-- [ ] Trigger daily: assignment expire, milestone reminder (H-3, H-1, overdue)
-- [ ] Trigger hourly: email queue retry
-- [ ] Manual test semua dashboard per role
+- [x] `DashboardService` (`src/04-services/DashboardService.gs`) —
+      role-aware aggregate queries with single-pass batched
+      repository fetch (one `findAll` per entity per request).
+      Public API: `load(payload, ctx)` returning
+      `{ role, cards[], charts, tables, meta }`.
+- [x] `DashboardController` exposes `dashboard.load`. Every user with
+      `dashboard.read` grant can call it; the service picks widgets
+      based on `ctx.roleCode`.
+- [x] Director / Admin dashboard: 4 KPI cards (active projects,
+      active contract value, pending approvals, budget utilisation),
+      expense-by-month line chart, project-status doughnut,
+      overdue-milestones table (deep-linked).
+- [x] Finance dashboard: 4 KPI cards (my approval inbox count,
+      approved-not-yet-paid, paid YTD, utilisation YTD), cashflow
+      line chart, expense-by-category bar chart, approved-awaiting-payment
+      table (deep-linked to expense detail).
+- [x] PM / OM dashboard: 4 KPI cards (my active projects, team
+      headcount, awaiting-my-approval, overdue milestones on my
+      projects), team-allocation-by-project doughnut,
+      my-active-projects table with per-row progress bar + milestone
+      completion.
+- [x] Employee / Supervisor dashboard: 4 KPI cards (active
+      assignments, expenses in flight, milestones-next-30d,
+      reimbursed-to-date), three tables (my assignments, my
+      in-flight expenses, upcoming milestones on my projects).
+- [x] Generic template + client renderer
+      (`src/ui/modules/dashboard/*`) — a single view that reads the
+      role-tagged payload and renders cards / charts / tables into
+      named slots. Chart.js instances destroyed on refresh / route
+      exit to avoid canvas leaks.
+- [x] Cards may carry a `linkTo` hash so tiles become clickable
+      (e.g. "Pending approvals · 4" → `#/approvals`).
+- [x] Empty state when the caller has no widgets to show (e.g. a
+      brand-new employee with no assignments or expenses yet).
+
+#### 12.8.β Phase 1f-β — Notifications + Email (next PR)
+
+Tasks:
+- [ ] `NotificationRepository` + `NotificationService` +
+      `NotificationController`
+- [ ] `EmailService` — template render + Gmail send + retry queue
+- [ ] Emit notifications from `ApprovalService` on
+      submit / approve / reject / pay
+- [ ] Bell icon in the navbar with unread count + dropdown list
+- [ ] Notification preferences page (per-category on/off + email
+      opt-in)
+- [ ] Trigger daily — assignment-expire + milestone-reminder
+      (H-3, H-1, overdue)
+- [ ] Trigger hourly — email queue retry
+- [ ] Manual test: complete an approval loop, verify notification
+      lands both in the Bell and in Gmail
 
 ### 12.9 Phase 1g — Polishing & UAT (Week 14)
 

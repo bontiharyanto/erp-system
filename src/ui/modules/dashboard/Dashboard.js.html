@@ -1,0 +1,410 @@
+<script>
+  /**
+   * Dashboard module — renders the role-aware view returned by
+   * `dashboard.load`. The response shape is:
+   *   { role, cards[], charts, tables, meta }
+   *
+   * `cards` is a flat list; layout gives them 3 or 4 per row.
+   * `charts` and `tables` are name-keyed and rendered when present.
+   * Every render is a full replace — Chart.js instances are destroyed
+   * on route exit / refresh to avoid canvas leaks.
+   */
+  (function () {
+    'use strict';
+    if (!window.ERP) return;
+
+    var STATE = {
+      view: null,
+      charts: {},   // key → Chart instance (so we can .destroy() on refresh)
+    };
+
+    var CURRENCY = 'IDR';
+
+    // -----------------------------------------------------------------
+    // Formatting helpers
+    // -----------------------------------------------------------------
+
+    function fmtValue(v, format) {
+      if (v == null || v === '') return '—';
+      var n = Number(v);
+      if (format === 'currency') {
+        if (!isFinite(n)) return String(v);
+        return CURRENCY + ' ' + n.toLocaleString();
+      }
+      if (format === 'percent') {
+        return (Math.round(n) || 0) + '%';
+      }
+      return isFinite(n) ? n.toLocaleString() : String(v);
+    }
+
+    function fmtCurrencyShort(n) {
+      n = Number(n) || 0;
+      if (n >= 1e9) return CURRENCY + ' ' + (n / 1e9).toFixed(1) + 'B';
+      if (n >= 1e6) return CURRENCY + ' ' + (n / 1e6).toFixed(1) + 'M';
+      if (n >= 1e3) return CURRENCY + ' ' + (n / 1e3).toFixed(1) + 'K';
+      return CURRENCY + ' ' + n.toLocaleString();
+    }
+
+    function statusBadge(status) {
+      var color = {
+        Draft: 'secondary', Submitted: 'info',
+        PendingPM: 'info', PendingFinance: 'info', PendingDirector: 'info',
+        Approved: 'success', Rejected: 'danger', Paid: 'primary',
+        Active: 'success', Completed: 'secondary', OnHold: 'warning',
+        Pending: 'warning', InProgress: 'info', Overdue: 'danger',
+      }[status] || 'secondary';
+      return '<span class="badge text-bg-' + color + '">' + ERP.escapeHtml(String(status || '—')) + '</span>';
+    }
+
+    function roleLabel(role) {
+      return {
+        DIRECTOR: 'Director', FINANCE: 'Finance', PM: 'Project Manager',
+        OM: 'Operation Manager', SUPERVISOR: 'Supervisor', ADMIN: 'Admin',
+        EMPLOYEE: 'Employee',
+      }[role] || role;
+    }
+
+    // -----------------------------------------------------------------
+    // Data
+    // -----------------------------------------------------------------
+
+    function loadView() {
+      showEmpty(false);
+      return ERP.api('dashboard.load', {}).then(function (view) {
+        STATE.view = view || null;
+        render();
+      }).catch(function (err) {
+        console.warn('dashboard.load failed', err);
+        showEmpty(true, 'Could not load dashboard',
+          (err && err.message) || 'The dashboard service is unavailable.');
+      });
+    }
+
+    function showEmpty(on, title, msg) {
+      var host = document.getElementById('erp-dash-empty');
+      if (!host) return;
+      if (on) {
+        host.removeAttribute('hidden');
+        if (title) document.getElementById('erp-dash-empty-title').textContent = title;
+        if (msg) document.getElementById('erp-dash-empty-message').textContent = msg;
+      } else {
+        host.setAttribute('hidden', '');
+      }
+    }
+
+    function destroyCharts() {
+      Object.keys(STATE.charts).forEach(function (k) {
+        try { STATE.charts[k].destroy(); } catch (_e) { /* ignore */ }
+      });
+      STATE.charts = {};
+    }
+
+    // -----------------------------------------------------------------
+    // Render
+    // -----------------------------------------------------------------
+
+    function render() {
+      destroyCharts();
+      var view = STATE.view || {};
+      var role = view.role || 'EMPLOYEE';
+
+      var user = ERP.session.getUser();
+      var nameEl = document.getElementById('erp-dash-user-name');
+      if (nameEl && user) nameEl.textContent = ', ' + (user.displayName || user.name || user.email || '');
+      var roleEl = document.getElementById('erp-dash-role-badge');
+      if (roleEl) roleEl.textContent = roleLabel(role);
+
+      renderCards(view.cards || []);
+      renderCharts(view.charts || {});
+      renderTables(view.tables || {}, role);
+
+      if (!(view.cards || []).length && !Object.keys(view.charts || {}).length && !Object.keys(view.tables || {}).length) {
+        showEmpty(true);
+      }
+    }
+
+    function renderCards(cards) {
+      var host = document.getElementById('erp-dash-cards');
+      if (!host) return;
+      if (!cards.length) { host.innerHTML = ''; return; }
+      // Layout: 4 cards → 3-col on lg + 2-col on md; more cards flow.
+      var perRow = cards.length <= 3 ? 4 : 3;
+      host.innerHTML = cards.map(function (c) {
+        var link = c.linkTo ? c.linkTo : null;
+        var open = link ? '<a href="' + ERP.escapeHtml(link) + '" class="text-decoration-none text-reset">' : '';
+        var close = link ? '</a>' : '';
+        return '' +
+          '<div class="col-md-6 col-lg-' + perRow + '">' +
+            open +
+            '<div class="card h-100 dashboard-kpi' + (link ? ' dashboard-kpi-clickable' : '') + '">' +
+              '<div class="card-body">' +
+                '<div class="d-flex align-items-start justify-content-between">' +
+                  '<div class="text-muted small text-uppercase">' + ERP.escapeHtml(c.label) + '</div>' +
+                  '<span class="material-icons text-primary" style="font-size:28px;">' + ERP.escapeHtml(c.icon || 'info') + '</span>' +
+                '</div>' +
+                '<div class="fs-3 fw-bold mt-1">' + ERP.escapeHtml(fmtValue(c.value, c.format)) + '</div>' +
+                (c.subtitle ? '<div class="text-muted small mt-1">' + ERP.escapeHtml(c.subtitle) + '</div>' : '') +
+              '</div>' +
+            '</div>' +
+            close +
+          '</div>';
+      }).join('');
+    }
+
+    function renderCharts(charts) {
+      var host = document.getElementById('erp-dash-charts');
+      if (!host) return;
+
+      var slots = [];
+      // Two-up layout: cashflow / expense-by-month goes left, breakdown right.
+      var primary = charts.cashflow || charts.expenseByMonth;
+      var breakdown = charts.expenseByCategory || charts.projectStatus || charts.teamAllocation;
+
+      if (primary) {
+        slots.push({
+          id: 'primary',
+          title: charts.cashflow ? 'Cashflow · last 6 months' : 'Paid expenses · last 6 months',
+          type: 'line', data: primary,
+        });
+      }
+      if (breakdown) {
+        slots.push({
+          id: 'breakdown',
+          title: charts.expenseByCategory ? 'Expenses by category (paid)' :
+                 charts.teamAllocation ? 'Team allocation by project' :
+                 'Projects by status',
+          type: charts.expenseByCategory ? 'bar' : 'doughnut',
+          data: breakdown,
+        });
+      }
+
+      if (!slots.length) { host.innerHTML = ''; return; }
+
+      host.innerHTML = slots.map(function (s) {
+        return '' +
+          '<div class="col-lg-' + (slots.length === 1 ? 12 : 6) + '">' +
+            '<div class="card h-100">' +
+              '<div class="card-header bg-white fw-semibold">' + ERP.escapeHtml(s.title) + '</div>' +
+              '<div class="card-body" style="min-height:280px;">' +
+                '<canvas id="erp-dash-chart-' + s.id + '"></canvas>' +
+              '</div>' +
+            '</div>' +
+          '</div>';
+      }).join('');
+
+      slots.forEach(function (s) {
+        var ctx = document.getElementById('erp-dash-chart-' + s.id);
+        if (!ctx || !window.Chart) return;
+        var isCurrency = s.data.values && s.data.values.length && s.data.values.some(function (v) { return v > 1000; });
+        STATE.charts[s.id] = new Chart(ctx, {
+          type: s.type,
+          data: {
+            labels: s.data.labels,
+            datasets: [{
+              label: s.title,
+              data: s.data.values,
+              backgroundColor: chartPalette(s.type, s.data.values.length),
+              borderColor: s.type === 'line' ? '#0d6efd' : undefined,
+              borderWidth: s.type === 'line' ? 2 : 1,
+              fill: s.type === 'line' ? { target: 'origin', above: 'rgba(13,110,253,0.08)' } : false,
+              tension: s.type === 'line' ? 0.25 : 0,
+            }],
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { display: s.type !== 'line' && s.type !== 'bar' },
+              tooltip: {
+                callbacks: {
+                  label: function (ctx) {
+                    var v = ctx.parsed.y != null ? ctx.parsed.y : ctx.parsed;
+                    return isCurrency ? fmtCurrencyShort(v) : Number(v).toLocaleString();
+                  },
+                },
+              },
+            },
+            scales: (s.type === 'line' || s.type === 'bar') ? {
+              y: {
+                ticks: {
+                  callback: function (v) { return isCurrency ? fmtCurrencyShort(v) : v; },
+                },
+                beginAtZero: true,
+              },
+            } : undefined,
+          },
+        });
+      });
+    }
+
+    function chartPalette(type, n) {
+      if (type === 'line') return '#0d6efd';
+      var colors = ['#0d6efd', '#20c997', '#ffc107', '#fd7e14', '#dc3545',
+                    '#6f42c1', '#0dcaf0', '#198754', '#e83e8c', '#6c757d'];
+      var out = [];
+      for (var i = 0; i < n; i++) out.push(colors[i % colors.length]);
+      return out;
+    }
+
+    function renderTables(tables, role) {
+      var host = document.getElementById('erp-dash-tables');
+      if (!host) { return; }
+      var blocks = [];
+
+      // Order tables by importance-per-role. Anything not listed is
+      // still rendered at the tail so we don't silently drop data.
+      var ordering = {
+        DIRECTOR: ['overdueMilestones'],
+        FINANCE: ['approvedUnpaid'],
+        PM: ['myProjects'],
+        EMPLOYEE: ['myAssignments', 'myExpenses', 'myUpcoming'],
+      };
+      var order = ordering[role] || Object.keys(tables);
+      var seen = {};
+      order.forEach(function (k) { seen[k] = true; if (tables[k]) blocks.push({ key: k, rows: tables[k] }); });
+      Object.keys(tables).forEach(function (k) {
+        if (!seen[k]) blocks.push({ key: k, rows: tables[k] });
+      });
+
+      if (!blocks.length) { host.innerHTML = ''; return; }
+
+      host.innerHTML = blocks.map(function (b) {
+        return '' +
+          '<div class="col-lg-6">' +
+            '<div class="card h-100">' +
+              '<div class="card-header bg-white fw-semibold">' + ERP.escapeHtml(tableTitle(b.key)) + '</div>' +
+              '<div class="table-responsive">' + renderTableBody(b.key, b.rows) + '</div>' +
+            '</div>' +
+          '</div>';
+      }).join('');
+    }
+
+    function tableTitle(key) {
+      return {
+        overdueMilestones: 'Overdue milestones',
+        approvedUnpaid: 'Approved · awaiting payment',
+        myProjects: 'My active projects',
+        myAssignments: 'My active assignments',
+        myExpenses: 'My in-flight expenses',
+        myUpcoming: 'Milestones · next 30 days',
+      }[key] || key;
+    }
+
+    function renderTableBody(key, rows) {
+      if (!rows || !rows.length) {
+        return '<div class="text-muted small py-4 text-center">Nothing here.</div>';
+      }
+      switch (key) {
+        case 'overdueMilestones':
+          return baseTable(
+            ['Project', 'Milestone', 'Due', 'Days late', 'Status'],
+            rows.map(function (r) {
+              return [
+                ERP.escapeHtml(r.projectName || '—'),
+                ERP.escapeHtml(r.name || '—'),
+                ERP.escapeHtml(r.dueDate || '—'),
+                '<span class="text-danger fw-semibold">' + Math.abs(Number(r.daysLate) || 0) + '</span>',
+                statusBadge(r.status),
+              ];
+            })
+          );
+        case 'approvedUnpaid':
+          return baseTable(
+            ['Expense #', 'Project', 'MA', 'Amount', 'Approved'],
+            rows.map(function (r) {
+              return [
+                '<a href="#/expenses/' + ERP.escapeHtml(r.id) + '"><code class="small">' + ERP.escapeHtml(r.number || '') + '</code></a>',
+                ERP.escapeHtml(r.projectName || '—'),
+                ERP.escapeHtml(r.maCode || '—'),
+                '<span class="fw-semibold">' + fmtCurrencyShort(r.amount) + '</span>',
+                ERP.escapeHtml((r.approvedAt || '').substring(0, 10)),
+              ];
+            })
+          );
+        case 'myProjects':
+          return baseTable(
+            ['Number', 'Name', 'Progress', 'Milestones', 'End'],
+            rows.map(function (r) {
+              return [
+                '<a href="#/projects/' + ERP.escapeHtml(r.id) + '"><code class="small">' + ERP.escapeHtml(r.number || '') + '</code></a>',
+                ERP.escapeHtml(r.name || '—'),
+                progressBar(r.progress),
+                (r.milestonesDone || 0) + ' / ' + (r.milestonesTotal || 0),
+                ERP.escapeHtml(r.endDate || '—'),
+              ];
+            })
+          );
+        case 'myAssignments':
+          return baseTable(
+            ['Project', 'Role', 'Alloc%', 'Ends'],
+            rows.map(function (r) {
+              return [
+                '<a href="#/projects/' + ERP.escapeHtml(r.projectId) + '">' + ERP.escapeHtml(r.projectName || '—') + '</a>',
+                ERP.escapeHtml(r.role || '—'),
+                (Number(r.allocationPercentage) || 0) + '%',
+                ERP.escapeHtml(r.endDate || '—'),
+              ];
+            })
+          );
+        case 'myExpenses':
+          return baseTable(
+            ['#', 'Project', 'Amount', 'Status', 'Date'],
+            rows.map(function (r) {
+              return [
+                '<a href="#/expenses/' + ERP.escapeHtml(r.id) + '"><code class="small">' + ERP.escapeHtml(r.number || '') + '</code></a>',
+                ERP.escapeHtml(r.projectName || '—'),
+                '<span class="fw-semibold">' + fmtCurrencyShort(r.amount) + '</span>',
+                statusBadge(r.status),
+                ERP.escapeHtml(r.expenseDate || '—'),
+              ];
+            })
+          );
+        case 'myUpcoming':
+          return baseTable(
+            ['Milestone', 'Project', 'Due', 'Status'],
+            rows.map(function (r) {
+              return [
+                ERP.escapeHtml(r.name || '—'),
+                ERP.escapeHtml(r.projectName || '—'),
+                ERP.escapeHtml(r.dueDate || '—'),
+                statusBadge(r.status),
+              ];
+            })
+          );
+        default:
+          return '<pre class="text-muted small p-3">' + ERP.escapeHtml(JSON.stringify(rows, null, 2)) + '</pre>';
+      }
+    }
+
+    function baseTable(headers, rows) {
+      return '<table class="table table-sm mb-0 align-middle">' +
+        '<thead class="table-light"><tr>' +
+          headers.map(function (h) { return '<th>' + ERP.escapeHtml(h) + '</th>'; }).join('') +
+        '</tr></thead>' +
+        '<tbody>' +
+          rows.map(function (r) {
+            return '<tr>' + r.map(function (c) { return '<td>' + c + '</td>'; }).join('') + '</tr>';
+          }).join('') +
+        '</tbody>' +
+      '</table>';
+    }
+
+    function progressBar(pct) {
+      var p = Math.max(0, Math.min(100, Number(pct) || 0));
+      return '<div class="progress" style="height:8px;min-width:80px;">' +
+        '<div class="progress-bar bg-primary" role="progressbar" style="width:' + p + '%"></div>' +
+      '</div><span class="small text-muted ms-1">' + p + '%</span>';
+    }
+
+    // -----------------------------------------------------------------
+    // Route
+    // -----------------------------------------------------------------
+
+    ERP.registerRoute('dashboard', function (content /*, route */) {
+      content.innerHTML = document.getElementById('erp-tpl-dashboard').innerHTML;
+      var refresh = document.getElementById('erp-dash-refresh');
+      if (refresh) refresh.addEventListener('click', loadView);
+      loadView();
+    });
+  })();
+</script>
