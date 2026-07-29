@@ -166,7 +166,62 @@ function api(action, payload, sessionToken) {
       cacheHits: cacheStats.hits,
       cacheMisses: cacheStats.misses,
     });
+    // Security audit finding 10.5.3 — every PERMISSION_DENIED must land in
+    // AuditLog with the attempted resource/action, per Doc 05 §10.5. We do
+    // this centrally here so no service can forget it, and we swallow any
+    // audit failure so a broken audit path never masks the original 4xx.
+    _auditPermissionDeniedSafe(action, err, sessionToken);
     return Response.error(err);
+  }
+}
+
+/**
+ * Best-effort audit write for authorization failures. Never throws.
+ *
+ * @param {string} action     The route the caller attempted (e.g. 'employee.create').
+ * @param {Error}  err        The thrown error object.
+ * @param {string} sessionToken Raw token from the client; we lazily resolve
+ *                              it to userId/email so an anonymous request
+ *                              (or an expired session) still audits with
+ *                              userId=null.
+ */
+function _auditPermissionDeniedSafe(action, err, sessionToken) {
+  try {
+    if (!err || err.code !== ERROR_CODES.PERMISSION_DENIED) return;
+    let userId = null;
+    let userEmail = null;
+    try {
+      const s = SessionStore.get(sessionToken);
+      if (s) {
+        userId = s.userId;
+        userEmail = s.userEmail || null;
+      }
+    } catch (_) {
+      // Session lookup is best-effort; failures here shouldn't block audit.
+    }
+    AuditService.log(
+      {
+        action: AUDIT_ACTION.PERMISSION_DENIED,
+        module: AUDIT_MODULE.AUTH,
+        entityId: action || '',
+        newValue: {
+          attemptedAction: action || null,
+          resource: (err.details && err.details.resource) || null,
+          errorAction: (err.details && err.details.action) || null,
+        },
+      },
+      { userId: userId, userEmail: userEmail, action: action }
+    );
+  } catch (auditErr) {
+    // Never let the audit path mask the real response to the caller.
+    try {
+      Log.warn('audit.permissionDenied.failed', {
+        action: action,
+        auditError: auditErr && auditErr.message,
+      });
+    } catch (_) {
+      // Absolute last resort — if even Log fails, silently move on.
+    }
   }
 }
 

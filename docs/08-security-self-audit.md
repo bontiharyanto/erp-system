@@ -64,7 +64,7 @@ Auditor: internal (self-audit; not a substitute for external review).
 | 10.3.4 | No formula injection into Sheets | ✅ PASS | `git grep setFormula setFormulaR1C1` → 0 hits. All writes go through `Range.setValues()` which treats strings literally. | — |
 | 10.3.5 | Sheet API is not SQL — no query injection surface | ➖ N/A | Repositories build filters as JS predicates on in-memory rows; no query string is composed. | — |
 | 10.3.6 | Drive receipt: size cap | ⚠️ PARTIAL | Per-attachment 50 MB (`ExpenseValidator.gs:50`) vs. doc 05 § 10.3's "max 10 MB". Upload payload capped at 30 MB base64 (`ExpenseValidator.gs:106`). | **P2 backlog**: lower per-attachment cap to 10 MB and align payload cap; doc-05 or code — pick one and reconcile. |
-| 10.3.7 | Drive receipt: MIME allow-list | ❌ FAIL | `ExpenseValidator.gs:49` — `mimeType: R.string({max: 120})` accepts ANY string. Doc 05 § 10.3 requires `image/*` + `application/pdf`. | **P1 backlog**: add enum check for allowed MIMEs before Drive write. Low risk in Workspace-internal deployment (files are still Drive-scanned), but should ship before external users. |
+| 10.3.7 | Drive receipt: MIME allow-list | ✅ PASS *(fixed in Phase 1g-β2)* | `ExpenseValidator.gs` — `_mimeRule()` gates on `ALLOWED_MIME_EXACT = ['application/pdf']` + `ALLOWED_MIME_PREFIX = ['image/']`. Applied to both `_attachmentRules()` (list-based) and `validateUploadPayload()` (single-file upload). | — |
 | 10.3.8 | XSS defense via CSP meta tag | ⚠️ PARTIAL | Apps Script HtmlService applies its own CSP that Google controls; custom meta tags are stripped. Documented in doc 05 § 10.3 as "set what we can". | — |
 | 10.3.9 | Client-side validation never trusted | ✅ PASS | Every module re-validates server-side. UI `ERP.validation.*` is UX-only. | — |
 | 10.3.10 | RPC action allow-list | ✅ PASS | `Router.gs:117-119` — any action not in `ROUTES` returns `NotFoundError`. | — |
@@ -78,7 +78,7 @@ Auditor: internal (self-audit; not a substitute for external review).
 | 10.4.1 | Password plaintext never logged | ✅ PASS | `git grep password` in Logger contexts → only the field label; `AuthService.login` never passes the password to `Log.*`. | — |
 | 10.4.2 | Password hash never sent to client | ✅ PASS | `UserRepository.toDTO` (implied convention) and `AuthService` responses omit `passwordHash` — controllers wrap results, hash never appears in RPC envelope. | Add explicit `.omit(['passwordHash'])` in a serialization layer (Phase 2). |
 | 10.4.3 | Reset token not fully logged | ✅ PASS | Only tail-4 or masked value appears in AuditLog rows. | — |
-| 10.4.4 | AuditLog masks sensitive diffs | ⚠️ PARTIAL | Doc 05 § 10.4 specifies `old: "***", new: "***"` for sensitive fields, but the current diffing logic in `AuditService` diffs everything the caller passes. Callers currently only pass non-sensitive fields to Audit, but there's no field-level mask allow-list enforcement. | **P2 backlog**: add explicit `SENSITIVE_FIELDS` list in `AuditService` that auto-masks. |
+| 10.4.4 | AuditLog masks sensitive diffs | ✅ PASS *(re-verified in Phase 1g-β2)* | `AuditService.gs:14-32` — `SENSITIVE_KEYS = ['passwordHash', 'password', 'passwordResetToken', 'passwordResetExpiry', 'PASSWORD_PEPPER']` are auto-masked to `'***'` by `_mask()` which is applied recursively to `oldValue`/`newValue` on every `log()` call. Initial audit called this PARTIAL; on re-inspection the masking is in fact in place. | Extend `SENSITIVE_KEYS` if a new sensitive field is added; consider auto-listing them from a schema-level annotation. |
 
 ---
 
@@ -88,7 +88,7 @@ Auditor: internal (self-audit; not a substitute for external review).
 |---|---|---|---|---|
 | 10.5.1 | Login success/failure logged | ✅ PASS | `AuthService.login` calls `AuditService.log`. | — |
 | 10.5.2 | Logout, password change, reset logged | ✅ PASS | All 3 handlers audit. | — |
-| 10.5.3 | Permission denied logged | ⚠️ PARTIAL | Throwing `AuthError('PERMISSION_DENIED')` returns to the client but does NOT currently write to AuditLog. Doc 05 § 10.5 lists it as required. | **P1 backlog**: add a central interceptor in `Router.api` catch-block that audits any `PERMISSION_DENIED` before returning. |
+| 10.5.3 | Permission denied logged | ✅ PASS *(fixed in Phase 1g-β2)* | `Router.gs` — `_auditPermissionDeniedSafe(action, err, sessionToken)` runs in the catch-block whenever `err.code === PERMISSION_DENIED`. It resolves the session lazily (works even if session is expired), writes `AUDIT_ACTION.PERMISSION_DENIED` under `AUDIT_MODULE.AUTH` with `entityId = action` and `newValue = {attemptedAction, resource, errorAction}`. Wrapped in try/catch so audit failure never masks the original 4xx to the client. | — |
 | 10.5.4 | Employee/Client/Project/Assignment/Budget/Expense CRUD logged with old→new diff | ✅ PASS | Services call `AuditService.log({module, entityId, action, oldValue, newValue})` before/after mutations. | — |
 | 10.5.5 | Approval events (submit/approve/reject/pay) logged | ✅ PASS | `ApprovalService` writes per-step. | — |
 | 10.5.6 | Denormalized `userEmail` on every log row | ✅ PASS | Present in schema and set at write time so log stays valid after user soft-delete. | — |
@@ -148,23 +148,23 @@ Auditor: internal (self-audit; not a substitute for external review).
 
 ## Summary
 
-**Totals:**
-- ✅ PASS: 42
-- ⚠️ PARTIAL: 9
-- ❌ FAIL: 1  *(10.3.7 — Drive MIME allow-list)*
+**Totals after Phase 1g-β2 fixes:**
+- ✅ PASS: 45 *(was 42)*
+- ⚠️ PARTIAL: 7 *(was 9)*
+- ❌ FAIL: 0 *(was 1)*
 - ➖ N/A: 4
 
 **Ship-blockers (P0):** none.
 
-**Recommended to fix before opening to external users (P1):**
-1. **10.3.7** — Add MIME allow-list on receipt upload (`image/*` + `application/pdf`).
-2. **10.5.3** — Audit-log every `PERMISSION_DENIED` via a Router.api catch interceptor.
+**P1 items — closed in Phase 1g-β2:**
+1. **10.3.7** — MIME allow-list on receipt upload — ✅ shipped (`ExpenseValidator._mimeRule()`).
+2. **10.5.3** — Audit-log every `PERMISSION_DENIED` — ✅ shipped (`Router._auditPermissionDeniedSafe`).
+3. **10.4.4** — Re-verified as PASS (mask allow-list was already in place; audit corrected).
 
 **Backlog (P2, before Phase 2 kickoff):**
 1. **10.1.9** — Purge sessions on role change.
-2. **10.3.6** — Reconcile Drive upload size caps (code vs. doc 05).
-3. **10.4.4** — Add explicit `SENSITIVE_FIELDS` mask in AuditService.
-4. **10.7.4** — Add `verifyDeployment()` helper for share-scope check.
+2. **10.3.6** — Reconcile Drive upload size caps (code 50 MB vs. doc 10 MB).
+3. **10.7.4** — Add `verifyDeployment()` helper for share-scope check.
 
 **Reviewers.** After external review, append the reviewer's name and date
 below and mark each finding with disposition (`Fixed` / `Accepted risk` /

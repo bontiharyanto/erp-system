@@ -340,7 +340,83 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 
 ---
 
-## 13. Regression sign-off
+## 13. Responsive & cross-device
+
+**Purpose.** The app renders in a single-page HtmlService dialog with
+Bootstrap 5. It's designed desktop-first but the sidebar collapses and
+tables scroll horizontally on narrow viewports. Run this pass on every
+release; a broken layout on tablet is a P1 for internal deployment and a
+P0 if we open to external users.
+
+### 13.1 Test matrix
+
+Test each `viewport` at each `zoom`. Any table showing horizontal overflow
+without a scroll gesture, any text truncated to 0 width, any button hidden
+under the bottom bar, or any modal breaking out of the viewport is a fail.
+
+| Class | Viewport (CSS px) | Representative device | Zoom levels |
+|---|---|---|---|
+| Mobile-S | 360 × 640 | Small Android | 100% |
+| Mobile-M | 390 × 844 | iPhone 14/15 | 100%, 150% |
+| Mobile-L | 428 × 926 | iPhone 14 Pro Max | 100% |
+| Tablet-P | 768 × 1024 | iPad portrait | 100% |
+| Tablet-L | 1024 × 768 | iPad landscape | 100% |
+| Desktop-S | 1280 × 800 | 13" laptop | 100%, 125% |
+| Desktop-L | 1920 × 1080 | Full HD | 100% |
+
+**How to test:** Chrome DevTools → Toggle device toolbar (`Ctrl/⌘ + Shift + M`)
+→ choose viewport. Or resize the browser window and use `document.documentElement.clientWidth`
+in the console to confirm.
+
+### 13.2 Layout checklist per viewport
+
+Run once on **Mobile-M** and once on **Tablet-P** at minimum; the desktop
+sizes are covered by daily development.
+
+| # | Screen | ✅ Expected |
+|---|---|---|
+| 13.2.1 | Login | Form horizontally centered, inputs 100% width up to 480 px cap, no horizontal scroll |
+| 13.2.2 | AppShell — first paint | Sidebar collapses to a hamburger; navbar shows role badge + bell only (no side padding gap) |
+| 13.2.3 | Sidebar (opened via hamburger) | Slides in from left as an overlay; taps outside close it; scrollable if the item list is longer than viewport |
+| 13.2.4 | Dashboard KPI tiles | Stack vertically (1 column) on Mobile; 2×2 on Tablet-P |
+| 13.2.5 | Dashboard charts | Charts resize to container; no chart escapes its card |
+| 13.2.6 | Employee list table | Table has a horizontal scroll wrapper (`.table-responsive`); first column (No.) is readable without scroll |
+| 13.2.7 | Project detail tabs | Tab bar wraps to a second row if it overflows; no tab is cut off |
+| 13.2.8 | Assignment modal | Modal fits within the viewport with 16 px margin; scrolls internally if content is tall; footer buttons visible |
+| 13.2.9 | Budget detail with 8+ MA rows | Table scrolls horizontally; sticky header not required (nice-to-have) |
+| 13.2.10 | Expense create with 3 attachments | Thumbnails wrap into a grid; per-thumbnail delete "×" reachable by tap |
+| 13.2.11 | Approval inbox | Row card layout stacks amount + date below the title on Mobile; single-column on Mobile, two-column on Tablet |
+| 13.2.12 | Bell dropdown | Opens as a full-width sheet on Mobile; anchored to the bell on Tablet+ |
+| 13.2.13 | Toast notification | Positioned bottom-center on Mobile, bottom-right on Tablet+; auto-dismisses; readable |
+| 13.2.14 | Preferences page | Two-column checkbox grid collapses to one column on Mobile; save button sticky-bottom on Mobile is nice-to-have |
+| 13.2.15 | Empty state | Icon + text centered in the empty row; not clipped |
+| 13.2.16 | Error state | Error text + retry link visible without horizontal scroll |
+| 13.2.17 | Long employee name (40+ chars) | Truncates with ellipsis; full name available on tap/hover (title attribute) |
+| 13.2.18 | Big money (Rp 1.250.000.000) | Renders on one line inside its cell OR wraps cleanly; no overflow into next column |
+
+### 13.3 Interaction checklist
+
+| # | Test | ✅ Expected |
+|---|---|---|
+| 13.3.1 | Tap a table row on Mobile | Opens detail; no accidental select of adjacent element |
+| 13.3.2 | Swipe scroll a table horizontally | Smooth; no rubber-band clipping |
+| 13.3.3 | Pinch-zoom | Browser default enabled (no meta viewport `user-scalable=no`) — allows accessibility zoom |
+| 13.3.4 | Keyboard opens (Mobile) | Modal / form scrolls so the active input stays visible |
+| 13.3.5 | Rotate device portrait ↔ landscape | Layout re-flows in ≤ 300 ms without visual jank |
+
+### 13.4 Known limits
+
+- Google Apps Script HtmlService cannot install a service worker or manifest; no PWA / offline / add-to-home for Phase 1.
+- CSP is Google-controlled; custom `meta[http-equiv="Content-Security-Policy"]` tags are stripped.
+- Some enterprise MDMs prevent iframe embedding; if a user reports "blank screen on mobile" and dev-tools shows an X-Frame-Options block, escalate to their IT.
+
+Any failing row here is a follow-up ticket, not a ship-blocker unless it
+prevents completing a business-critical flow on the majority target
+(Tablet-P — the assumed deploy target for site supervisors).
+
+---
+
+## 14. Regression sign-off
 
 Before tagging a release, an owner initials every row:
 
@@ -359,6 +435,7 @@ Before tagging a release, an owner initials every row:
 | 10. Notifications | | | |
 | 11. Backup & Perf | | | |
 | 12. Cross-cutting UX | | | |
+| 13. Responsive & cross-device | | | |
 
 A P0 in any 🔒 row blocks the release. A P1 in any ⚠️ row is a follow-up
 ticket but does not block.

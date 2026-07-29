@@ -608,13 +608,40 @@ Deliverables:
   (b) Audit-log every `PERMISSION_DENIED` centrally in Router.api.
   Four P2 items filed for Phase 2 kickoff.
 
-###### 12.9.β2 Phase 1g-β2 — User manual + responsive checklist + UAT (upcoming)
+###### 12.9.β2 Phase 1g-β2 — User manual + responsive checklist + UAT + P1 fixes ✅ DONE
 
-Tasks:
-- [ ] User manual per role (Markdown, `docs/09-user-manual.md`)
-- [ ] Responsive test checklist (mobile + tablet, `docs/07` appendix or new file)
-- [ ] UAT template — feedback form + tracking spreadsheet outline
-- [ ] Optional: address the two P1 items from the security audit
+Deliverables:
+- `docs/09-user-manual.md` — sectioned per-role manual (Common concepts,
+  Admin, Director, PM, Finance, Employee, Troubleshooting/FAQ). Walks
+  through provisioning, dashboards, approval flows, expense submission,
+  reminders, and edge cases. Uses the LA ITPS branding and the current
+  support email.
+- `docs/07` §13 — Responsive & cross-device checklist (viewport matrix
+  Mobile-S through Desktop-L, layout + interaction sub-tables, known
+  Apps Script HtmlService limits). Sign-off matrix row added.
+- `docs/10-uat-template.md` — UAT plan-on-one-page, participant roster,
+  top-8 dry-run scripts per role (Director/PM/Finance/Employee),
+  structured feedback form (Q1–Q8 + open-ended + NPS), bug/issue log
+  schema, tracking spreadsheet schema (Roster / Feedback / Bugs /
+  Metrics tabs), retro agenda, and post-UAT sign-off gate.
+- **P1 security-audit fixes** (folded in per user's decision):
+  - `10.3.7` — `ExpenseValidator._mimeRule()` gates attachments to
+    `application/pdf` + `image/*` on both list-based and single-upload
+    paths.
+  - `10.5.3` — `Router._auditPermissionDeniedSafe()` centrally audits
+    every `PERMISSION_DENIED` in the RPC catch-block; wrapped so audit
+    failure never masks the real 4xx to the client.
+  - `10.4.4` re-verified as PASS (auto-mask was already in place via
+    `AuditService.SENSITIVE_KEYS`; original audit was overcautious).
+- `docs/08` updated: final tally **45 PASS / 7 PARTIAL / 0 FAIL / 4 N/A**.
+  Zero ship-blockers; three P2 items filed for Phase 2 kickoff.
+
+Phase 1 is now MVP-complete: install, seed, auth+RBAC, employee, client,
+project + milestones, assignment engine, budget + expense with dynamic
+approval-chain thresholds, role-aware dashboards, in-app + email
+notifications + preferences + reminders, daily backup, performance
+harness, UX polish, and a full documentation set covering setup, E2E
+tests, security audit, user manual, and UAT template.
 
 ### 12.10 Phase 2 — Nice-to-Have (Weeks 15–20)
 
