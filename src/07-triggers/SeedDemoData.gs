@@ -936,6 +936,253 @@ const SeedDemoData = (function () {
       '; realized applied=' + realized);
   }
 
+  // ---------- Cash advances (Phase 2b) ----------
+  //
+  // 5 sample cash advances covering a spread of states so the list view
+  // and detail actions have real data to demo:
+  //   1. Draft (owner)         — waiting to submit
+  //   2. PendingFinance        — awaiting Finance approval
+  //   3. Approved              — Finance can disburse
+  //   4. Disbursed             — employee holding money, will settle
+  //   5. Settled (clean match) — closed
+  //
+  // Idempotent: dedupes on (projectId, budgetDetailId, requesterId,
+  // amount, expectedSettlementDate).
+
+  const CASH_ADVANCES = [
+    {
+      projectName: 'Sinar Jaya HQ Tower',
+      fiscalYear: 2026,
+      categoryCode: 'TRAVEL',
+      requesterEmail: 'gita.rahayu@acme.example',
+      amount: 1500000, // below PM threshold — Finance only
+      expectedDaysOut: 14,
+      purpose: 'Client-side survey travel for foundation kickoff meeting.',
+      status: 'Draft',
+    },
+    {
+      projectName: 'Sinar Jaya HQ Tower',
+      fiscalYear: 2026,
+      categoryCode: 'TRAVEL',
+      requesterEmail: 'hendra.lesmana@acme.example',
+      amount: 4000000, // above PM threshold (2M) — PM → Finance
+      expectedDaysOut: 10,
+      purpose: 'Travel + per-diem for 3-day site survey in Bekasi.',
+      status: 'PendingFinance',
+    },
+    {
+      projectName: 'Sinar Jaya HQ Tower',
+      fiscalYear: 2026,
+      categoryCode: 'EQUIPMENT',
+      requesterEmail: 'fajar.nugroho@acme.example',
+      amount: 8000000, // PM → Finance
+      expectedDaysOut: 7,
+      purpose: 'Cash purchase of specialty formwork accessories from local supplier.',
+      status: 'Approved',
+    },
+    {
+      projectName: 'Sinar Jaya HQ Tower',
+      fiscalYear: 2026,
+      categoryCode: 'TRAVEL',
+      requesterEmail: 'budi.santoso@acme.example',
+      amount: 25000000, // above Director threshold — full chain
+      expectedDaysOut: -3, // OVERDUE demo
+      purpose: 'Regional coordination trip; multi-city itinerary.',
+      status: 'Disbursed',
+      paymentMethod: 'Transfer',
+      paymentReference: 'CA-TRF-SEED-001',
+    },
+    {
+      projectName: 'Sinar Jaya HQ Tower',
+      fiscalYear: 2026,
+      categoryCode: 'TOOLS',
+      requesterEmail: 'citra.dewi@acme.example',
+      amount: 2500000,
+      expectedDaysOut: -14,
+      purpose: 'Small-tools cash box top-up.',
+      status: 'Settled',
+      actualAmount: 2500000, // exact match — clean settle
+      paymentMethod: 'Cash',
+      paymentReference: 'CA-CASH-SEED-002',
+    },
+  ];
+
+  function seedCashAdvances() {
+    console.log('--- Seeding cash advances ---');
+    try {
+      OnInstall.migrateCashAdvance();
+    } catch (e) {
+      console.warn('Cash advance migration failed: ' + String(e && e.message || e));
+    }
+
+    let inserted = 0, skipped = 0, disbursedApplied = 0, settledApplied = 0;
+
+    LockHelper.withLock(function () {
+      CASH_ADVANCES.forEach(function (spec) {
+        const proj = ProjectRepository.findAll().find(function (p) {
+          return p.name === spec.projectName;
+        });
+        if (!proj) { console.warn('Skipping CA — project not found: ' + spec.projectName); skipped++; return; }
+        const budget = BudgetRepository.findByProjectAndYear(proj.id, spec.fiscalYear);
+        if (!budget) { console.warn('Skipping CA — budget not found'); skipped++; return; }
+        const cat = BudgetCategoryRepository.findByCode(spec.categoryCode);
+        if (!cat) { console.warn('Skipping CA — category not found: ' + spec.categoryCode); skipped++; return; }
+        const detail = BudgetDetailRepository.findByBudget(budget.id).find(function (d) {
+          return d.categoryId === cat.id;
+        });
+        if (!detail) { console.warn('Skipping CA — MA line not found'); skipped++; return; }
+
+        const requester = UserRepository.findByEmail(spec.requesterEmail);
+        const requesterId = (requester && requester.id) || 'system';
+
+        // Compute expectedSettlementDate as today + expectedDaysOut.
+        const now = new Date();
+        const expected = new Date(now.getTime() + (Number(spec.expectedDaysOut) || 0) * 86400000);
+        const expectedIso = expected.toISOString().substring(0, 10);
+
+        // Idempotency dedupe.
+        const dupe = CashAdvanceRepository.findByRequester(requesterId).find(function (a) {
+          return a.projectId === proj.id
+            && a.budgetDetailId === detail.id
+            && Math.abs((Number(a.amount) || 0) - (Number(spec.amount) || 0)) < 0.01
+            && String(a.expectedSettlementDate).slice(0, 10) === expectedIso;
+        });
+        if (dupe) { skipped++; return; }
+
+        const nowIso = DateUtil.nowIso();
+        const record = {
+          advanceNumber: IdGenerator.nextSequential('CASH_ADVANCE', 'CA-{year}-{seq:4}'),
+          projectId: proj.id,
+          budgetId: budget.id,
+          budgetDetailId: detail.id,
+          categoryId: detail.categoryId,
+          maCode: detail.maCode || '',
+          requesterId: requesterId,
+          amount: Number(spec.amount) || 0,
+          currency: Config.DEFAULT_CURRENCY || 'IDR',
+          purpose: spec.purpose || '',
+          expectedSettlementDate: expectedIso,
+          status: 'Draft',
+          approvalChain: '',
+          notes: '',
+        };
+
+        // For non-Draft rows synthesize a walked-forward chain.
+        if (spec.status !== 'Draft') {
+          record.submittedAt = nowIso;
+          const chain = ApprovalService.buildCashAdvanceChain({
+            amount: record.amount,
+            projectId: record.projectId,
+          }, requesterId);
+
+          let targetIdx = 0;
+          switch (spec.status) {
+            case 'PendingPM': targetIdx = 0; break;
+            case 'PendingFinance':
+              targetIdx = chain.steps.findIndex(function (s) { return s.role === 'FINANCE'; });
+              if (targetIdx < 0) targetIdx = 0;
+              break;
+            case 'PendingDirector':
+              targetIdx = chain.steps.findIndex(function (s) { return s.role === 'DIRECTOR'; });
+              if (targetIdx < 0) targetIdx = 0;
+              break;
+            case 'Approved':
+            case 'Disbursed':
+            case 'Settled':
+              targetIdx = chain.steps.length;
+              break;
+            case 'Rejected':
+              targetIdx = chain.currentIndex;
+              break;
+          }
+
+          while (chain.currentIndex < targetIdx && chain.currentIndex < chain.steps.length) {
+            const step = chain.steps[chain.currentIndex];
+            if (step.status === 'pending') {
+              step.status = 'approved';
+              step.actorId = 'system';
+              step.actorLabel = 'seeded';
+              step.actedAt = nowIso;
+              step.note = 'Seeded approval';
+            }
+            chain.currentIndex++;
+          }
+          if (chain.currentIndex >= chain.steps.length) {
+            chain.terminal = true;
+            chain.terminalReason = 'approved';
+          }
+          record.approvalChain = ApprovalService.serialize(chain);
+
+          if (chain.terminal && chain.terminalReason === 'approved') {
+            record.approvedBy = 'system';
+            record.approvedAt = nowIso;
+            record.status = 'Approved';
+          } else {
+            record.status = spec.status;
+          }
+        }
+
+        const insertedRec = CashAdvanceRepository.insert(record, SYSTEM_CTX);
+        inserted++;
+
+        // For Disbursed / Settled walk further so the demo shows realistic
+        // downstream state (payment method, outstanding, settlement math).
+        if (spec.status === 'Disbursed' || spec.status === 'Settled') {
+          CashAdvanceRepository.update(insertedRec.id, {
+            status: 'Disbursed',
+            disbursedBy: 'system',
+            disbursedAt: nowIso,
+            paymentMethod: spec.paymentMethod || 'Transfer',
+            paymentReference: spec.paymentReference || '',
+          }, SYSTEM_CTX);
+
+          // Reserve outstanding.
+          const freshDetail = BudgetDetailRepository.findById(detail.id);
+          const outstanding = (Number(freshDetail.outstandingAdvanceAmount) || 0) + insertedRec.amount;
+          BudgetDetailRepository.update(detail.id, {
+            outstandingAdvanceAmount: outstanding,
+          }, SYSTEM_CTX);
+          disbursedApplied++;
+
+          if (spec.status === 'Settled') {
+            const actual = Number(spec.actualAmount) || insertedRec.amount;
+            const excess = Math.max(0, insertedRec.amount - actual);
+            const shortAmt = Math.max(0, actual - insertedRec.amount);
+            CashAdvanceRepository.update(insertedRec.id, {
+              status: 'Settled',
+              settlementSubmittedAt: nowIso,
+              settlementActualAmount: actual,
+              settlementExcessAmount: excess,
+              settlementShortAmount: shortAmt,
+              settledBy: 'system',
+              settledAt: nowIso,
+            }, SYSTEM_CTX);
+
+            // Release outstanding + apply realized (capped at advance).
+            const bd2 = BudgetDetailRepository.findById(detail.id);
+            const newOut = Math.max(0, (Number(bd2.outstandingAdvanceAmount) || 0) - insertedRec.amount);
+            const realizedDelta = Math.min(actual, insertedRec.amount);
+            const newRealized = (Number(bd2.realizedAmount) || 0) + realizedDelta;
+            const planned = Number(bd2.plannedAmount) || 0;
+            BudgetDetailRepository.update(detail.id, {
+              outstandingAdvanceAmount: newOut,
+              realizedAmount: newRealized,
+              remainingAmount: planned - newRealized,
+            }, SYSTEM_CTX);
+            const freshBudget = BudgetRepository.findById(budget.id);
+            BudgetRepository.update(budget.id, {
+              totalRealized: (Number(freshBudget.totalRealized) || 0) + realizedDelta,
+            }, SYSTEM_CTX);
+            settledApplied++;
+          }
+        }
+      });
+    });
+
+    console.log('Cash advances inserted=' + inserted + ' skipped=' + skipped +
+      '; disbursed=' + disbursedApplied + ' settled=' + settledApplied);
+  }
+
   // ---------- Demo login accounts ----------
   //
   // Creates one User row per role code so you can log in as each
@@ -1154,6 +1401,7 @@ const SeedDemoData = (function () {
     seedAssignments();
     seedBudgets();
     seedExpenses();
+    seedCashAdvances();
     seedDemoUsers();
     seedNotifications();
     console.log('==========================================================');
@@ -1170,6 +1418,7 @@ const SeedDemoData = (function () {
     seedAssignments: seedAssignments,
     seedBudgets: seedBudgets,
     seedExpenses: seedExpenses,
+    seedCashAdvances: seedCashAdvances,
     seedDemoUsers: seedDemoUsers,
     seedNotifications: seedNotifications,
     seedAll: seedAll,
@@ -1206,6 +1455,10 @@ function seedDemoBudgets() {
 
 function seedDemoExpenses() {
   return SeedDemoData.seedExpenses();
+}
+
+function seedDemoCashAdvances() {
+  return SeedDemoData.seedCashAdvances();
 }
 
 function seedDemoUsers() {

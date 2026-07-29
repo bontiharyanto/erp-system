@@ -22,6 +22,8 @@ const SHEETS = Object.freeze({
   BUDGET_DETAILS: 'BudgetDetails',
   EXPENSES: 'Expenses',
   EXPENSE_ATTACHMENTS: 'ExpenseAttachments',
+  CASH_ADVANCES: 'CashAdvances',
+  CASH_ADVANCE_ATTACHMENTS: 'CashAdvanceAttachments',
   NOTIFICATIONS: 'Notifications',
   USER_PREFERENCES: 'UserPreferences',
   AUDIT_LOGS: 'AuditLogs',
@@ -46,6 +48,8 @@ const ID_PREFIX = Object.freeze({
   BUDGET_DETAIL: 'BDL',
   EXPENSE: 'EXP',
   EXPENSE_ATTACHMENT: 'EXA',
+  CASH_ADVANCE: 'CA',
+  CASH_ADVANCE_ATTACHMENT: 'CAA',
   NOTIFICATION: 'NTF',
   USER_PREFERENCE: 'PRF',
   AUDIT_LOG: 'LOG',
@@ -84,6 +88,7 @@ const REGEX = Object.freeze({
   EMPLOYEE_NUMBER: /^EMP-\d{4}-\d{4,}$/,
   CLIENT_CODE: /^CLI-\d{4,}$/,
   EXPENSE_NUMBER: /^EXP-\d{4}-\d{4,}$/,
+  CASH_ADVANCE_NUMBER: /^CA-\d{4}-\d{4,}$/,
 });
 
 /** Public actions that skip session authentication. */

@@ -111,6 +111,35 @@ const PAYMENT_METHOD = Object.freeze({
   CORPORATE_CARD: 'CorporateCard',
 });
 
+/**
+ * Cash Advance state machine (Phase 2b).
+ *
+ *   Draft ──submit──▶ PendingPM ──approve──▶ PendingFinance ──approve──▶ PendingDirector ──approve──▶ Approved
+ *     │ (PM / Director steps skipped when the amount doesn't cross their thresholds)
+ *     │
+ *     │  reject at any step ─────▶ Rejected ──▶ Draft (revise + resubmit)
+ *     │
+ *   Approved ──disburse (Finance)──▶ Disbursed
+ *                                      │
+ *                                      │ employee submits settlement (receipts + actualAmount)
+ *                                      ▼
+ *                                PendingSettlement ──finalize (Finance)──▶ Settled
+ *
+ *   Disbursed + past expectedSettlementDate = "overdue" (derived flag, not a
+ *   distinct status). ReminderService pings requester + PM until settled.
+ */
+const CASH_ADVANCE_STATUS = Object.freeze({
+  DRAFT: 'Draft',
+  PENDING_PM: 'PendingPM',
+  PENDING_FINANCE: 'PendingFinance',
+  PENDING_DIRECTOR: 'PendingDirector',
+  APPROVED: 'Approved',
+  REJECTED: 'Rejected',
+  DISBURSED: 'Disbursed',
+  PENDING_SETTLEMENT: 'PendingSettlement',
+  SETTLED: 'Settled',
+});
+
 const ISSUE_STATUS = Object.freeze({
   OPEN: 'Open',
   IN_PROGRESS: 'InProgress',
@@ -123,6 +152,7 @@ const NOTIFICATION_CATEGORY = Object.freeze({
   APPROVAL: 'Approval',
   MILESTONE: 'Milestone',
   BUDGET: 'Budget',
+  CASH_ADVANCE: 'CashAdvance',
   ISSUE: 'Issue',
   SYSTEM: 'System',
 });
@@ -144,6 +174,15 @@ const NOTIFICATION_TYPE = Object.freeze({
   BUDGET_STEP_PENDING: 'BudgetStepPending',
   BUDGET_APPROVED: 'BudgetApproved',
   BUDGET_REJECTED: 'BudgetRejected',
+  // Approvals + lifecycle — cash advances (Phase 2b)
+  CASH_ADVANCE_SUBMITTED: 'CashAdvanceSubmitted',
+  CASH_ADVANCE_STEP_PENDING: 'CashAdvanceStepPending',
+  CASH_ADVANCE_APPROVED: 'CashAdvanceApproved',
+  CASH_ADVANCE_REJECTED: 'CashAdvanceRejected',
+  CASH_ADVANCE_DISBURSED: 'CashAdvanceDisbursed',
+  CASH_ADVANCE_SETTLEMENT_SUBMITTED: 'CashAdvanceSettlementSubmitted',
+  CASH_ADVANCE_SETTLED: 'CashAdvanceSettled',
+  CASH_ADVANCE_OVERDUE: 'CashAdvanceOverdue',
   // Reminders — Phase 1f-β2
   MILESTONE_UPCOMING: 'MilestoneUpcoming',   // H-3 / H-1 / day-of
   MILESTONE_OVERDUE: 'MilestoneOverdue',      // any day past due
@@ -168,6 +207,8 @@ const AUDIT_ACTION = Object.freeze({
   LOGOUT: 'LOGOUT',
   APPROVE: 'APPROVE',
   REJECT: 'REJECT',
+  DISBURSE: 'DISBURSE',
+  SETTLE: 'SETTLE',
   PASSWORD_CHANGE: 'PASSWORD_CHANGE',
   PASSWORD_RESET: 'PASSWORD_RESET',
   PERMISSION_DENIED: 'PERMISSION_DENIED',
@@ -185,6 +226,7 @@ const AUDIT_MODULE = Object.freeze({
   ASSIGNMENT: 'assignment',
   BUDGET: 'budget',
   EXPENSE: 'expense',
+  CASH_ADVANCE: 'cashAdvance',
   ISSUE: 'issue',
   SETTING: 'setting',
 });
@@ -204,6 +246,7 @@ const ENUMS = Object.freeze({
   BUDGET_STATUS,
   EXPENSE_STATUS,
   PAYMENT_METHOD,
+  CASH_ADVANCE_STATUS,
   ISSUE_STATUS,
   NOTIFICATION_CATEGORY,
   NOTIFICATION_TYPE,

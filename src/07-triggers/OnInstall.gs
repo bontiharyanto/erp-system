@@ -77,7 +77,9 @@ const OnInstall = (function () {
     ],
     [SHEETS.BUDGET_DETAILS]: [
       'id', 'budgetId', 'categoryId', 'maCode',
-      'plannedAmount', 'realizedAmount', 'remainingAmount', 'notes',
+      'plannedAmount', 'realizedAmount', 'remainingAmount',
+      'outstandingAdvanceAmount', // Phase 2b — disbursed cash advances awaiting settle
+      'notes',
     ],
     [SHEETS.EXPENSES]: [
       'id', 'expenseNumber',
@@ -94,6 +96,32 @@ const OnInstall = (function () {
     ],
     [SHEETS.EXPENSE_ATTACHMENTS]: [
       'id', 'expenseId',
+      'driveFileId', 'filename', 'mimeType', 'sizeBytes', 'thumbnailUrl',
+      'uploadedBy', 'uploadedAt',
+    ],
+
+    // Phase 2b — Cash advances (advance-before-spend workflow).
+    // Shares approval-chain shape with expenses so ApprovalService can
+    // route both. Settlement fields fill in after Disbursed.
+    [SHEETS.CASH_ADVANCES]: [
+      'id', 'advanceNumber',
+      'projectId', 'budgetId', 'budgetDetailId', 'categoryId', 'maCode',
+      'requesterId',
+      'amount', 'currency',
+      'purpose', 'expectedSettlementDate',
+      'status', 'approvalChain',
+      'submittedAt',
+      'approvedBy', 'approvedAt',
+      'rejectedBy', 'rejectedAt', 'rejectReason',
+      'disbursedBy', 'disbursedAt', 'paymentMethod', 'paymentReference',
+      'settlementSubmittedAt',
+      'settlementActualAmount', 'settlementExcessAmount', 'settlementShortAmount',
+      'settledBy', 'settledAt',
+      'linkedExpenseId',
+      'notes',
+    ],
+    [SHEETS.CASH_ADVANCE_ATTACHMENTS]: [
+      'id', 'cashAdvanceId',
       'driveFileId', 'filename', 'mimeType', 'sizeBytes', 'thumbnailUrl',
       'uploadedBy', 'uploadedAt',
     ],
@@ -1022,6 +1050,39 @@ const OnInstall = (function () {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // migrateCashAdvance — Phase 2b retrofit
+  //
+  // Ensures the two CashAdvance sheets exist and that BudgetDetails has the
+  // new `outstandingAdvanceAmount` column. Idempotent — safe to run on a
+  // fresh workspace (nothing to migrate) or on an existing workspace that
+  // pre-dates Phase 2b (creates sheets + backfills columns).
+  //
+  // No row-level data mutation is performed: existing budgets/expenses
+  // don't need touching, and there are no CashAdvance rows yet to migrate.
+  // -------------------------------------------------------------------------
+  function migrateCashAdvance() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.CASH_ADVANCES, [], result);
+    _ensureSheet(ss, SHEETS.CASH_ADVANCE_ATTACHMENTS, [], result);
+
+    // Backfill BudgetDetails with the new outstanding-advance column so
+    // BudgetService can compute MA remaining correctly on old workspaces.
+    _ensureColumns(ss, SHEETS.BUDGET_DETAILS, ['outstandingAdvanceAmount'], result);
+
+    console.log('CashAdvance migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
   return {
     setupSpreadsheet: setupSpreadsheet,
     setupDriveRoot: setupDriveRoot,
@@ -1037,6 +1098,7 @@ const OnInstall = (function () {
     migrateExpenseSheets: migrateExpenseSheets,
     migrateApprovalChain: migrateApprovalChain,
     migrateNotifications: migrateNotifications,
+    migrateCashAdvance: migrateCashAdvance,
     installNotificationTriggers: installNotificationTriggers,
     uninstallNotificationTriggers: uninstallNotificationTriggers,
     installBackupTrigger: installBackupTrigger,
@@ -1116,6 +1178,10 @@ function uninstallNotificationTriggers() {
 
 function migrateApprovalChain() {
   return OnInstall.migrateApprovalChain();
+}
+
+function migrateCashAdvance() {
+  return OnInstall.migrateCashAdvance();
 }
 
 function installBackupTrigger() {

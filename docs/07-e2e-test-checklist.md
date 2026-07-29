@@ -234,6 +234,69 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 
 ---
 
+## 7B. Cash Advance (Phase 2b)
+
+### 7B.1 Request + draft
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7B.1.1 | Cash advances → New → pick project + MA | Form pre-populates category + maCode + shows remaining vs outstanding advances |
+| 7B.1.2 | Amount = 0 | Validation error (min IDR 0.01) |
+| 7B.1.3 | Purpose < 5 chars | Validation error |
+| 7B.1.4 | expectedSettlementDate in the past | Validation error at submit time |
+| 7B.1.5 | Save draft | Status = Draft; advance appears in list with edit / delete |
+
+### 7B.2 Approval chain thresholds
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7B.2.1 | Submit advance IDR 1M | Chain = `[Finance]` (below PM threshold 2M) |
+| 7B.2.2 | Submit advance IDR 10M | Chain = `[PM, Finance]` |
+| 7B.2.3 | Submit advance IDR 50M | Chain = `[PM, Finance, Director]` |
+| 7B.2.4 | Submit advance where requester IS the PM | PM step auto-approved with note "self-approved (PM = requester)" |
+
+### 7B.3 Approve / reject
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7B.3.1 | PM approves 10M advance | Status → PendingFinance; requester + Finance get notification |
+| 7B.3.2 | Finance rejects with reason | Status → Rejected; chain frozen; requester gets notification |
+| 7B.3.3 | Requester revises rejected advance | Status → Draft; can re-submit |
+
+### 7B.4 Disburse
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7B.4.1 | After final approval, Finance clicks "Disburse" with payment method + reference | Status → Disbursed; `BudgetDetails.outstandingAdvanceAmount` +amount; requester notified |
+| 7B.4.2 | Disburse without payment method | Validation error |
+| 7B.4.3 | 🔒 As non-Finance, try `cashAdvance.disburse` | `PERMISSION_DENIED` |
+
+### 7B.5 Settlement (exact / underspend)
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7B.5.1 | Requester uploads settlement receipt PDF | File in Drive, thumbnail visible |
+| 7B.5.2 | Requester submits settlement with `actualAmount = amount` | Status → PendingSettlement |
+| 7B.5.3 | Requester submits settlement with `actualAmount < amount` | `settlementExcessAmount` shows surplus to return |
+| 7B.5.4 | Finance finalizes | Status → Settled; `outstandingAdvanceAmount` −amount; `realizedAmount` +min(actual, amount) |
+
+### 7B.6 Settlement (overspend → auto-reimbursement)
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7B.6.1 | Requester submits settlement with `actualAmount > amount` | `settlementShortAmount` = actual − amount |
+| 7B.6.2 | Finance finalizes | Status → Settled; a new Expense (Draft, status = Draft) is auto-created with linked receipt refs; `Expenses.cashAdvanceId` = advance id; `CashAdvances.linkedExpenseId` = new expense id |
+| 7B.6.3 | Requester goes to Expenses → sees auto-drafted reimbursement | Can submit through the normal expense approval chain |
+
+### 7B.7 Overdue reminder
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7B.7.1 | Create + disburse an advance; set `expectedSettlementDate` = yesterday (test seed) | Advance appears in Finance "Overdue" list |
+| 7B.7.2 | Run `ReminderService.runDailyReminders()` manually | `CASH_ADVANCE_OVERDUE` notification fired to requester + project PMs; not re-fired if run again same day |
+
+### 7B.8 Attachments hygiene
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7B.8.1 | Attach `.exe` receipt | Rejected (MIME allow-list) |
+| 7B.8.2 | Attach 60 MB file | Rejected (max 25 MB default) |
+| 7B.8.3 | Attach 21st receipt | Rejected (max 20 per advance) |
+
+---
+
 ## 8. Approval Inbox
 
 | # | Step | ✅ Expected |
@@ -241,7 +304,7 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 | 8.1 | Login as Finance → Approvals nav | Inbox lists all items where current step = user's role |
 | 8.2 | Click item → opens detail modal with approve/reject buttons | Both actions work; row leaves inbox |
 | 8.3 | Bell badge shows unread count | Updates on refresh |
-| 8.4 | Filter by module (Budget vs Expense) | Correct subset shown |
+| 8.4 | Filter by module (Budget vs Expense vs Cash Advance) | Correct subset shown |
 | 8.5 | Empty state | "Nothing to approve" with inbox icon |
 
 ---
@@ -266,16 +329,18 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 ### 9.3 Finance
 | # | Step | ✅ Expected |
 |---|---|---|
-| 9.3.1 | Login as Finance | KPIs: pending approvals, cash out this month, YTD expense |
+| 9.3.1 | Login as Finance | KPIs: pending approvals, cash out this month, YTD expense, outstanding cash advances, advances-ready-to-disburse |
 | 9.3.2 | Chart: expense by category | Renders |
 | 9.3.3 | Table: pending expenses | Rows |
+| 9.3.4 | Table: outstanding cash advances (Phase 2b) | Rows with days-since-disburse + overdue badge for advances past `expectedSettlementDate` |
 
 ### 9.4 Employee
 | # | Step | ✅ Expected |
 |---|---|---|
-| 9.4.1 | Login as Employee | KPIs: my active assignments, my utilization, my pending expenses |
+| 9.4.1 | Login as Employee | KPIs: my active assignments, my utilization, my pending expenses, my cash advances open |
 | 9.4.2 | Table: my current assignments | Shows only own |
-| 9.4.3 | 🔒 No pending-approvals tile shown (Employee has no approval scope) |
+| 9.4.3 | Table: my cash advances awaiting settlement (Phase 2b) | Rows with expected-settlement date + overdue flag |
+| 9.4.4 | 🔒 No pending-approvals tile shown (Employee has no approval scope) |
 
 ---
 

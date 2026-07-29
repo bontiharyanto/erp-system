@@ -51,12 +51,18 @@ const Config = Object.freeze({
    * Budget chain: single-step Finance; when totalPlanned exceeds
    * BUDGET_DIRECTOR_THRESHOLD it becomes Finance → Director.
    *
+   * Cash advance chain (Phase 2b) mirrors the Expense shape but with
+   * intentionally lower thresholds — advances are money moving OUT of the
+   * company before a receipt is on hand, so we err toward more approvers.
+   *
    * Chosen profile: CONSERVATIVE.
    */
   APPROVAL: {
     EXPENSE_PM_THRESHOLD: 5000000,       // IDR 5,000,000
     EXPENSE_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
     BUDGET_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
+    CASH_ADVANCE_PM_THRESHOLD: 2000000,       // IDR 2,000,000
+    CASH_ADVANCE_DIRECTOR_THRESHOLD: 20000000, // IDR 20,000,000
   },
 
   /** Password hashing parameters. */
@@ -171,6 +177,7 @@ const Config = Object.freeze({
     ASSIGNMENT: true,
     BUDGET: true,
     EXPENSE: true,
+    CASH_ADVANCE: true, // Phase 2b
     DASHBOARD: true,
     NOTIFICATION: true,
     ISSUES: false, // Phase 2

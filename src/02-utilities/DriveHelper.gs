@@ -78,6 +78,25 @@ const DriveHelper = (function () {
   }
 
   /**
+   * Per-cash-advance receipt folder. Settlement uploads land under
+   * `<project>/cash-advances/<CA number>/`. Falls back to a top-level
+   * `orphan-cash-advances/` folder when the project folder is missing.
+   *
+   * @param {GoogleAppsScript.Drive.Folder|null} projectFolder
+   * @param {string} advanceNumber e.g. "CA-2026-0001"
+   */
+  function ensureCashAdvanceFolder(projectFolder, advanceNumber) {
+    let parent;
+    if (projectFolder) {
+      parent = getOrCreateChild(projectFolder, 'cash-advances');
+    } else {
+      const root = getDriveRoot();
+      parent = getOrCreateChild(root, 'orphan-cash-advances');
+    }
+    return getOrCreateChild(parent, advanceNumber);
+  }
+
+  /**
    * Upload a receipt file from a base64-encoded payload. Meant to be
    * called from an RPC handler; the browser encodes File objects with
    * FileReader before shipping them over `google.script.run`.
@@ -136,6 +155,7 @@ const DriveHelper = (function () {
     createClientFolder: createClientFolder,
     createEmployeeFolder: createEmployeeFolder,
     ensureExpenseFolder: ensureExpenseFolder,
+    ensureCashAdvanceFolder: ensureCashAdvanceFolder,
     uploadBase64: uploadBase64,
     trashFile: trashFile,
     getFile: getFile,

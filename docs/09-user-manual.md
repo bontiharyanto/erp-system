@@ -141,8 +141,9 @@ and expenses.
 Four KPI tiles at the top:
 - **Total contract value** — sum of active project contracts
 - **Active projects** — count in `Active` status
-- **Pending approvals** — items awaiting **your** action
+- **Pending approvals** — items awaiting **your** action (includes cash advances ≥ IDR 20 M since Phase 2b)
 - **Monthly burn** — current-month realized expense
+- **Outstanding cash advances** — total disbursed-not-settled (Phase 2b)
 
 Below that:
 - **Projects by status** donut
@@ -173,7 +174,23 @@ expense pushes the MA over the planned budget — that's a soft warning, not
 a block. Use judgment: an approved expense over MA will be included in the
 budget's realization total but reported as variance.
 
-### 3.4 Reviewing dashboards without approving
+### 3.4 Approving cash advances (Phase 2b)
+
+Advances ≥ `Config.APPROVAL.CASH_ADVANCE_DIRECTOR_THRESHOLD` (default
+**IDR 20 M**) arrive at your inbox after PM and Finance have approved.
+Because you're gating money leaving the company *before* receipts
+exist, spend an extra beat on:
+
+- **Purpose** — is it a legitimate business need?
+- **MA remaining vs outstanding advances** — is this stacking on top of
+  other advances on the same MA?
+- **Expected settlement date** — is it soon enough that you'll actually
+  see receipts back?
+
+Approve or reject with reason. Rejected advances are stopped cold — the
+requester will need to revise and resubmit.
+
+### 3.5 Reviewing dashboards without approving
 
 Everything visible on the dashboard is **read-only** from the Director
 seat except the approvals module — you cannot edit projects or employees.
@@ -255,6 +272,27 @@ PM step auto-approves with an audit note "self-approved (PM = requester)"
 and the chain advances directly to Finance. This is by design so you don't
 approve your own request twice.
 
+### 4.7 Approving cash advances (Phase 2b)
+
+Cash advances have their own (lower) thresholds because they move money
+*before* receipts exist:
+
+| Amount | Chain |
+|---|---|
+| < IDR 2 M | Finance only |
+| IDR 2 – 20 M | **PM** → Finance |
+| ≥ IDR 20 M | **PM** → Finance → Director |
+
+For advances IDR 2 – 20 M in your project you're the first approver.
+Sidebar → **Approvals** → filter *Cash advance*. Same self-approval rule
+applies. Look at:
+- Requester + purpose
+- MA line + its **outstanding advances** balance (shown next to remaining)
+- `expectedSettlementDate` — is it realistic?
+
+If the advance overlaps a soon-to-close project, reject with reason
+instead of approving.
+
 ---
 
 ## 5. Finance manual
@@ -264,12 +302,16 @@ one who marks bills paid.
 
 ### 5.1 Your dashboard
 
-- **Pending approvals** — items waiting on Finance (includes budgets and
-  expenses)
+- **Pending approvals** — items waiting on Finance (includes budgets,
+  expenses, cash advances)
 - **Cash out this month** — realized expense sum, current month
 - **YTD expense** — realized sum, current fiscal year
+- **Outstanding cash advances** — sum of disbursed-not-settled (Phase 2b)
+- **Advances ready to disburse** — approved-but-not-disbursed
+- **Advances ready for settlement** — settlement submitted, awaiting Finance finalize
 - **Expense by category** donut
 - **Pending expenses** table
+- **Outstanding cash advances** table with overdue flag
 
 ### 5.2 Approving a budget
 
@@ -318,7 +360,57 @@ Rejects always require a reason (≥ 3 chars). The reason is stored in the
 audit trail and shown on the frozen approvalChain view. The requester can
 edit and resubmit.
 
-### 5.6 Reports
+### 5.6 Cash advances (Phase 2b)
+
+Cash advances are money you hand out **before** receipts exist. Every
+advance passes through Finance twice: once at approval, once at
+settlement.
+
+#### 5.6.1 Approving an advance
+
+Sidebar → **Approvals** → filter *Cash advance*. Same thresholds as in
+§ 4.7 (PM 2 M / Director 20 M) apply, only Finance is always in the
+chain. Approve or reject with a reason — the requester + PM are notified.
+
+#### 5.6.2 Disbursing
+
+After the chain approves the advance, its status is `Approved` and it
+shows a **Disburse** button in its detail page:
+
+1. Choose payment method (Transfer / Cash / CorporateCard).
+2. Optional payment reference (bank transaction ID).
+3. Optional actual disbursement date.
+4. Save.
+
+The advance goes to `Disbursed`, `BudgetDetails.outstandingAdvanceAmount`
+for the MA is bumped by the advance amount, and the requester is
+notified. Do **not** disburse cash outside the app and skip this step —
+the MA outstanding accounting depends on it.
+
+#### 5.6.3 Finalizing settlement
+
+When the requester submits their receipts the advance goes to
+`PendingSettlement`. Open the detail:
+
+- **Actual amount** vs **advance amount** — the delta is highlighted.
+- **Receipts** — verify PDFs / images.
+- Click **Finalize settlement**.
+
+Three post-finalize outcomes:
+| Case | System behavior |
+|---|---|
+| actual = advance | Status → `Settled`; MA outstanding −amount; MA realized +amount. |
+| actual < advance | Status → `Settled`; `settlementExcessAmount` recorded for physical return; MA realized += actual. |
+| actual > advance | Status → `Settled`; a new **Expense** is auto-drafted for the overage (linked via `linkedExpenseId`). The employee submits that reimbursement expense through the normal expense flow. |
+
+#### 5.6.4 Overdue
+
+Advances past their `expectedSettlementDate` but still `Disbursed` get a
+daily reminder to the requester and project PMs, and appear in your
+"Outstanding cash advances" table with an overdue badge. Chase these to
+close the loop.
+
+### 5.7 Reports
 
 For reporting, Finance can:
 - Filter Expenses list by date range + status
@@ -360,15 +452,67 @@ get an in-app + email reminder.
 The chain advances automatically based on amount and returns to you as
 each step completes.
 
-### 6.4 Editing / resubmitting
+### 6.4 Requesting a cash advance (Phase 2b)
 
-If your expense is `Rejected`:
-1. Sidebar → **Expenses** → find the row → open
+Use cash advances when you need money **before** you spend — for
+example travel, on-site purchases, or supplier down-payments. If you
+already paid out of pocket, submit a normal Expense (§ 6.3) instead.
+
+1. Sidebar → **Cash advances** → **New**.
+2. Pick a project you're assigned to.
+3. Pick the **MA** — the dropdown shows approved budget lines with
+   remaining balance **and current outstanding advances** on the line.
+4. Enter amount, purpose (≥ 5 chars), and `expectedSettlementDate`
+   (when you plan to return with receipts — must not be in the past).
+5. **Submit**.
+
+The approval chain runs automatically:
+
+| Amount | Chain |
+|---|---|
+| < IDR 2 M | Finance only |
+| IDR 2 – 20 M | PM → Finance |
+| ≥ IDR 20 M | PM → Finance → Director |
+
+You'll get notifications as each step advances.
+
+Once Finance disburses, the advance shows `Disbursed`. You now owe the
+company receipts by `expectedSettlementDate`.
+
+#### 6.4.1 Submitting settlement
+
+When you're back with receipts:
+
+1. Open your advance → **Attach receipts** (PDF or image, up to 20).
+2. Click **Submit settlement**.
+3. Enter your **actual amount spent** (from receipts total).
+4. Save.
+
+The advance goes to `PendingSettlement` for Finance to finalize.
+
+- If your actual ≤ advance, you return the surplus in cash to Finance
+  (they'll reconcile physically; the app records the amount).
+- If your actual > advance, the app **auto-drafts a reimbursement
+  Expense** for the difference and links it to the advance. Sidebar →
+  **Expenses** → find the draft → review + **Submit**; it runs through
+  the normal expense chain.
+
+#### 6.4.2 Overdue
+
+If your `expectedSettlementDate` passes and you haven't submitted
+settlement, you'll get a daily reminder (in-app + email if you have
+approval emails on). Your PM and Finance also see it in their overdue
+list — close it out to avoid nagging.
+
+### 6.6 Editing / resubmitting
+
+If your expense **or cash advance** is `Rejected`:
+1. Sidebar → **Expenses** / **Cash advances** → find the row → open
 2. Read the rejection reason (top of the detail)
 3. **Edit** the fields that were wrong (or attach a better receipt)
 4. **Resubmit** — the chain starts over
 
-### 6.5 Notifications
+### 6.7 Notifications
 
 The bell (top-right) shows updates on:
 - Your expenses moving through approval / rejection / payment

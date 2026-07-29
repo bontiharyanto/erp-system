@@ -673,18 +673,32 @@ Deliverables:
 Audit tally after 2a: **48 PASS / 4 PARTIAL / 0 FAIL / 4 N/A** — all
 remaining PARTIAL items are operational (no code work outstanding).
 
-##### 12.10.b Phase 2b — Project Issues (upcoming)
+##### 12.10.b Phase 2b — Cash Advance workflow ✅ DONE
 
-Prioritas urutan implementasi (remaining features, one PR each):
+Deliverables:
+- **CashAdvance domain**: two new sheets (`CashAdvances`, `CashAdvanceAttachments`) with the same MA-line denormalisation shape as Expenses; new `outstandingAdvanceAmount` column on `BudgetDetails` for advance-aware realization accounting.
+- **State machine**: `Draft → PendingPM → PendingFinance → PendingDirector → Approved → Disbursed → PendingSettlement → Settled` (+ `Rejected`). Overdue is a derived flag, not a stored state.
+- **Approval chain**: `ApprovalService.buildCashAdvanceChain()` mirrors the expense engine with intentionally lower thresholds (PM = IDR 2M, Director = IDR 20M) since advances move money out before receipts are on hand.
+- **Settlement math**: `submitSettlement` records requester's actual spend; `finalizeSettlement` releases the MA outstanding reservation, applies realized (capped at the advance amount), and auto-drafts a linked reimbursement `Expense` when actual > advance so the employee can reclaim the overage through the normal expense flow.
+- **Notifications**: 8 new event types (submit / step / approve / reject / disburse / settlement submit / settle / overdue), fanning out via the existing `NotificationService` and honouring per-user preferences.
+- **Reminder integration**: `ReminderService.runDailyReminders()` now sweeps outstanding-disbursed advances past their `expectedSettlementDate` and pings the requester + project PMs daily (freshness filter keeps re-runs idempotent).
+- **Dashboards**: Finance gets an "Outstanding cash advances" KPI + table (with overdue count); Director gets total outstanding as a top-level card; PM's approval inbox count now includes cash advances awaiting PM step; Employee gets a "Cash advances open" card + settlement-due table.
+- **Approval Inbox**: `approval.inbox` merges cash advances alongside expenses and budgets with an `expectedSettlementDate` hint.
+- **UI**: full list + detail views (`#/cash-advances` and `#/cash-advances/:id`) with role-aware action buttons, disburse / submit-settlement / finalize-settlement modals, receipt gallery, and inline approval-chain visualisation.
+- **RBAC**: `cashAdvance` resource added to `PERMISSION_MATRIX` across all six roles; PM's `approve.pm` is project-scoped; Finance owns `approve.finance`, `disburse`, and `settlement.finalize`.
+- **Migration**: `migrateCashAdvance()` idempotently creates the two new sheets and adds `outstandingAdvanceAmount` to `BudgetDetails` for pre-existing workspaces.
+- **Seed data**: 5 sample advances across Draft / PendingFinance / Approved / Disbursed (overdue) / Settled states so every state's UI and dashboard shows realistic content.
 
-1. **Phase 2b — Project Issues** (issue register, escalation, resolution tracking) — up next
-2. **Phase 2c — Petty Cash** formal workflow (separate from Expense)
-3. **Phase 2d — Budget Request** formal workflow
-4. **Phase 2e — Reports export** (PDF via HtmlService → Blob, XLSX via Sheets copy)
-5. **Phase 2f — Advanced Filter builder**
-6. **Phase 2g — Bulk import CSV**
-7. **Phase 2h — Google Calendar sync** for milestones
-8. **Phase 2i — Dark mode**
+##### 12.10.c Remaining Phase 2 features (one PR each)
+
+1. **Phase 2c — Project Issues** (issue register, escalation, resolution tracking)
+2. **Phase 2d — Petty Cash** formal workflow (separate from Expense + Cash Advance)
+3. **Phase 2e — Budget Request** formal workflow
+4. **Phase 2f — Reports export** (PDF via HtmlService → Blob, XLSX via Sheets copy)
+5. **Phase 2g — Advanced Filter builder**
+6. **Phase 2h — Bulk import CSV**
+7. **Phase 2i — Google Calendar sync** for milestones
+8. **Phase 2j — Dark mode**
 
 ### 12.11 Phase 3 — Future (On Demand)
 
