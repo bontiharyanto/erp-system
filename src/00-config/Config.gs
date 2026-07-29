@@ -116,6 +116,20 @@ const Config = Object.freeze({
     ASSIGNMENT_OFFSETS_DAYS: [7, 0],
   },
 
+  /**
+   * Daily backup policy — Phase 1g-α.
+   *
+   * `runDailyBackup()` copies the primary spreadsheet into a "Backups"
+   * subfolder of DRIVE_ROOT_FOLDER_ID and prunes any copy older than
+   * RETENTION_DAYS. The copy name embeds the ISO timestamp so historical
+   * versions are trivially sortable by name in Drive.
+   */
+  BACKUP: {
+    FOLDER_NAME: 'backups',
+    RETENTION_DAYS: 14,
+    NAME_PREFIX: 'ERP DB backup',
+  },
+
   /** Audit log retention (days). Set to 0 for indefinite. */
   AUDIT_LOG_RETENTION_DAYS: 0,
 

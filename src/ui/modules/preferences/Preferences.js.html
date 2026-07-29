@@ -79,7 +79,10 @@
       var tbody = document.getElementById('erp-pref-tbody');
       if (!tbody) return;
       if (!STATE.current.length) {
-        tbody.innerHTML = '<tr><td colspan="3" class="text-center text-muted py-4">No categories.</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(3, {
+          icon: 'tune',
+          message: 'No notification categories configured.',
+        });
         return;
       }
       tbody.innerHTML = STATE.current.map(function (r, idx) {

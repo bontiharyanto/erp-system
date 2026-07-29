@@ -69,7 +69,7 @@
       var tbody = document.getElementById('erp-dept-tbody');
       if (!tbody) return;
       if (!STATE.departments.length) {
-        tbody.innerHTML = '<tr><td colspan="3" class="text-center text-muted py-4">No departments yet.</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(3, { icon: 'account_tree', message: 'No departments yet.' });
         return;
       }
       tbody.innerHTML = STATE.departments.map(function (d) { return rowHtml('department', d); }).join('');
@@ -79,7 +79,7 @@
       var tbody = document.getElementById('erp-pos-tbody');
       if (!tbody) return;
       if (!STATE.positions.length) {
-        tbody.innerHTML = '<tr><td colspan="4" class="text-center text-muted py-4">No positions yet.</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(4, { icon: 'badge', message: 'No positions yet.' });
         return;
       }
       tbody.innerHTML = STATE.positions.map(function (p) { return rowHtml('position', p); }).join('');
@@ -99,7 +99,7 @@
       var tbody = document.getElementById('erp-bcat-tbody');
       if (!tbody) return;
       if (!STATE.budgetCategories.length) {
-        tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted py-4">No budget categories yet.</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(5, { icon: 'category', message: 'No budget categories yet.' });
         return;
       }
       var sorted = STATE.budgetCategories.slice().sort(function (a, b) {

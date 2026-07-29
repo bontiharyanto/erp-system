@@ -223,12 +223,11 @@
     function renderEmployeeTimeline(container, rows, opts) {
       opts = opts || {};
       if (!rows.length) {
-        container.innerHTML =
-          '<div class="erp-empty-state">' +
-          '<span class="material-icons">event_busy</span>' +
-          '<h6 class="mt-3">No assignments</h6>' +
-          '<p class="mb-2 small">This employee has never been assigned to a project.</p>' +
-          '</div>';
+        container.innerHTML = ERP.ui.blockEmpty({
+          icon: 'event_busy',
+          title: 'No assignments',
+          subtitle: 'This employee has never been assigned to a project.',
+        });
         return;
       }
       var active = [], history = [];
@@ -332,9 +331,7 @@
         document.getElementById('erp-asn-bp-bulk-btn').disabled = true;
         return Promise.resolve();
       }
-      container.innerHTML =
-        '<div class="text-center text-muted py-4">' +
-        '<div class="spinner-border spinner-border-sm me-2"></div>Loading team…</div>';
+      container.innerHTML = ERP.ui.blockLoading('Loading team…');
       var payload = {
         projectId: STATE.bp.projectId,
         role: STATE.bp.role || undefined,
@@ -348,8 +345,7 @@
           document.getElementById('erp-asn-bp-bulk-btn').disabled = false;
         })
         .catch(function (err) {
-          container.innerHTML = '<div class="alert alert-danger m-2">' +
-            ERP.escapeHtml((err && err.message) || 'Failed to load.') + '</div>';
+          container.innerHTML = '<div class="p-2">' + ERP.ui.blockError(err) + '</div>';
         });
     }
 
@@ -382,12 +378,11 @@
       var container = document.getElementById('erp-asn-be-container');
       var openLink = document.getElementById('erp-asn-be-open-btn');
       if (!STATE.be.employeeId) {
-        container.innerHTML =
-          '<div class="erp-empty-state">' +
-          '<span class="material-icons">person_search</span>' +
-          '<h6 class="mt-3">Pick an employee</h6>' +
-          '<p class="mb-0 small">Choose an employee above to see all of their assignments.</p>' +
-          '</div>';
+        container.innerHTML = ERP.ui.blockEmpty({
+          icon: 'person_search',
+          title: 'Pick an employee',
+          subtitle: 'Choose an employee above to see all of their assignments.',
+        });
         openLink.classList.add('disabled');
         openLink.setAttribute('href', '#');
         return Promise.resolve();
@@ -395,9 +390,7 @@
       openLink.classList.remove('disabled');
       openLink.setAttribute('href', '#/employees/' + STATE.be.employeeId);
 
-      container.innerHTML =
-        '<div class="text-center text-muted py-4">' +
-        '<div class="spinner-border spinner-border-sm me-2"></div>Loading…</div>';
+      container.innerHTML = ERP.ui.blockLoading();
       var payload = {
         employeeId: STATE.be.employeeId,
         role: STATE.be.role || undefined,
@@ -410,8 +403,7 @@
           bindRowActions(container, function () { loadByEmployee(); });
         })
         .catch(function (err) {
-          container.innerHTML = '<div class="alert alert-danger m-2">' +
-            ERP.escapeHtml((err && err.message) || 'Failed to load.') + '</div>';
+          container.innerHTML = '<div class="p-2">' + ERP.ui.blockError(err) + '</div>';
         });
     }
 
@@ -440,8 +432,7 @@
       var tbody = document.getElementById('erp-asn-wl-tbody');
       var summary = document.getElementById('erp-asn-wl-summary');
       var flag = document.getElementById('erp-asn-wl-flag');
-      tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted py-4">' +
-        '<div class="spinner-border spinner-border-sm me-2"></div>Loading…</td></tr>';
+      tbody.innerHTML = ERP.ui.rowLoading(5);
       var payload = {
         from: STATE.wl.from || undefined,
         to: STATE.wl.to || undefined,
@@ -456,8 +447,10 @@
           flag.textContent = over;
           flag.className = 'badge ms-1 text-bg-' + (over ? 'danger' : 'secondary');
           if (!employees.length) {
-            tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted py-4">' +
-              'No active assignments in this window.</td></tr>';
+            tbody.innerHTML = ERP.ui.rowEmpty(5, {
+              icon: 'work_off',
+              message: 'No active assignments in this window.',
+            });
             return;
           }
           tbody.innerHTML = employees.map(function (r) {
@@ -487,8 +480,7 @@
           }).join('');
         })
         .catch(function (err) {
-          tbody.innerHTML = '<tr><td colspan="5" class="text-center text-danger py-4">' +
-            ERP.escapeHtml((err && err.message) || 'Failed to load.') + '</td></tr>';
+          tbody.innerHTML = ERP.ui.rowError(5, err);
         });
     }
 
@@ -853,9 +845,7 @@
       renderForProject: function (container, projectId, opts) {
         if (!container) return Promise.resolve();
         opts = opts || {};
-        container.innerHTML =
-          '<div class="text-center text-muted py-4">' +
-          '<div class="spinner-border spinner-border-sm me-2"></div>Loading team…</div>';
+        container.innerHTML = ERP.ui.blockLoading('Loading team…');
         return ERP.api('assignment.list', {
           projectId: projectId,
           status: opts.status || undefined,
@@ -871,9 +861,7 @@
       renderForEmployee: function (container, employeeId, opts) {
         if (!container) return Promise.resolve();
         opts = opts || {};
-        container.innerHTML =
-          '<div class="text-center text-muted py-4">' +
-          '<div class="spinner-border spinner-border-sm me-2"></div>Loading…</div>';
+        container.innerHTML = ERP.ui.blockLoading();
         return ERP.api('assignment.list', {
           employeeId: employeeId,
           status: opts.status || undefined,

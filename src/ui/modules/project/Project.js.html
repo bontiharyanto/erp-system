@@ -123,13 +123,12 @@
       if (!tbody) return;
 
       if (!STATE.rows.length) {
-        var msg = hasActiveFilters()
-          ? 'No projects match the current filters.'
-          : 'No projects yet. Click <b>New project</b> to add one.';
-        tbody.innerHTML =
-          '<tr><td colspan="8" class="text-center text-muted py-5">' +
-          '<span class="material-icons d-block mb-2" style="font-size:36px;">folder_off</span>' +
-          msg + '</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(8, {
+          icon: hasActiveFilters() ? 'filter_alt_off' : 'folder_open',
+          message: hasActiveFilters()
+            ? 'No projects match the current filters.'
+            : 'No projects yet. Click <b>New project</b> to add one.',
+        });
         if (footer) footer.textContent = '0 projects';
         return;
       }
@@ -168,11 +167,7 @@
 
     function loadRows() {
       var tbody = document.getElementById('erp-prj-tbody');
-      if (tbody) {
-        tbody.innerHTML =
-          '<tr><td colspan="8" class="text-center text-muted py-4">' +
-          '<div class="spinner-border spinner-border-sm me-2"></div>Loading…</td></tr>';
-      }
+      if (tbody) tbody.innerHTML = ERP.ui.rowLoading(8);
       var payload = {
         query: STATE.filters.query || undefined,
         clientId: STATE.filters.clientId || undefined,
@@ -185,21 +180,11 @@
           STATE.rows = Array.isArray(rows) ? rows : [];
           try { renderList(); }
           catch (renderErr) {
-            if (tbody) {
-              tbody.innerHTML =
-                '<tr><td colspan="8" class="text-danger text-center py-4">' +
-                'Render failed: ' + ERP.escapeHtml(String(renderErr && renderErr.message || renderErr)) +
-                '</td></tr>';
-            }
+            if (tbody) tbody.innerHTML = ERP.ui.rowError(8, renderErr);
           }
         })
         .catch(function (err) {
-          if (tbody) {
-            tbody.innerHTML =
-              '<tr><td colspan="8" class="text-danger text-center py-4">' +
-              ERP.escapeHtml((err && err.message) || 'Failed to load.') +
-              '</td></tr>';
-          }
+          if (tbody) tbody.innerHTML = ERP.ui.rowError(8, err);
         });
     }
 
@@ -264,9 +249,10 @@
       var tbody = document.getElementById('erp-prj-ms-tbody');
       if (!tbody) return;
       if (!STATE.formMilestones.length) {
-        tbody.innerHTML =
-          '<tr><td colspan="5" class="text-center text-muted small py-3">' +
-          'No milestones yet — click <b>Add milestone</b>.</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(5, {
+          icon: 'flag',
+          message: 'No milestones yet — click <b>Add milestone</b>.',
+        });
         document.getElementById('erp-prj-ms-total').textContent = '0';
         return;
       }
@@ -475,9 +461,7 @@
     function loadDetail(id) {
       var detail = document.getElementById('erp-prj-detail-view');
       showDetailView();
-      detail.innerHTML =
-        '<div class="text-center text-muted py-5">' +
-        '<div class="spinner-border spinner-border-sm me-2"></div>Loading project…</div>';
+      detail.innerHTML = ERP.ui.blockLoading('Loading project…');
 
       return ERP.api('project.get', { id: id })
         .then(function (rec) {
@@ -492,9 +476,10 @@
         })
         .catch(function (err) {
           detail.innerHTML =
-            '<div class="alert alert-danger m-3">' +
-            ERP.escapeHtml((err && err.message) || 'Failed to load project.') +
-            ' <a href="#/projects">Back to list</a></div>';
+            '<div class="p-3">' +
+            ERP.ui.blockError(err) +
+            '<div class="mt-2 small"><a href="#/projects">Back to project list</a></div>' +
+            '</div>';
         });
     }
 
@@ -552,9 +537,10 @@
       var tbody = document.getElementById('erp-prj-detail-ms-tbody');
       if (!tbody) return;
       if (!milestones.length) {
-        tbody.innerHTML =
-          '<tr><td colspan="6" class="text-center text-muted py-4">' +
-          'No milestones yet. Add one to start tracking progress.</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(6, {
+          icon: 'flag',
+          message: 'No milestones yet. Add one to start tracking progress.',
+        });
         return;
       }
       tbody.innerHTML = milestones.map(function (m, i) {
@@ -676,16 +662,16 @@
     function loadBudgetTab(project) {
       var container = document.getElementById('erp-prj-detail-budget-container');
       if (!container) return;
-      container.innerHTML = '<div class="text-center text-muted py-4">' +
-        '<div class="spinner-border spinner-border-sm me-2"></div>Loading budgets…</div>';
+      container.innerHTML = ERP.ui.blockLoading('Loading budgets…');
       ERP.api('budget.list', { projectId: project.id })
         .then(function (rows) {
           if (!Array.isArray(rows) || !rows.length) {
-            container.innerHTML =
-              '<div class="text-center text-muted py-4">' +
-              '<span class="material-icons d-block mb-2" style="font-size:36px;">savings</span>' +
-              'No budgets for this project yet.' +
-              ' <a class="ms-2" href="#/budgets">Create one</a></div>';
+            container.innerHTML = ERP.ui.blockEmpty({
+              icon: 'savings',
+              title: 'No budgets yet',
+              subtitle: 'This project has no budgets defined.',
+              cta: '<a class="btn btn-sm btn-outline-primary" href="#/budgets">Create one</a>',
+            });
             return;
           }
           var statusColor = {
@@ -721,10 +707,7 @@
           container.innerHTML = html;
         })
         .catch(function (err) {
-          container.innerHTML =
-            '<div class="alert alert-danger">' +
-            ERP.escapeHtml((err && err.message) || 'Failed to load budgets.') +
-            '</div>';
+          container.innerHTML = ERP.ui.blockError(err);
         });
     }
 

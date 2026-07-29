@@ -897,6 +897,46 @@ const OnInstall = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // Phase 1g-α — Backup trigger installer
+  //
+  // Registers a daily @ 02:00 trigger for runDailyBackup(). Idempotent —
+  // checks for existing triggers by handler name. Run as the account
+  // that OWNS the spreadsheet (or has Editor access to the Drive root).
+  // -------------------------------------------------------------------------
+
+  function installBackupTrigger() {
+    const installed = { created: [], skipped: [] };
+    const existing = ScriptApp.getProjectTriggers();
+    const already = existing.some(function (t) {
+      return t.getHandlerFunction() === 'runDailyBackup';
+    });
+    if (already) {
+      installed.skipped.push('runDailyBackup (already installed)');
+    } else {
+      ScriptApp.newTrigger('runDailyBackup')
+        .timeBased()
+        .atHour(2)
+        .everyDays(1)
+        .create();
+      installed.created.push('runDailyBackup (daily @ 02:00)');
+    }
+    console.log('installBackupTrigger: ' + JSON.stringify(installed));
+    return installed;
+  }
+
+  function uninstallBackupTrigger() {
+    const removed = [];
+    ScriptApp.getProjectTriggers().forEach(function (t) {
+      if (t.getHandlerFunction() === 'runDailyBackup') {
+        ScriptApp.deleteTrigger(t);
+        removed.push('runDailyBackup');
+      }
+    });
+    console.log('uninstallBackupTrigger: ' + JSON.stringify(removed));
+    return { removed: removed };
+  }
+
+  // -------------------------------------------------------------------------
   // Phase 1f-β1 migration
   //
   // Ensures the Notifications sheet exists (older installs stubbed it with
@@ -999,6 +1039,8 @@ const OnInstall = (function () {
     migrateNotifications: migrateNotifications,
     installNotificationTriggers: installNotificationTriggers,
     uninstallNotificationTriggers: uninstallNotificationTriggers,
+    installBackupTrigger: installBackupTrigger,
+    uninstallBackupTrigger: uninstallBackupTrigger,
     _SCHEMA: SCHEMA,
   };
 })();
@@ -1074,4 +1116,12 @@ function uninstallNotificationTriggers() {
 
 function migrateApprovalChain() {
   return OnInstall.migrateApprovalChain();
+}
+
+function installBackupTrigger() {
+  return OnInstall.installBackupTrigger();
+}
+
+function uninstallBackupTrigger() {
+  return OnInstall.uninstallBackupTrigger();
 }

@@ -63,17 +63,14 @@
     function loadRows() {
       var tbody = document.getElementById('erp-approval-rows');
       if (!tbody) return Promise.resolve();
-      tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-5"><span class="material-icons align-middle">hourglass_empty</span> Loading…</td></tr>';
+      tbody.innerHTML = ERP.ui.rowLoading(7);
 
       return ERP.api('approval.inbox', { kinds: STATE.kind }).then(function (rows) {
         STATE.rows = rows || [];
         renderRows();
         updateBadge(STATE.rows.length);
       }).catch(function (err) {
-        tbody.innerHTML = '<tr><td colspan="7" class="text-center text-danger py-5">' +
-          '<span class="material-icons align-middle">error_outline</span> ' +
-          ERP.escapeHtml((err && err.message) || 'Failed to load inbox.') +
-          '</td></tr>';
+        tbody.innerHTML = ERP.ui.rowError(7, err);
       });
     }
 
@@ -96,9 +93,10 @@
       var tbody = document.getElementById('erp-approval-rows');
       if (!tbody) return;
       if (!STATE.rows.length) {
-        tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-5">' +
-          '<span class="material-icons align-middle">inbox</span> Your inbox is empty — nothing waiting on you.' +
-          '</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(7, {
+          icon: 'inbox',
+          message: 'Your inbox is empty — nothing waiting on you.',
+        });
         return;
       }
       var html = STATE.rows.map(function (r) {

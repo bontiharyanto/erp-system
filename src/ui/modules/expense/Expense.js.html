@@ -249,7 +249,7 @@
     function loadRows() {
       var tbody = document.getElementById('erp-exp-tbody');
       if (!tbody) return Promise.resolve();
-      tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-5">Loading…</td></tr>';
+      tbody.innerHTML = ERP.ui.rowLoading(8);
 
       var payload = {};
       if (STATE.filters.projectId) payload.projectId = STATE.filters.projectId;
@@ -264,8 +264,7 @@
           renderRows();
         })
         .catch(function (err) {
-          tbody.innerHTML = '<tr><td colspan="8" class="text-center text-danger py-5">' +
-            ERP.escapeHtml((err && err.message) || 'Failed to load expenses.') + '</td></tr>';
+          tbody.innerHTML = ERP.ui.rowError(8, err);
         });
     }
 
@@ -276,9 +275,10 @@
 
       var rows = STATE.rows;
       if (!rows.length) {
-        tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-5">' +
-          'No expenses match the current filters. <a href="#" data-role="clear-filters">Clear filters</a> or use <b>New expense</b>.' +
-          '</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(8, {
+          icon: 'receipt_long',
+          message: 'No expenses match the current filters. <a href="#" data-role="clear-filters">Clear filters</a> or use <b>New expense</b>.',
+        });
       } else {
         tbody.innerHTML = rows.map(function (r) {
           var badge = STATUS_BADGES[r.status] || 'secondary';

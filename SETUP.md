@@ -851,3 +851,96 @@ Tier 2 — declarative secondary indexes on hot repos
 (`byProjectId`, `byRequesterId`, …) built lazily on top of the
 cached values, turning `findBy(...)` from O(n) to O(1) within a
 request. Add when timing logs show lookup loops dominate.
+
+---
+
+## Upgrading to Phase 1g-α (UX polish + backup + perf seeder)
+
+Phase 1g-α closes out the code half of the MVP. No new schema, no
+new sheets — just a UX polish sweep, a scheduled backup, and a
+performance harness so we can measure real-world latency before
+UAT.
+
+**Run these once after pulling this phase:**
+
+1. `installBackupTrigger()` — registers a daily 02:00 trigger for
+   `runDailyBackup()`. **Run as the account that owns the primary
+   spreadsheet and the Drive root** so the trigger has write access
+   to both. Idempotent (safe to re-run).
+2. *(Optional)* Run `runDailyBackup()` once manually from the Apps
+   Script editor to confirm the first copy lands in
+   `<Drive root>/backups/`.
+
+**Verify (UX polish):**
+
+- Sign in as any user; visit every list view (Employees, Clients,
+  Projects, Assignments, Budgets, Expenses, Approvals, Preferences,
+  Settings, and the Dashboard tables). While each list is fetching,
+  the table row shows a Bootstrap spinner + "Loading…" — never a
+  blank white cell.
+- Empty state on any filter-heavy view: apply a filter that matches
+  nothing → row shows a `filter_alt_off` icon and "clear filters"
+  hint. Clear filters → the icon reverts to the module-specific
+  icon (`people`, `business`, `folder_open`, `savings`, `receipt_long`,
+  `inbox`, `tune`, …).
+- Kill the network briefly (dev tools → "Offline") and refresh a list
+  view → the row shows a red `error_outline` icon and the server
+  message inline.
+
+**Verify (backup):**
+
+- Wait 24 hours for the first automatic run, or invoke
+  `runDailyBackup()` manually.
+- Check Drive → `<ERP root>` → `backups/` → a copy named
+  `ERP DB backup YYYY-MM-DD HHmm` appears. Open it — it's a full
+  live copy of the primary sheet.
+- Run `runDailyBackup()` a few times → the folder never grows past
+  RETENTION_DAYS. `listBackups()` returns the current inventory.
+
+**Verify (perf harness):**
+
+- Optional and dev-only. Order matters:
+  1. `seedDemoData()` first — must exist so PerfBenchmark can
+     reference real clients / categories / users.
+  2. `seedPerfDummy()` — creates ~1000 notifications, ~50 perf
+     projects, ~1000 assignments across those projects, ~1000
+     dummy expenses. All rows are marked with the `PERF-BENCH`
+     token in their `notes`/`body`/`remarks` field.
+  3. `measurePerf()` — prints per-op timings for the hot repos
+     plus a "2nd call, cache hit" comparison so you can see the
+     `RequestCache` payoff in numbers. Look for `cacheHits > 0`
+     in the Executions log.
+  4. `cleanupPerfData()` — drops every `PERF-BENCH`-marked row.
+     Safe to run any time; won't touch demo/production data.
+
+**What ships in Phase 1g-α:**
+
+- **`ERP.ui`** helper module in `assets/app.js.html` — six shared
+  functions for loading/empty/error states, in both row-level and
+  block-level flavours. Every list view now uses these so the look
+  is identical across modules.
+- **Toast polish** — `ERP.toast(msg, type)` clamps `type` to a known
+  set (`success`, `danger`, `warning`, `info`, `secondary`) and
+  falls back to `info` for anything else. No more `text-bg-undefined`.
+- **`BackupService`** (`src/07-triggers/BackupService.gs`) — full
+  spreadsheet copy to a Drive `backups` folder, ISO-timestamped
+  name, automatic 14-day rotation via Drive trash (which itself has
+  a 30-day grace window, so accidental deletion is recoverable for
+  ~44 days total).
+- **`installBackupTrigger()` / `uninstallBackupTrigger()`** —
+  idempotent time-driven trigger management, matching the pattern
+  used for notifications.
+- **`PerfBenchmark`** (`src/07-triggers/PerfBenchmark.gs`) — bulk
+  seeder + read benchmark + safe cleanup. Uses `insertMany` for the
+  batch-friendly repos (Notifications, Assignments) and falls back
+  to per-row `insert()` for those with per-row uniqueness checks.
+- **`Config.BACKUP`** — new config block (`FOLDER_NAME`,
+  `RETENTION_DAYS`, `NAME_PREFIX`).
+
+**Not in this PR (deferred to Phase 1g-β):**
+
+- End-to-end manual test checklist
+- Security self-audit against `docs/05-security-model.md`
+- Per-role user manual (Google Doc)
+- Responsive test checklist (mobile, tablet)
+- Actual UAT with 2-3 real users

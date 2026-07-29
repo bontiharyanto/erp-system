@@ -550,14 +550,47 @@ lookup loops dominate.
 
 ### 12.9 Phase 1g — Polishing & UAT (Week 14)
 
+Phase 1g is sliced into two PRs so the code polish can ship (and be
+tested by users) independently of the documentation deliverables.
+
+##### 12.9.α Phase 1g-α — Code polish + backup + perf seeder ✅ DONE
+
+Tasks:
+- [x] Shared `ERP.ui` helpers in `assets/app.js.html`
+      (`rowLoading`, `rowEmpty`, `rowError`, `blockLoading`,
+      `blockEmpty`, `blockError`) so every module renders the same
+      look for the three state kinds. Sweep applied across the ten
+      list-view modules (Dashboard, Employee, Client, Project,
+      Assignment, Budget, Expense, Approval, Preferences, Settings).
+- [x] Toast API polish — `ERP.toast(msg, type)` clamps `type` to a
+      known set (`success`/`danger`/`warning`/`info`/`secondary`) and
+      falls back to `info` on unknown values so no toast ever
+      renders un-styled.
+- [x] Empty-state icons standardised per module (people, business,
+      folder_open, work_off, savings, receipt_long, inbox, tune, …)
+      with a distinct `filter_alt_off` variant when a filter is
+      active so users know "clear the filter" is the right action.
+- [x] `BackupService.runDailyBackup()` — copies the primary
+      spreadsheet into a `backups` subfolder of the Drive root with
+      an ISO-stamped name, then trashes any copy older than
+      `Config.BACKUP.RETENTION_DAYS` (default 14). Restore = right-
+      click the copy in Drive.
+- [x] `installBackupTrigger()` / `uninstallBackupTrigger()` idempotent
+      installers for a daily 02:00 trigger.
+- [x] `PerfBenchmark` module (`seedPerfDummy`, `measurePerf`,
+      `cleanupPerfData`) — bulk-inserts 1000 dummy rows across the
+      hot sheets (Notifications, Projects + child Assignments +
+      Expenses), then times representative reads (findAll per repo,
+      cache hit vs miss, findByUser for notifications). Traceable by
+      the `PERF-BENCH` marker so cleanup is safe.
+
+##### 12.9.β Phase 1g-β — Docs, E2E checklist, security audit (upcoming)
+
 Tasks:
 - [ ] End-to-end test scenarios (manual checklist)
-- [ ] UX polish: empty states, loading states, error states, toast consistency
-- [ ] Responsive test (mobile, tablet)
-- [ ] Performance test dengan 1000 dummy records per sheet
 - [ ] Security review self-audit (per doc 05)
 - [ ] Documentation: user manual per role (Google Doc)
-- [ ] Backup script setup (daily copy spreadsheet)
+- [ ] Responsive test (mobile, tablet) — checklist
 - [ ] UAT dengan 2-3 real user, gather feedback, iterate
 
 ### 12.10 Phase 2 — Nice-to-Have (Weeks 15–20)

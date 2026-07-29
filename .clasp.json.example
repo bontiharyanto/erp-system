@@ -81,6 +81,8 @@
     "src/06-controllers/NotificationController.gs",
     "src/06-controllers/UserPreferencesController.gs",
     "src/07-triggers/OnInstall.gs",
-    "src/07-triggers/SeedDemoData.gs"
+    "src/07-triggers/SeedDemoData.gs",
+    "src/07-triggers/BackupService.gs",
+    "src/07-triggers/PerfBenchmark.gs"
   ]
 }

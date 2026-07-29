@@ -132,10 +132,10 @@
       if (!tbody) return;
 
       if (!STATE.rows.length) {
-        tbody.innerHTML =
-          '<tr><td colspan="7" class="text-center text-muted py-5">' +
-          '<span class="material-icons d-block mb-2" style="font-size:36px;">savings</span>' +
-          'No budgets match. Try clearing filters or click <b>New budget</b>.</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(7, {
+          icon: 'savings',
+          message: 'No budgets match. Try clearing filters or click <b>New budget</b>.',
+        });
         if (footer) footer.textContent = '0 budgets';
         return;
       }
@@ -169,11 +169,7 @@
 
     function loadRows() {
       var tbody = document.getElementById('erp-bdg-tbody');
-      if (tbody) {
-        tbody.innerHTML =
-          '<tr><td colspan="7" class="text-center text-muted py-4">' +
-          '<div class="spinner-border spinner-border-sm me-2"></div>Loading…</td></tr>';
-      }
+      if (tbody) tbody.innerHTML = ERP.ui.rowLoading(7);
       var payload = {};
       if (STATE.filters.projectId) payload.projectId = STATE.filters.projectId;
       if (STATE.filters.fiscalYear) payload.fiscalYear = STATE.filters.fiscalYear;
@@ -186,21 +182,11 @@
             renderTable();
             populateFilterDropdowns();
           } catch (err) {
-            if (tbody) {
-              tbody.innerHTML =
-                '<tr><td colspan="7" class="text-danger text-center py-4">' +
-                'Render failed: ' + ERP.escapeHtml(String(err && err.message || err)) +
-                '</td></tr>';
-            }
+            if (tbody) tbody.innerHTML = ERP.ui.rowError(7, err);
           }
         })
         .catch(function (err) {
-          if (tbody) {
-            tbody.innerHTML =
-              '<tr><td colspan="7" class="text-danger text-center py-4">' +
-              ERP.escapeHtml((err && err.message) || 'Failed to load.') +
-              '</td></tr>';
-          }
+          if (tbody) tbody.innerHTML = ERP.ui.rowError(7, err);
         });
     }
 
@@ -292,9 +278,10 @@
       var tbody = document.getElementById('erp-bdg-form-grid-tbody');
       if (!tbody) return;
       if (!STATE.grid.length) {
-        tbody.innerHTML =
-          '<tr><td colspan="6" class="text-center text-muted py-3">' +
-          'No categories yet. Use "Add every category" or the picker below.</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(6, {
+          icon: 'category',
+          message: 'No categories yet. Use <b>Add every category</b> or the picker below.',
+        });
         return;
       }
       var catMap = {};
@@ -511,9 +498,10 @@
           var view = document.getElementById('erp-bdg-detail-view');
           if (view) {
             view.innerHTML =
-              '<div class="alert alert-danger">' +
-              ERP.escapeHtml((err && err.message) || 'Failed to load budget.') +
-              ' <a href="#/budgets">Back to budgets</a></div>';
+              '<div class="p-3">' +
+              ERP.ui.blockError(err) +
+              '<div class="mt-2 small"><a href="#/budgets">Back to budgets</a></div>' +
+              '</div>';
           }
         });
     }
@@ -585,8 +573,10 @@
           );
         }).join('');
       } else {
-        tbody.innerHTML =
-          '<tr><td colspan="7" class="text-center text-muted py-4">No line items yet. Edit this budget to add categories.</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(7, {
+          icon: 'view_list',
+          message: 'No line items yet. Edit this budget to add categories.',
+        });
       }
       $('erp-bdg-detail-foot-planned').textContent = fmtCurrencyPlain(planned);
       $('erp-bdg-detail-foot-realized').textContent = fmtCurrencyPlain(realized);
