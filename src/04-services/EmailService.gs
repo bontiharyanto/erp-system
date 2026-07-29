@@ -301,7 +301,11 @@ const EmailService = (function () {
 })();
 
 // Top-level wrapper so the "Run" dropdown in the Apps Script editor
-// can invoke the worker directly.
+// can invoke the worker directly. Wrapped in RequestCache.begin() so
+// the hourly worker — which reads Notifications, Users, and possibly
+// their linked entities — reads each sheet from Google Sheets exactly
+// once per invocation.
 function processEmailQueue() {
+  RequestCache.begin();
   return EmailService.processEmailQueue();
 }

@@ -243,7 +243,11 @@ const ReminderService = (function () {
 
 // Top-level wrapper so the "Run" dropdown in the Apps Script editor
 // can trigger the sweep manually. The scheduled trigger points here
-// too (via installNotificationTriggers).
+// too (via installNotificationTriggers). Wrapped in RequestCache.begin()
+// so the sweep — which scans milestones, assignments, users, and
+// notification history — reads each sheet from Google Sheets exactly
+// once instead of once per lookup.
 function runDailyReminders() {
+  RequestCache.begin();
   return ReminderService.runDailyReminders();
 }

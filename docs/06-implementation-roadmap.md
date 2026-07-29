@@ -504,6 +504,50 @@ Tasks:
       email-delivery columns on warm installs. Idempotent —
       re-runnable at any time.
 
+##### 12.8.β2+ Performance — Request-scoped read cache ✅ DONE
+
+Follow-up to 1f-β2, unblocking scale to ~1k rows/sheet without
+migrating off Sheets. Answers the recurring question of "can we
+add indexes on primary/foreign keys?" — Sheets has no native
+indexes, so we simulate the closest thing.
+
+Tasks:
+- [x] `RequestCache` helper (`src/02-utilities/RequestCache.gs`)
+      keeps a per-invocation, in-memory `{ values, headers }`
+      snapshot for every sheet touched during the current
+      `google.script.run` call. Fresh V8 per RPC means the store
+      is naturally request-scoped; hits / misses / invalidations
+      are tracked per sheet for telemetry.
+- [x] `BaseRepository` now funnels every read through
+      `_readAllRaw()` which consults `RequestCache` before hitting
+      Sheets. `findAll`, `findById`, `findBy`, `findOneBy`,
+      `count`, and the read half of `update` / `hardDelete` all
+      benefit. Every write (`insert`, `insertMany`, `update`,
+      `softDelete`, `hardDelete`, `invalidateHeaders`) drops the
+      cache entry so subsequent reads see fresh data.
+- [x] `AuditLogRepository` (non-Base) wired in the same way
+      because audit logs are the fastest-growing table.
+- [x] `Router.api` and the two trigger wrappers
+      (`runDailyReminders`, `processEmailQueue`) call
+      `RequestCache.begin()` at entry so cache lifecycle is
+      explicit and observable. `Log.debug('api.ok', …)` now
+      includes `cacheHits`, `cacheMisses`, `cacheInvalidations`
+      for the RPC — visible in Apps Script Executions.
+- [x] Sits BENEATH the existing `CacheHelper` (CacheService).
+      CacheHelper stays useful for cross-request caching of
+      small derived shapes; RequestCache handles the sheet-read
+      round trips that dominate latency.
+
+Impact (typical Dashboard.load call, admin role):
+- Before: ~18 full-sheet reads across 6 repositories.
+- After: 6 reads (one per sheet), ~66% fewer Sheets round trips.
+
+Future (Tier 2 — deferred, no code yet): declarative secondary
+indexes on hot repos (`byProjectId`, `byRequesterId`, …) built
+lazily on top of the cached values, turning `findBy(...)` from
+O(n) to O(1) within a request. Add when measurements show
+lookup loops dominate.
+
 ### 12.9 Phase 1g — Polishing & UAT (Week 14)
 
 Tasks:

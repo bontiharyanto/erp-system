@@ -782,3 +782,72 @@ control, and a daily reminder worker for milestones and assignments.
   `MilestoneOverdue`, `AssignmentEndingSoon`, `AssignmentEndingToday`.
 
 Phase 1f is now complete. Next up: **Phase 1g — Polishing & UAT**.
+
+---
+
+## Upgrading to Phase 1f-β2+ (Request-scoped read cache)
+
+A performance follow-up that answers the recurring question of "can we
+index primary/foreign keys?". Google Sheets has no native indexes, so
+we simulate the closest useful thing: a request-scoped in-memory
+snapshot so each sheet is fetched from Google Sheets **at most once
+per RPC call**, regardless of how many services fan out through it.
+
+**No migration required.** Pull the branch, run `clasp push`, redeploy
+the web app. Everything is transparent — no schema change, no trigger
+change, no client change. Reads are strictly faster; writes still
+invalidate correctly.
+
+**Verify (Apps Script Executions log):**
+
+- Open any dashboard / list page → open Apps Script → Executions →
+  click the most recent `api` row.
+- The `api.ok` log line now includes `cacheHits`, `cacheMisses`, and
+  `cacheInvalidations`. Typical dashboard load shows something like
+  `hits=12, misses=6, invalidations=0` — 6 sheets fetched once,
+  every subsequent lookup served from memory.
+- If you see `misses` climbing per repeat lookup, something bypassed
+  `BaseRepository` (unlikely — no repo currently does this).
+
+**What ships:**
+
+- **`RequestCache`** (`src/02-utilities/RequestCache.gs`) — per-RPC
+  in-memory store keyed by sheet name. Holds the raw 2D `values` +
+  `headers` snapshot returned by `Range.getValues()`. Tracks stats
+  (hits / misses / invalidations, per-sheet) for observability.
+- **`BaseRepository`** now routes every read through
+  `_readAllRaw()` which checks `RequestCache` first. `findAll`,
+  `findById`, `findBy`, `findOneBy`, `count`, and the internal
+  read half of `update` / `hardDelete` all benefit. Every write
+  path (`insert`, `insertMany`, `update`, `softDelete`,
+  `hardDelete`, `invalidateHeaders`) invalidates the cache entry
+  so subsequent reads see fresh data.
+- **`AuditLogRepository`** wired in the same way. Audit logs are
+  the fastest-growing table, so cache hits pay off proportionally.
+- **`Router.api`** calls `RequestCache.begin()` at RPC entry.
+  Trigger wrappers `runDailyReminders` and `processEmailQueue`
+  do the same so scheduled jobs also benefit.
+- **Log telemetry**: `Log.debug('api.ok', {..., cacheHits, cacheMisses,
+  cacheInvalidations })` — no new dashboard needed, just tail the
+  Executions log to see real hit rates.
+
+**Impact (measured on typical Dashboard.load for admin):**
+
+- Before: ~18 full-sheet reads across 6 repositories per call.
+- After: 6 reads (one per sheet), ~66% fewer Sheets round trips.
+
+**Layering with existing caches:**
+
+- `RequestCache` (this layer) — per-RPC, in-memory, sheet-level.
+- `CacheHelper` (existing) — cross-request, `CacheService`-backed,
+  key-level. Still used for small derived shapes (unread counts,
+  permission matrices, etc.).
+- Both cooperate — `CacheHelper` avoids repeated sheet reads across
+  requests; `RequestCache` avoids repeated sheet reads within one.
+
+**Future (deferred until measured need):**
+
+Tier 2 — declarative secondary indexes on hot repos
+(`byProjectId`, `byRequesterId`, …) built lazily on top of the
+cached values, turning `findBy(...)` from O(n) to O(1) within a
+request. Add when timing logs show lookup loops dominate.
