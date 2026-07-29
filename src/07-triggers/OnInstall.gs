@@ -447,6 +447,26 @@ const OnInstall = (function () {
   // -------------------------------------------------------------------------
 
   function migrateBudgetAddMaCode() {
+    // Guard against a live app session writing to BudgetDetails while we
+    // migrate. Wait up to 30 s for the script lock before giving up.
+    const lock = LockService.getScriptLock();
+    try {
+      lock.waitLock(30 * 1000);
+    } catch (e) {
+      throw new Error(
+        'Could not acquire script lock — another operation is holding it. ' +
+        'Close any open browser sessions of the app and try again.'
+      );
+    }
+
+    try {
+      return _migrateBudgetAddMaCodeLocked();
+    } finally {
+      try { lock.releaseLock(); } catch (_e) { /* best effort */ }
+    }
+  }
+
+  function _migrateBudgetAddMaCodeLocked() {
     const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
     const sheet = ss.getSheetByName(SHEETS.BUDGET_DETAILS);
     if (!sheet) {
@@ -454,89 +474,91 @@ const OnInstall = (function () {
       return { addedColumn: false, backfilledRows: 0 };
     }
 
-    const lastCol = sheet.getLastColumn();
-    const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(String);
+    let lastCol = sheet.getLastColumn();
+    let headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(String);
     let maCol = headers.indexOf('maCode') + 1; // 1-based
     let addedColumn = false;
 
     if (maCol === 0) {
-      // Not present — append as the last non-audit column. Insert BEFORE
-      // the audit block ("createdAt" onwards) to keep audit trailing.
+      // Insert BEFORE the audit block ("createdAt" onwards) so the audit
+      // trail stays trailing. If audit columns don't exist yet, append.
       let insertBefore = headers.indexOf('createdAt') + 1;
       if (insertBefore === 0) insertBefore = lastCol + 1;
       sheet.insertColumnBefore(insertBefore);
-      sheet.getRange(1, insertBefore).setValue('maCode').setFontWeight('bold').setBackground('#f1f3f5');
+      sheet.getRange(1, insertBefore).setValue('maCode');
       maCol = insertBefore;
       addedColumn = true;
-      SpreadsheetApp.flush();
+      // Refresh cached values after the structural change.
+      lastCol = sheet.getLastColumn();
+      headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(String);
       console.log('BudgetDetails: added "maCode" column at position ' + maCol + '.');
     }
 
-    // Backfill: read every non-empty row, group by projectId (via budget →
-    // project), then assign MA codes per project in category-sort order for
-    // deterministic sequences.
     const lastRow = sheet.getLastRow();
     if (lastRow < 2) {
       console.log('BudgetDetails empty — nothing to backfill.');
       return { addedColumn: addedColumn, backfilledRows: 0 };
     }
 
-    // Re-read headers after possible insert.
-    const hdrs = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(String);
-    const idIdx = hdrs.indexOf('id');
-    const budgetIdIdx = hdrs.indexOf('budgetId');
-    const categoryIdIdx = hdrs.indexOf('categoryId');
-    const maIdx = hdrs.indexOf('maCode');
-    const deletedIdx = hdrs.indexOf('isDeleted');
+    const idIdx = headers.indexOf('id');
+    const budgetIdIdx = headers.indexOf('budgetId');
+    const categoryIdIdx = headers.indexOf('categoryId');
+    const maIdx = headers.indexOf('maCode');
+    const deletedIdx = headers.indexOf('isDeleted');
 
     if (idIdx < 0 || budgetIdIdx < 0 || categoryIdIdx < 0 || maIdx < 0) {
       console.warn('BudgetDetails: missing expected columns; aborting backfill.');
       return { addedColumn: addedColumn, backfilledRows: 0 };
     }
 
-    const values = sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).getValues();
+    // ONE batch read of every detail row.
+    const values = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
 
     // Build budget → project map so we can group detail rows by project.
     const budgetSheet = ss.getSheetByName(SHEETS.BUDGETS);
-    const bLastRow = budgetSheet.getLastRow();
-    const bHeaders = budgetSheet.getRange(1, 1, 1, budgetSheet.getLastColumn()).getValues()[0].map(String);
-    const bIdIdx = bHeaders.indexOf('id');
-    const bProjectIdx = bHeaders.indexOf('projectId');
     const budgetToProject = {};
-    if (bLastRow > 1 && bIdIdx >= 0 && bProjectIdx >= 0) {
-      const bVals = budgetSheet.getRange(2, 1, bLastRow - 1, budgetSheet.getLastColumn()).getValues();
-      bVals.forEach(function (bRow) {
-        const bid = bRow[bIdIdx];
-        if (bid) budgetToProject[bid] = bRow[bProjectIdx];
-      });
+    if (budgetSheet && budgetSheet.getLastRow() > 1) {
+      const bLastCol = budgetSheet.getLastColumn();
+      const bHeaders = budgetSheet.getRange(1, 1, 1, bLastCol).getValues()[0].map(String);
+      const bIdIdx = bHeaders.indexOf('id');
+      const bProjectIdx = bHeaders.indexOf('projectId');
+      if (bIdIdx >= 0 && bProjectIdx >= 0) {
+        const bVals = budgetSheet.getRange(2, 1, budgetSheet.getLastRow() - 1, bLastCol).getValues();
+        bVals.forEach(function (bRow) {
+          const bid = bRow[bIdIdx];
+          if (bid) budgetToProject[bid] = bRow[bProjectIdx];
+        });
+      }
     }
 
-    // Group active detail rows by projectId → collect (rowIndex, categoryId, existingMa).
+    // Group active detail rows by projectId → collect indices into `values`.
     const byProject = {};
     values.forEach(function (row, i) {
-      if (deletedIdx >= 0 && row[deletedIdx] === true) return; // skip soft-deleted
+      if (deletedIdx >= 0 && row[deletedIdx] === true) return;
       const rid = row[idIdx];
       if (!rid) return;
       const bid = row[budgetIdIdx];
       const projectId = budgetToProject[bid];
-      if (!projectId) return; // orphaned or budget missing; leave alone
+      if (!projectId) return;
       if (!byProject[projectId]) byProject[projectId] = [];
       byProject[projectId].push({
-        rowIndex: i + 2, // 1-based sheet row
+        arrayIndex: i, // index into `values`
         categoryId: row[categoryIdIdx],
         existingMa: row[maIdx],
       });
     });
 
     const MA_RE = /^MA-(\d+)$/;
-    let backfilled = 0;
 
+    // Assign MA codes into `values` in-memory. We do NOT write to the sheet
+    // inside this loop — everything lands in a single setValues() batch
+    // below so we never trigger a Sheets service timeout.
     Object.keys(byProject).forEach(function (projectId) {
       const rows = byProject[projectId];
-
-      // First pass: capture already-assigned MA codes for this project.
       const byCategory = {};
       let maxSeq = 0;
+
+      // First pass: reuse existing MA codes when already assigned.
       rows.forEach(function (r) {
         const m = MA_RE.exec(String(r.existingMa || ''));
         if (m) {
@@ -546,33 +568,40 @@ const OnInstall = (function () {
         }
       });
 
-      // Deterministic order for fresh assignments: sort by categoryId so
-      // repeated runs produce the same MA codes on the same data set.
-      const needsAssign = rows.filter(function (r) {
+      // Deterministic order for fresh assignments — sort by categoryId so
+      // repeated runs on the same data produce identical MA numbers.
+      rows.filter(function (r) {
         return !byCategory[r.categoryId] && !MA_RE.exec(String(r.existingMa || ''));
       }).sort(function (a, b) {
         return String(a.categoryId).localeCompare(String(b.categoryId));
-      });
-      needsAssign.forEach(function (r) {
-        if (byCategory[r.categoryId]) return; // covered by a sibling row in the same pass
+      }).forEach(function (r) {
+        if (byCategory[r.categoryId]) return; // covered by a sibling row
         maxSeq += 1;
         byCategory[r.categoryId] = 'MA-' + (maxSeq < 10 ? '0' + maxSeq : String(maxSeq));
       });
 
-      // Second pass: write MA codes into any row whose current value doesn't
-      // match the resolved (project, category) mapping.
+      // Apply resolved codes back into `values`.
       rows.forEach(function (r) {
         const target = byCategory[r.categoryId];
-        if (target && r.existingMa !== target) {
-          sheet.getRange(r.rowIndex, maIdx + 1).setValue(target);
-          backfilled++;
-        }
+        if (target) values[r.arrayIndex][maIdx] = target;
       });
     });
 
-    SpreadsheetApp.flush();
-    console.log('BudgetDetails: backfilled ' + backfilled + ' row(s) with MA codes.');
-    return { addedColumn: addedColumn, backfilledRows: backfilled };
+    // Count actual changes so the log tells the truth.
+    const originalMas = sheet.getRange(2, maIdx + 1, values.length, 1).getValues();
+    let changed = 0;
+    for (let i = 0; i < values.length; i++) {
+      if (String(originalMas[i][0] || '') !== String(values[i][maIdx] || '')) changed++;
+    }
+
+    // SINGLE batch write of the entire MA column. This is the whole point
+    // of the refactor — one setValues() call scales linearly with row count
+    // and never hits the per-cell timeout.
+    const maColumn = values.map(function (row) { return [row[maIdx] || '']; });
+    sheet.getRange(2, maIdx + 1, maColumn.length, 1).setValues(maColumn);
+
+    console.log('BudgetDetails: backfilled ' + changed + ' row(s) with MA codes (single batch write).');
+    return { addedColumn: addedColumn, backfilledRows: changed };
   }
 
   return {
