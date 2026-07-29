@@ -30,7 +30,7 @@ Auditor: internal (self-audit; not a substitute for external review).
 | 10.1.6 | Session stored server-side, not in cookies | ✅ PASS | Sessions live in the `Sessions` sheet + in-memory cache; the client only holds the opaque token in `localStorage`. Router validates on every RPC (`src/01-core/Router.gs:121-130`). | — |
 | 10.1.7 | Session expiry (idle) | ✅ PASS | `Config.SESSION_IDLE_MINUTES = 480`; sliding-touch on every authenticated call (`Router.gs:129`). | — |
 | 10.1.8 | Session invalidation on password change | ✅ PASS | `AuthService.changePassword` clears the session store for the user before returning. | Verify with test 1.3.4. |
-| 10.1.9 | Session invalidation on role change | ⚠️ PARTIAL | `UserService.updateRole` NOT wired to invalidate sessions — user keeps stale role in the current session until they log out. | **P2 backlog**: on role change, purge all sessions for that user. |
+| 10.1.9 | Session invalidation on role change | ✅ PASS *(fixed in Phase 2a)* | `UserRepository.update()` now diffs old vs new `roleId` and, on change (or on status flip to Locked/Inactive), calls `SessionStore.destroyForUser(id)`. All paths that mutate a User row go through this method, so it's a single choke-point. Logs `user.sessions_purged` for observability. | — |
 | 10.1.10 | Account lockout after N failed attempts | ✅ PASS | `Config.LOGIN_MAX_ATTEMPTS = 5`, window `15 min`; `AuthService.login` increments `failedLoginCount`, flips `status = Locked` on the 5th failure. | — |
 | 10.1.11 | Admin-only unlock | ✅ PASS | Only `user.update` scope (Admin per `Permissions.gs`) can flip `Locked` → `Active`. | — |
 | 10.1.12 | Rate limit login attempts / IP / minute | ➖ N/A (mitigated) | Apps Script doGet doesn't expose client IP. Mitigated by per-account 5-attempts/15-min lockout. Doc 05 § 10.1 wording pre-dates this realization. | Document the deviation in `docs/05-…md` (edit alongside this audit). |
@@ -63,7 +63,7 @@ Auditor: internal (self-audit; not a substitute for external review).
 | 10.3.3 | Auto-HTML-escape everywhere data is rendered | ✅ PASS | Templates use `<?= ... ?>` for data; `<?!= ... ?>` is used ONLY for trusted server-side partial includes (Head, layouts, module templates). Grep confirmed 63 uses of `<?!=` — all include() calls, no user data. | — |
 | 10.3.4 | No formula injection into Sheets | ✅ PASS | `git grep setFormula setFormulaR1C1` → 0 hits. All writes go through `Range.setValues()` which treats strings literally. | — |
 | 10.3.5 | Sheet API is not SQL — no query injection surface | ➖ N/A | Repositories build filters as JS predicates on in-memory rows; no query string is composed. | — |
-| 10.3.6 | Drive receipt: size cap | ⚠️ PARTIAL | Per-attachment 50 MB (`ExpenseValidator.gs:50`) vs. doc 05 § 10.3's "max 10 MB". Upload payload capped at 30 MB base64 (`ExpenseValidator.gs:106`). | **P2 backlog**: lower per-attachment cap to 10 MB and align payload cap; doc-05 or code — pick one and reconcile. |
+| 10.3.6 | Drive receipt: size cap | ✅ PASS *(fixed in Phase 2a)* | Reconciled via `Config.EXPENSE` block: `MAX_ATTACHMENT_BYTES = 25 MB`, `MAX_UPLOAD_PAYLOAD_BYTES ≈ 34 MB` (25 MB × 1.33 base64), `MAX_ATTACHMENTS_PER_EXPENSE = 20`. `ExpenseValidator` reads from Config so ops can lower without a code change. Doc 05 § 10.3 updated to match with the reasoning documented. | — |
 | 10.3.7 | Drive receipt: MIME allow-list | ✅ PASS *(fixed in Phase 1g-β2)* | `ExpenseValidator.gs` — `_mimeRule()` gates on `ALLOWED_MIME_EXACT = ['application/pdf']` + `ALLOWED_MIME_PREFIX = ['image/']`. Applied to both `_attachmentRules()` (list-based) and `validateUploadPayload()` (single-file upload). | — |
 | 10.3.8 | XSS defense via CSP meta tag | ⚠️ PARTIAL | Apps Script HtmlService applies its own CSP that Google controls; custom meta tags are stripped. Documented in doc 05 § 10.3 as "set what we can". | — |
 | 10.3.9 | Client-side validation never trusted | ✅ PASS | Every module re-validates server-side. UI `ERP.validation.*` is UX-only. | — |
@@ -116,7 +116,7 @@ Auditor: internal (self-audit; not a substitute for external review).
 | 10.7.1 | Web App deployed with a defined execution identity | ⚠️ OPERATIONAL | Not code-enforceable — must be verified in Apps Script Deploy dialog. `SETUP.md` documents the recommended settings (Execute as: Me, Access: Anyone in Workspace). | Add a "deployment sign-off" step to release checklist. |
 | 10.7.2 | `PASSWORD_PEPPER` set only in Script Properties | ✅ PASS | Enforced at boot; `Hasher.gs:38-47`. | — |
 | 10.7.3 | Spreadsheet ID may be committed (Sheet is ACL-protected on Google) | ✅ PASS | Documented in doc 05 § 10.7. | — |
-| 10.7.4 | Drive root shared only to Workspace domain, not public | ⚠️ OPERATIONAL | Not code-enforceable — verified manually on the folder's share settings. | Add a `verifyDeployment()` helper that fetches `DriveApp.getFolderById(Config.DRIVE_ROOT_FOLDER_ID).getSharingAccess()` and warns on `ANYONE_WITH_LINK` (Phase 2). |
+| 10.7.4 | Drive root shared only to Workspace domain, not public | ✅ PASS *(automated in Phase 2a)* | `src/07-triggers/DeploymentVerify.gs` — `verifyDeployment()` checks the Drive root's `getSharingAccess()` and flags `ANYONE` / `ANYONE_WITH_LINK` as FAIL. Bonus: also verifies spreadsheet openability, `PASSWORD_PEPPER` presence + entropy, all expected triggers installed, and `ENV` script property set. Prints a human-readable checklist and returns a machine-readable envelope so it can be called from a release script. | Run it before every deploy; the top-level wrapper `verifyDeployment` is exposed to the Run dropdown. |
 | 10.7.5 | Daily backup enabled | ✅ PASS | Phase 1g-α: `src/07-triggers/BackupService.gs` + `installBackupTrigger()`; 14-day retention. | — |
 | 10.7.6 | ENV property set (`dev`/`staging`/`prod`) | ✅ PASS | `Config.ENV` reads from `ScriptProperties.ENV` with `dev` default (`Config.gs:161-167`). | — |
 | 10.7.7 | Version bumped per release | ✅ OPERATIONAL | `Config.VERSION = '0.1.0'` at release-cut time. | Automate in release script (Phase 2). |
@@ -148,23 +148,27 @@ Auditor: internal (self-audit; not a substitute for external review).
 
 ## Summary
 
-**Totals after Phase 1g-β2 fixes:**
-- ✅ PASS: 45 *(was 42)*
-- ⚠️ PARTIAL: 7 *(was 9)*
-- ❌ FAIL: 0 *(was 1)*
+**Totals after Phase 2a housekeeping:**
+- ✅ PASS: 48 *(was 45)*
+- ⚠️ PARTIAL: 4 *(was 7)*
+- ❌ FAIL: 0
 - ➖ N/A: 4
 
 **Ship-blockers (P0):** none.
 
-**P1 items — closed in Phase 1g-β2:**
-1. **10.3.7** — MIME allow-list on receipt upload — ✅ shipped (`ExpenseValidator._mimeRule()`).
-2. **10.5.3** — Audit-log every `PERMISSION_DENIED` — ✅ shipped (`Router._auditPermissionDeniedSafe`).
-3. **10.4.4** — Re-verified as PASS (mask allow-list was already in place; audit corrected).
+**Fixes shipped by phase:**
 
-**Backlog (P2, before Phase 2 kickoff):**
-1. **10.1.9** — Purge sessions on role change.
-2. **10.3.6** — Reconcile Drive upload size caps (code 50 MB vs. doc 10 MB).
-3. **10.7.4** — Add `verifyDeployment()` helper for share-scope check.
+| Phase | Fixes |
+|---|---|
+| Phase 1g-β2 | 10.3.7 MIME allow-list · 10.5.3 PERMISSION_DENIED audit · 10.4.4 sensitive-key mask (re-verified) |
+| Phase 2a  | 10.1.9 session purge on role/status change · 10.3.6 upload-size cap reconciliation · 10.7.4 `verifyDeployment()` helper |
+
+**Remaining PARTIAL items** (all operational, no code work outstanding):
+
+- 10.1.12 — Per-IP login rate limit (Apps Script exposes no client IP; mitigated by 5-attempts/15-min account lockout).
+- 10.3.8 — XSS/CSP via meta tag limited by Google's HtmlService CSP policy.
+- 10.7.1 — Web App deployment identity (Execute-as / Access settings verified via `verifyDeployment()` bonus check but ultimately manual).
+- 10.7.7 — Version bumped per release — operational; automate in a release script when we have one.
 
 **Reviewers.** After external review, append the reviewer's name and date
 below and mark each finding with disposition (`Fixed` / `Accepted risk` /

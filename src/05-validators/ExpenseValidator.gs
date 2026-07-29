@@ -81,7 +81,9 @@ const ExpenseValidator = (function () {
       driveFileId: [R.required('driveFileId is required.'), R.string({ min: 5, max: 200 })],
       filename: [R.required('filename is required.'), R.string({ min: 1, max: 300 })],
       mimeType: [R.string({ max: 120 }), _mimeRule()],
-      sizeBytes: [R.number({ integer: true, min: 0, max: 50 * 1024 * 1024 })],
+      sizeBytes: [
+        R.number({ integer: true, min: 0, max: Config.EXPENSE.MAX_ATTACHMENT_BYTES }),
+      ],
     };
   }
 
@@ -102,8 +104,11 @@ const ExpenseValidator = (function () {
     if (!Array.isArray(attachments)) {
       throw ValidationError('attachments must be an array.');
     }
-    if (attachments.length > 20) {
-      throw ValidationError('Too many receipts (max 20 per expense).');
+    const maxAttachments = Config.EXPENSE.MAX_ATTACHMENTS_PER_EXPENSE;
+    if (attachments.length > maxAttachments) {
+      throw ValidationError(
+        'Too many receipts (max ' + maxAttachments + ' per expense).'
+      );
     }
     const rules = _attachmentRules();
     attachments.forEach(function (a, idx) {
@@ -137,7 +142,10 @@ const ExpenseValidator = (function () {
       expenseId: [R.required('expenseId is required.'), R.string({ min: 3, max: 60 })],
       filename: [R.required('filename is required.'), R.string({ min: 1, max: 300 })],
       mimeType: [R.string({ max: 120 }), _mimeRule()],
-      dataBase64: [R.required('File data is required.'), R.string({ min: 4, max: 30 * 1024 * 1024 })],
+      dataBase64: [
+        R.required('File data is required.'),
+        R.string({ min: 4, max: Config.EXPENSE.MAX_UPLOAD_PAYLOAD_BYTES }),
+      ],
     };
     ValidatorUtil.assert(rules, payload);
   }

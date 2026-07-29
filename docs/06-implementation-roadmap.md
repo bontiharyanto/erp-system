@@ -645,15 +645,46 @@ tests, security audit, user manual, and UAT template.
 
 ### 12.10 Phase 2 — Nice-to-Have (Weeks 15–20)
 
-Prioritas urutan implementasi:
-1. Project Issues (issue register, escalation, resolution tracking)
-2. Petty Cash formal workflow (terpisah dari Expense)
-3. Budget Request formal workflow
-4. Reports export (PDF via HtmlService → Blob, XLSX via Sheets copy)
-5. Advanced Filter builder
-6. Bulk import CSV
-7. Google Calendar sync milestone
-8. Dark mode
+Sliced one-PR-per-feature to keep review focused. Phase 2a is a
+housekeeping warmup that closes the three P2 items left over from the
+Phase 1 security audit; Phase 2b onward each add a nice-to-have feature.
+
+##### 12.10.a Phase 2a — Audit-backlog housekeeping ✅ DONE
+
+Deliverables:
+- **10.1.9 — Session purge on role/status change.** `UserRepository.update()`
+  diffs `roleId` and `status` between old/new records; on `roleId` change
+  or a transition into `Locked` / `Inactive` it calls
+  `SessionStore.destroyForUser(id)` and logs `user.sessions_purged`. All
+  User mutation paths funnel through this method so it's a single
+  choke-point.
+- **10.3.6 — Reconcile Drive upload size caps.** New `Config.EXPENSE`
+  block: `MAX_ATTACHMENT_BYTES = 25 MB`, `MAX_UPLOAD_PAYLOAD_BYTES ≈ 34 MB`,
+  `MAX_ATTACHMENTS_PER_EXPENSE = 20`. `ExpenseValidator` reads from
+  Config; Doc 05 § 10.3 updated to match with reasoning documented.
+- **10.7.4 — `verifyDeployment()` helper.** New
+  `src/07-triggers/DeploymentVerify.gs` runs 6 checks: spreadsheet
+  openable, Drive root openable, Drive share scope safe (fails
+  `ANYONE`/`ANYONE_WITH_LINK`), `PASSWORD_PEPPER` set and long enough,
+  all expected triggers installed, `ENV` script property set. Prints a
+  human-readable checklist and returns a machine-readable envelope so a
+  release script can gate on `result.ok`.
+
+Audit tally after 2a: **48 PASS / 4 PARTIAL / 0 FAIL / 4 N/A** — all
+remaining PARTIAL items are operational (no code work outstanding).
+
+##### 12.10.b Phase 2b — Project Issues (upcoming)
+
+Prioritas urutan implementasi (remaining features, one PR each):
+
+1. **Phase 2b — Project Issues** (issue register, escalation, resolution tracking) — up next
+2. **Phase 2c — Petty Cash** formal workflow (separate from Expense)
+3. **Phase 2d — Budget Request** formal workflow
+4. **Phase 2e — Reports export** (PDF via HtmlService → Blob, XLSX via Sheets copy)
+5. **Phase 2f — Advanced Filter builder**
+6. **Phase 2g — Bulk import CSV**
+7. **Phase 2h — Google Calendar sync** for milestones
+8. **Phase 2i — Dark mode**
 
 ### 12.11 Phase 3 — Future (On Demand)
 
