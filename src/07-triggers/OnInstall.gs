@@ -76,7 +76,7 @@ const OnInstall = (function () {
       'status', 'approvedBy', 'approvedAt', 'notes',
     ],
     [SHEETS.BUDGET_DETAILS]: [
-      'id', 'budgetId', 'categoryId',
+      'id', 'budgetId', 'categoryId', 'maCode',
       'plannedAmount', 'realizedAmount', 'remainingAmount', 'notes',
     ],
     [SHEETS.EXPENSES]: [
@@ -436,6 +436,145 @@ const OnInstall = (function () {
     console.log('----------------------------------------------------------');
   }
 
+  // -------------------------------------------------------------------------
+  // Migration: add `maCode` (Mata Anggaran) column to BudgetDetails and
+  // backfill any existing rows. Idempotent — safe to run multiple times.
+  //
+  // Assignment rule (matches BudgetService._assignMaCodes):
+  //   MA codes are stable per (project, category). Every distinct
+  //   category on a project gets its own MA-01 / MA-02 / … sequence.
+  //   The same category across multiple fiscal years shares the same MA.
+  // -------------------------------------------------------------------------
+
+  function migrateBudgetAddMaCode() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName(SHEETS.BUDGET_DETAILS);
+    if (!sheet) {
+      console.log('BudgetDetails sheet missing — run setupSpreadsheet() first.');
+      return { addedColumn: false, backfilledRows: 0 };
+    }
+
+    const lastCol = sheet.getLastColumn();
+    const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(String);
+    let maCol = headers.indexOf('maCode') + 1; // 1-based
+    let addedColumn = false;
+
+    if (maCol === 0) {
+      // Not present — append as the last non-audit column. Insert BEFORE
+      // the audit block ("createdAt" onwards) to keep audit trailing.
+      let insertBefore = headers.indexOf('createdAt') + 1;
+      if (insertBefore === 0) insertBefore = lastCol + 1;
+      sheet.insertColumnBefore(insertBefore);
+      sheet.getRange(1, insertBefore).setValue('maCode').setFontWeight('bold').setBackground('#f1f3f5');
+      maCol = insertBefore;
+      addedColumn = true;
+      SpreadsheetApp.flush();
+      console.log('BudgetDetails: added "maCode" column at position ' + maCol + '.');
+    }
+
+    // Backfill: read every non-empty row, group by projectId (via budget →
+    // project), then assign MA codes per project in category-sort order for
+    // deterministic sequences.
+    const lastRow = sheet.getLastRow();
+    if (lastRow < 2) {
+      console.log('BudgetDetails empty — nothing to backfill.');
+      return { addedColumn: addedColumn, backfilledRows: 0 };
+    }
+
+    // Re-read headers after possible insert.
+    const hdrs = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(String);
+    const idIdx = hdrs.indexOf('id');
+    const budgetIdIdx = hdrs.indexOf('budgetId');
+    const categoryIdIdx = hdrs.indexOf('categoryId');
+    const maIdx = hdrs.indexOf('maCode');
+    const deletedIdx = hdrs.indexOf('isDeleted');
+
+    if (idIdx < 0 || budgetIdIdx < 0 || categoryIdIdx < 0 || maIdx < 0) {
+      console.warn('BudgetDetails: missing expected columns; aborting backfill.');
+      return { addedColumn: addedColumn, backfilledRows: 0 };
+    }
+
+    const values = sheet.getRange(2, 1, lastRow - 1, sheet.getLastColumn()).getValues();
+
+    // Build budget → project map so we can group detail rows by project.
+    const budgetSheet = ss.getSheetByName(SHEETS.BUDGETS);
+    const bLastRow = budgetSheet.getLastRow();
+    const bHeaders = budgetSheet.getRange(1, 1, 1, budgetSheet.getLastColumn()).getValues()[0].map(String);
+    const bIdIdx = bHeaders.indexOf('id');
+    const bProjectIdx = bHeaders.indexOf('projectId');
+    const budgetToProject = {};
+    if (bLastRow > 1 && bIdIdx >= 0 && bProjectIdx >= 0) {
+      const bVals = budgetSheet.getRange(2, 1, bLastRow - 1, budgetSheet.getLastColumn()).getValues();
+      bVals.forEach(function (bRow) {
+        const bid = bRow[bIdIdx];
+        if (bid) budgetToProject[bid] = bRow[bProjectIdx];
+      });
+    }
+
+    // Group active detail rows by projectId → collect (rowIndex, categoryId, existingMa).
+    const byProject = {};
+    values.forEach(function (row, i) {
+      if (deletedIdx >= 0 && row[deletedIdx] === true) return; // skip soft-deleted
+      const rid = row[idIdx];
+      if (!rid) return;
+      const bid = row[budgetIdIdx];
+      const projectId = budgetToProject[bid];
+      if (!projectId) return; // orphaned or budget missing; leave alone
+      if (!byProject[projectId]) byProject[projectId] = [];
+      byProject[projectId].push({
+        rowIndex: i + 2, // 1-based sheet row
+        categoryId: row[categoryIdIdx],
+        existingMa: row[maIdx],
+      });
+    });
+
+    const MA_RE = /^MA-(\d+)$/;
+    let backfilled = 0;
+
+    Object.keys(byProject).forEach(function (projectId) {
+      const rows = byProject[projectId];
+
+      // First pass: capture already-assigned MA codes for this project.
+      const byCategory = {};
+      let maxSeq = 0;
+      rows.forEach(function (r) {
+        const m = MA_RE.exec(String(r.existingMa || ''));
+        if (m) {
+          const seq = Number(m[1]);
+          if (seq > maxSeq) maxSeq = seq;
+          if (!byCategory[r.categoryId]) byCategory[r.categoryId] = r.existingMa;
+        }
+      });
+
+      // Deterministic order for fresh assignments: sort by categoryId so
+      // repeated runs produce the same MA codes on the same data set.
+      const needsAssign = rows.filter(function (r) {
+        return !byCategory[r.categoryId] && !MA_RE.exec(String(r.existingMa || ''));
+      }).sort(function (a, b) {
+        return String(a.categoryId).localeCompare(String(b.categoryId));
+      });
+      needsAssign.forEach(function (r) {
+        if (byCategory[r.categoryId]) return; // covered by a sibling row in the same pass
+        maxSeq += 1;
+        byCategory[r.categoryId] = 'MA-' + (maxSeq < 10 ? '0' + maxSeq : String(maxSeq));
+      });
+
+      // Second pass: write MA codes into any row whose current value doesn't
+      // match the resolved (project, category) mapping.
+      rows.forEach(function (r) {
+        const target = byCategory[r.categoryId];
+        if (target && r.existingMa !== target) {
+          sheet.getRange(r.rowIndex, maIdx + 1).setValue(target);
+          backfilled++;
+        }
+      });
+    });
+
+    SpreadsheetApp.flush();
+    console.log('BudgetDetails: backfilled ' + backfilled + ' row(s) with MA codes.');
+    return { addedColumn: addedColumn, backfilledRows: backfilled };
+  }
+
   return {
     setupSpreadsheet: setupSpreadsheet,
     setupDriveRoot: setupDriveRoot,
@@ -447,6 +586,7 @@ const OnInstall = (function () {
     seedBudgetCategories: seedBudgetCategories,
     seedDefaultAdmin: seedDefaultAdmin,
     seedAll: seedAll,
+    migrateBudgetAddMaCode: migrateBudgetAddMaCode,
     _SCHEMA: SCHEMA,
   };
 })();
@@ -498,4 +638,8 @@ function seedDefaultAdmin() {
 
 function seedAll() {
   return OnInstall.seedAll();
+}
+
+function migrateBudgetAddMaCode() {
+  return OnInstall.migrateBudgetAddMaCode();
 }

@@ -84,6 +84,97 @@ const BudgetService = (function () {
     return details.reduce(function (s, d) { return s + (Number(d.plannedAmount) || 0); }, 0);
   }
 
+  // -------------------------------------------------------------------------
+  // MA (Mata Anggaran) — auto-assigned budget line codes, project-scoped.
+  //
+  // Rules:
+  //   - Codes are unique WITHIN a project across ALL fiscal years.
+  //   - The same category on the same project always gets the same code
+  //     (e.g. SALARY stays MA-01 across FY2026 + FY2027 for that project).
+  //   - Sequence never gets reused; when a new category is added, we pick
+  //     max(existing sequence numbers for this project) + 1.
+  //   - Existing details keep their code on update; only NEW categories
+  //     for the project get a fresh assignment.
+  // -------------------------------------------------------------------------
+
+  const MA_PREFIX = 'MA-';
+  const MA_PATTERN = /^MA-(\d+)$/;
+
+  function _formatMaCode(seq) {
+    return MA_PREFIX + (seq < 10 ? '0' + seq : String(seq));
+  }
+
+  function _parseMaSequence(code) {
+    if (!code) return 0;
+    const m = MA_PATTERN.exec(String(code).trim().toUpperCase());
+    return m ? Number(m[1]) : 0;
+  }
+
+  /**
+   * Build a project-wide MA map by scanning every budget for this project.
+   * Returns { byCategory: {categoryId: maCode}, maxSequence: number }.
+   */
+  function _projectMaState(projectId, excludeBudgetId) {
+    const budgets = BudgetRepository.findByProject(projectId);
+    const budgetIds = budgets
+      .map(function (b) { return b.id; })
+      .filter(function (id) { return id !== excludeBudgetId; });
+    const otherDetails = budgetIds.length
+      ? BudgetDetailRepository.findByBudgetIds(budgetIds)
+      : [];
+    const byCategory = {};
+    let maxSequence = 0;
+    otherDetails.forEach(function (d) {
+      const seq = _parseMaSequence(d.maCode);
+      if (!seq) return;
+      if (seq > maxSequence) maxSequence = seq;
+      // Preserve the FIRST assignment we saw — chronological order
+      // ("Approved earlier" wins). Since insertion order = row order in
+      // the sheet, iterating in-order gives us the earliest.
+      if (!byCategory[d.categoryId]) {
+        byCategory[d.categoryId] = d.maCode;
+      }
+    });
+    return { byCategory: byCategory, maxSequence: maxSequence };
+  }
+
+  /**
+   * Resolve or assign MA codes for a list of details on a single budget.
+   * `existingByCategory` are the details already stored on THIS budget
+   * (used so a category being re-saved keeps its existing MA — even if
+   * that MA doesn't yet appear in another budget of the project). Any
+   * newly added category picks up its code from the project-wide map
+   * or gets the next fresh sequence number.
+   *
+   * Returns a new array of detail records with `maCode` populated on
+   * every entry. Also returns the updated maxSequence so bulk inserts
+   * that add multiple new categories in one shot stay unique.
+   */
+  function _assignMaCodes(projectId, incoming, existingByCategory, currentBudgetId) {
+    const state = _projectMaState(projectId, currentBudgetId);
+    let seq = state.maxSequence;
+
+    // Fold in codes already assigned on the current budget so we reuse
+    // them across the current save (e.g. edits that keep a category).
+    const merged = Object.assign({}, state.byCategory);
+    Object.keys(existingByCategory || {}).forEach(function (catId) {
+      const d = existingByCategory[catId];
+      if (d && d.maCode && !merged[catId]) merged[catId] = d.maCode;
+      const s = _parseMaSequence(d && d.maCode);
+      if (s > seq) seq = s;
+    });
+
+    return incoming.map(function (d) {
+      let code = d.maCode || merged[d.categoryId];
+      if (!code) {
+        seq += 1;
+        code = _formatMaCode(seq);
+        merged[d.categoryId] = code;
+      }
+      return Object.assign({}, d, { maCode: code });
+    });
+  }
+
   function _softWarnings(totalPlanned, details) {
     const warnings = [];
     if (totalPlanned > Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD) {
@@ -160,28 +251,36 @@ const BudgetService = (function () {
     return out;
   }
 
-  function _writeDetails(budgetId, incoming, existing, ctx) {
+  function _writeDetails(budgetId, projectId, incoming, existing, ctx) {
     const existingByCategory = {};
     existing.forEach(function (d) { existingByCategory[d.categoryId] = d; });
+
+    // Assign MA codes up-front so both updates + inserts land with the
+    // correct value in a single pass.
+    const withMa = _assignMaCodes(projectId, incoming, existingByCategory, budgetId);
 
     const seen = {};
     const toInsert = [];
 
-    incoming.forEach(function (d) {
+    withMa.forEach(function (d) {
       seen[d.categoryId] = true;
       const existingDetail = existingByCategory[d.categoryId];
       const planned = Number(d.plannedAmount) || 0;
       if (existingDetail) {
         const realized = Number(existingDetail.realizedAmount) || 0;
-        BudgetDetailRepository.update(existingDetail.id, {
+        const patch = {
           plannedAmount: planned,
           remainingAmount: planned - realized,
           notes: d.notes || '',
-        }, ctx);
+        };
+        // Backfill MA on rows that pre-date the maCode column.
+        if (!existingDetail.maCode && d.maCode) patch.maCode = d.maCode;
+        BudgetDetailRepository.update(existingDetail.id, patch, ctx);
       } else {
         toInsert.push({
           budgetId: budgetId,
           categoryId: d.categoryId,
+          maCode: d.maCode,
           plannedAmount: planned,
           realizedAmount: 0,
           remainingAmount: planned,
@@ -257,7 +356,7 @@ const BudgetService = (function () {
         PermissionService.require(ctx, 'budget', 'update', 'own');
 
         const detailsBefore = BudgetDetailRepository.findByBudget(existing.id);
-        _writeDetails(existing.id, payload.details, detailsBefore, ctx);
+        _writeDetails(existing.id, existing.projectId, payload.details, detailsBefore, ctx);
 
         const updated = BudgetRepository.update(existing.id, {
           totalPlanned: totalPlanned,
@@ -286,10 +385,16 @@ const BudgetService = (function () {
         notes: payload.notes || '',
       }, ctx);
 
-      BudgetDetailRepository.insertMany(payload.details.map(function (d) {
+      // Assign MA codes by reconciling against every OTHER budget for
+      // this project (this new budget has no details yet, so pass an
+      // empty existing map).
+      const detailsWithMa = _assignMaCodes(payload.projectId, payload.details, {}, header.id);
+
+      BudgetDetailRepository.insertMany(detailsWithMa.map(function (d) {
         return {
           budgetId: header.id,
           categoryId: d.categoryId,
+          maCode: d.maCode,
           plannedAmount: Number(d.plannedAmount) || 0,
           realizedAmount: 0,
           remainingAmount: Number(d.plannedAmount) || 0,

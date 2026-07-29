@@ -517,6 +517,17 @@ const SeedDemoData = (function () {
 
     console.log('Budgets inserted=' + inserted + ' skipped=' + skipped +
       '; lines inserted=' + linesInserted);
+
+    // Backfill Mata Anggaran codes on every non-cancelled line. Idempotent;
+    // runs cheaply on an empty result set. Ensures seeded rows get MA
+    // codes even though we bypass BudgetService.upsert.
+    try {
+      const result = OnInstall.migrateBudgetAddMaCode();
+      console.log('MA backfill: addedColumn=' + result.addedColumn +
+        ', backfilledRows=' + result.backfilledRows);
+    } catch (e) {
+      console.warn('MA backfill skipped: ' + String(e && e.message || e));
+    }
   }
 
   function seedAssignments() {

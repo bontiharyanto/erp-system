@@ -58,12 +58,16 @@
 <div class="card mb-3">
   <div class="card-header bg-white d-flex align-items-center justify-content-between">
     <div class="fw-semibold">Line items</div>
-    <div class="text-muted small">Realized amounts light up once expenses are paid (Phase 1e-β).</div>
+    <div class="text-muted small">
+      MA (Mata Anggaran) codes are project-scoped &mdash; the same category keeps the same MA across fiscal years.
+      Realized amounts light up once expenses are paid (Phase 1e-&beta;).
+    </div>
   </div>
   <div class="table-responsive">
     <table class="table table-sm align-middle mb-0">
       <thead class="table-light">
         <tr>
+          <th style="width:90px;">MA</th>
           <th style="width:120px;">Code</th>
           <th>Category</th>
           <th class="text-end" style="width:170px;">Planned</th>
@@ -73,11 +77,11 @@
         </tr>
       </thead>
       <tbody id="erp-bdg-detail-tbody">
-        <tr><td colspan="6" class="text-center text-muted py-4">Loading…</td></tr>
+        <tr><td colspan="7" class="text-center text-muted py-4">Loading…</td></tr>
       </tbody>
       <tfoot>
         <tr class="table-light fw-semibold">
-          <td colspan="2">Total</td>
+          <td colspan="3">Total</td>
           <td class="text-end" id="erp-bdg-detail-foot-planned">—</td>
           <td class="text-end" id="erp-bdg-detail-foot-realized">—</td>
           <td class="text-end" id="erp-bdg-detail-foot-remaining">—</td>

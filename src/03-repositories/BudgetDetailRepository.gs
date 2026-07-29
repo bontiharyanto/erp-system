@@ -16,7 +16,7 @@ const BudgetDetailRepository = (function () {
     sheetName: SHEETS.BUDGET_DETAILS,
     idPrefix: ID_PREFIX.BUDGET_DETAIL,
     columns: [
-      'id', 'budgetId', 'categoryId',
+      'id', 'budgetId', 'categoryId', 'maCode',
       'plannedAmount', 'realizedAmount', 'remainingAmount', 'notes',
     ],
   });
@@ -43,6 +43,19 @@ const BudgetDetailRepository = (function () {
     const rows = base.findBy(function (d) { return d.budgetId === budgetId; });
     CacheHelper.put(key, rows, Config.CACHE_TTL.LOOKUP);
     return rows;
+  }
+
+  /**
+   * Return details for any of `budgetIds` in a single sheet scan. Used by
+   * BudgetService when it needs to reconcile MA codes across every budget
+   * that belongs to a given project (e.g. `MA-01` for SALARY should stay
+   * the same across FY2026 + FY2027 of the same project).
+   */
+  function findByBudgetIds(budgetIds) {
+    if (!budgetIds || !budgetIds.length) return [];
+    const set = {};
+    budgetIds.forEach(function (id) { set[id] = true; });
+    return base.findBy(function (d) { return !!set[d.budgetId]; });
   }
 
   /** Caller must run inside LockHelper.withLock. */
@@ -96,6 +109,7 @@ const BudgetDetailRepository = (function () {
       remainingAmount: data.remainingAmount !== undefined
         ? (Number(data.remainingAmount) || 0)
         : (planned - realized),
+      maCode: data.maCode || '',
     });
   }
 
@@ -103,6 +117,7 @@ const BudgetDetailRepository = (function () {
     findAll: findAll,
     findById: findById,
     findByBudget: findByBudget,
+    findByBudgetIds: findByBudgetIds,
     insert: insert,
     insertMany: insertMany,
     update: update,

@@ -179,6 +179,20 @@ Tasks:
     - 4 budgets covering every workflow state (Approved over threshold,
       Submitted, Draft, Approved on a Completed project)
     - Line items reference the 9 system categories seeded by OnInstall
+    - Seed backfills MA codes for the inserted rows via
+      `OnInstall.migrateBudgetAddMaCode()`
+- [x] **Mata Anggaran (MA) codes** — every budget line gets an auto
+  code (`MA-01`, `MA-02`, …) that is **stable per (project, category)**:
+  same category on FY 2026 + FY 2027 shares the same MA, so Indonesian
+  accounting can track a line's spend across years. Assignment lives in
+  `BudgetService._assignMaCodes`, backed by
+  `BudgetDetailRepository.findByBudgetIds`. `maCode` shows in the form
+  grid (as `auto` before save) and on the detail line-item table, and
+  the detail list is sorted by MA sequence
+- [x] `migrateBudgetAddMaCode()` — idempotent top-level migration that
+  adds the `maCode` column to an existing sheet and backfills existing
+  rows using the same per-project MA rules. Runs automatically at the
+  tail of `seedDemoBudgets()` so demo data is always MA-populated
 - [x] Audit log entries use `AUDIT_ACTION.APPROVE` / `REJECT` for
   approval decisions (distinct from generic UPDATE) — so the inbox
   in Phase 1f can back-fill decision history
