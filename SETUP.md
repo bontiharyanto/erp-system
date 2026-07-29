@@ -655,3 +655,102 @@ delivery, reminder triggers, and preferences land in **1f-β2**.
 - **Deferred to Phase 1f-β2**: `EmailService` retry queue + Gmail
   delivery, reminder triggers (assignment-expire, milestone
   reminders), notification preferences page
+
+## Upgrading to Phase 1f-β2 (Email + Preferences + Reminders)
+
+Phase 1f-β2 completes the Notification Center: emails delivered via
+Gmail on notification create, a preferences page for per-category
+control, and a daily reminder worker for milestones and assignments.
+
+**Run these once after pulling this phase:**
+
+1. `migrateNotifications()` — idempotent; now also ensures the
+   `UserPreferences` sheet exists. Safe to re-run.
+2. `installNotificationTriggers()` — registers two time-driven
+   triggers:
+   - **Daily @ 07:00** → `runDailyReminders` (milestones +
+     assignments)
+   - **Hourly** → `processEmailQueue` (deliver pending
+     notification emails)
+   Idempotent — checks for existing triggers by handler name.
+   **Run as the Gmail account you want appearing in the "From"
+   field of outbound emails.**
+3. *(Optional)* Run `processEmailQueue()` and `runDailyReminders()`
+   manually from the Apps Script editor once to confirm they work
+   before letting the scheduled triggers do it.
+
+**Verify:**
+
+- Sign in as any user, click the account dropdown → "Notification
+  preferences" → the page loads with 5 categories (Approvals,
+  Budgets, Milestones, Assignments, System) with two switches each.
+  Default state matches the documentation (approvals/budgets/system
+  email ON; milestones/assignments email OFF).
+- Toggle a switch → "Save changes" becomes enabled → save →
+  toast confirms.
+- Submit an expense as one user, then run `processEmailQueue()`
+  manually — the approver should receive an email in their Gmail
+  inbox with the accent-coloured banner and a "Review and approve"
+  CTA.
+- Set a milestone's `dueDate` to today, then run
+  `runDailyReminders()` — every active PM on the project receives
+  an in-app notification (and an email if they opted in).
+- Re-run `runDailyReminders()` the same day — no duplicate
+  notifications (per-day idempotency).
+
+**What ships in Phase 1f-β2:**
+
+- **`EmailService`** extended with:
+  - Per-type HTML templates (accent colour + CTA text vary by
+    `notification.type` so users can eyeball at a glance whether
+    something needs action vs is informational)
+  - `sendNotification(notif, user)` for direct sends
+  - `processEmailQueue()` — the hourly worker. Reads
+    `emailStatus='pending'` rows, delivers via MailApp, stamps
+    `sent`/`failed` + `emailSentAt` + `emailError`. Runs under
+    LockService so double-fires can't double-send. Retries up to
+    `Config.EMAIL.MAX_ATTEMPTS` (default 5) per row before marking
+    it `failed`. Batches to `Config.EMAIL.MAX_PER_RUN` (default
+    40) per run to stay well below the Gmail quota (100/day
+    consumer, 1500/day Workspace)
+  - Absolute deep-links: every email button + preference-link
+    resolves via `ScriptApp.getService().getUrl() + '#/…'` so
+    clicks land you back inside the deployed web-app.
+- **`UserPreferences` sheet** — one row per (userId, category).
+  Missing rows fall back to hard-coded defaults so users get
+  reasonable behaviour on day one without touching anything.
+  Cached per-user for fast repeat lookups during fan-out.
+- **`UserPreferencesService`** — `list` / `update` / `reset` and
+  an internal `effectiveFor(userId, category)` used by
+  NotificationService at emit time. Missing rows return the
+  default (opt-in for actionable events, opt-out for reminders).
+- **`NotificationService._emitToMany`** now consults preferences
+  per recipient. Users who opted out of BOTH channels are dropped
+  entirely (no row written). Users who only want email get the
+  row auto-marked read so it doesn't clutter the Bell.
+- **`ReminderService.runDailyReminders()`** — sweeps the
+  Milestones sheet (offsets: H-3, H-1, day-of, +1d overdue) and
+  the Assignments sheet (offsets: 7d before endDate, day-of
+  endDate). Recipients: every active PM/OM on the project;
+  assignments additionally notify the assignee if they have a
+  login. Idempotent per-day — checks existing notifications for
+  the same `(userId, type, relatedId, day)` before emitting.
+- **Preferences page** (`#/preferences`) — clean two-column table
+  with in-app + email switches. Dirty-tracking so "Save" only
+  enables on actual change. "Restore defaults" clears every custom
+  row. Linked from the account dropdown.
+- **`installNotificationTriggers()`** — one-shot installer for
+  both time-driven triggers. Idempotent — skips existing triggers
+  by handler name. Sibling `uninstallNotificationTriggers()`
+  removes them.
+- **Config knobs**:
+  - `Config.EMAIL.MAX_ATTEMPTS` (5) — retry cap per notification
+  - `Config.EMAIL.MAX_PER_RUN` (40) — batch size per worker tick
+  - `Config.EMAIL.QUEUE_MIN_AGE_MINUTES` (0) — defensive age
+    filter, primarily for future async use-cases
+  - `Config.REMINDERS.MILESTONE_OFFSETS_DAYS` ([3, 1, 0, -1])
+  - `Config.REMINDERS.ASSIGNMENT_OFFSETS_DAYS` ([7, 0])
+- **New enums**: `NOTIFICATION_TYPE` gains `MilestoneUpcoming`,
+  `MilestoneOverdue`, `AssignmentEndingSoon`, `AssignmentEndingToday`.
+
+Phase 1f is now complete. Next up: **Phase 1g — Polishing & UAT**.

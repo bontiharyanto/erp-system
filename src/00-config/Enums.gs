@@ -144,6 +144,11 @@ const NOTIFICATION_TYPE = Object.freeze({
   BUDGET_STEP_PENDING: 'BudgetStepPending',
   BUDGET_APPROVED: 'BudgetApproved',
   BUDGET_REJECTED: 'BudgetRejected',
+  // Reminders — Phase 1f-β2
+  MILESTONE_UPCOMING: 'MilestoneUpcoming',   // H-3 / H-1 / day-of
+  MILESTONE_OVERDUE: 'MilestoneOverdue',      // any day past due
+  ASSIGNMENT_ENDING_SOON: 'AssignmentEndingSoon', // 7d before endDate
+  ASSIGNMENT_ENDING_TODAY: 'AssignmentEndingToday', // endDate = today
 });
 
 /** Delivery status for the email side-channel (β2). */

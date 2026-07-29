@@ -199,6 +199,62 @@ const NotificationService = (function () {
     });
   }
 
+  /**
+   * Milestone reminder — sent by the daily reminder worker to every
+   * active PM/OM assigned to the milestone's project. Idempotency
+   * key is (userId, type, relatedId, dayBucket) so re-running the
+   * worker on the same day never double-sends.
+   */
+  function emitMilestoneReminder(milestone, project, recipientUserIds, kind, ctx) {
+    if (!milestone || !recipientUserIds || !recipientUserIds.length) return;
+    _safe(function () {
+      const isOverdue = kind === 'overdue';
+      const dueLabel = milestone.dueDate || 'unknown';
+      _emitToMany(recipientUserIds, {
+        category: NOTIFICATION_CATEGORY.MILESTONE,
+        type: isOverdue ? NOTIFICATION_TYPE.MILESTONE_OVERDUE : NOTIFICATION_TYPE.MILESTONE_UPCOMING,
+        title: isOverdue
+          ? 'Milestone overdue: ' + (milestone.name || 'unnamed')
+          : 'Milestone due soon: ' + (milestone.name || 'unnamed'),
+        body: (project ? project.name + ' — ' : '') +
+          (milestone.name || 'unnamed') +
+          (isOverdue
+            ? ' was due on ' + dueLabel + ' and has not been marked completed.'
+            : ' is due on ' + dueLabel + '.'),
+        link: project ? '#/projects/' + project.id : '#/projects',
+        relatedType: 'milestone',
+        relatedId: milestone.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Assignment "ending soon" or "ending today" reminder — sent to the
+   * assigned employee's user if they have a login, and to every PM on
+   * the project (so the PM has a chance to extend before it lapses).
+   */
+  function emitAssignmentEndingReminder(assignment, project, recipientUserIds, kind, ctx) {
+    if (!assignment || !recipientUserIds || !recipientUserIds.length) return;
+    _safe(function () {
+      const today = kind === 'today';
+      _emitToMany(recipientUserIds, {
+        category: NOTIFICATION_CATEGORY.ASSIGNMENT,
+        type: today ? NOTIFICATION_TYPE.ASSIGNMENT_ENDING_TODAY : NOTIFICATION_TYPE.ASSIGNMENT_ENDING_SOON,
+        title: today
+          ? 'Assignment ends today'
+          : 'Assignment ends in 7 days',
+        body: (project ? project.name + ' — ' : '') +
+          (assignment.role || 'assignment') +
+          (today
+            ? ' ends today (' + (assignment.endDate || '') + ').'
+            : ' ends on ' + (assignment.endDate || '') + '. Extend if the resource is still needed.'),
+        link: '#/assignments',
+        relatedType: 'assignment',
+        relatedId: assignment.id,
+      }, ctx);
+    });
+  }
+
   function emitBudgetRejected(budget, chain, ctx, reason) {
     if (!budget) return;
     _safe(function () {
@@ -331,8 +387,12 @@ const NotificationService = (function () {
 
   /**
    * Fan out one notification body to a set of user ids. Deduplicates
-   * the recipient list so a user gets exactly one row per event even
-   * if they're both PM and Finance on the same project.
+   * the recipient list, then consults each recipient's preferences
+   * to decide whether to write the in-app row and whether to queue
+   * an email.
+   *
+   * If in-app is off AND email is off for a user × category, the
+   * recipient is skipped entirely — no row is written for them.
    */
   function _emitToMany(userIds, body, ctx) {
     if (!userIds || !userIds.length) return [];
@@ -341,7 +401,23 @@ const NotificationService = (function () {
     userIds.forEach(function (uid) {
       if (!uid || seen[uid]) return;
       seen[uid] = true;
-      rows.push(Object.assign({}, body, { userId: uid }));
+
+      const prefs = UserPreferencesService.effectiveFor(uid, body.category);
+
+      // Skip if the user opted out of both channels — no row at all.
+      if (!prefs.inAppEnabled && !prefs.emailEnabled) return;
+
+      // If they only want email, we still write the row (so the
+      // email worker can pick it up) but mark it as auto-read so it
+      // doesn't clutter the Bell.
+      const isRead = !prefs.inAppEnabled;
+      const row = Object.assign({}, body, {
+        userId: uid,
+        isRead: isRead,
+        readAt: isRead ? DateUtil.nowIso() : '',
+        emailStatus: prefs.emailEnabled ? NOTIFICATION_EMAIL_STATUS.PENDING : '',
+      });
+      rows.push(row);
     });
     if (!rows.length) return [];
     return NotificationRepository.insertMany(rows, ctx);
@@ -414,6 +490,9 @@ const NotificationService = (function () {
     emitBudgetStepAdvanced: emitBudgetStepAdvanced,
     emitBudgetApproved: emitBudgetApproved,
     emitBudgetRejected: emitBudgetRejected,
+    // Reminders (Phase 1f-β2)
+    emitMilestoneReminder: emitMilestoneReminder,
+    emitAssignmentEndingReminder: emitAssignmentEndingReminder,
 
     // Query
     list: list,

@@ -1,0 +1,64 @@
+<!--
+  Preferences page — for now just Notification preferences. Future
+  personal preferences (theme, timezone, etc.) can slot in as tabs
+  next to it.
+-->
+<section class="erp-page">
+  <header class="d-flex align-items-center justify-content-between mb-3">
+    <div>
+      <h4 class="mb-1"><span class="material-icons align-middle me-1">tune</span>Preferences</h4>
+      <p class="text-muted mb-0 small">Personal settings — only you can see or change these.</p>
+    </div>
+  </header>
+
+  <div class="card">
+    <div class="card-header bg-white d-flex align-items-center justify-content-between">
+      <div>
+        <div class="fw-semibold">Notifications</div>
+        <div class="text-muted small">
+          Choose where each category of notification is delivered — the Bell dropdown,
+          your email, or both.
+        </div>
+      </div>
+      <button type="button" class="btn btn-outline-secondary btn-sm" id="erp-pref-reset">
+        <span class="material-icons align-middle me-1" style="font-size:16px;">restart_alt</span>
+        Restore defaults
+      </button>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th>Category</th>
+            <th style="width: 120px;" class="text-center">
+              <span class="material-icons align-middle me-1" style="font-size:16px;">notifications</span>
+              In-app
+            </th>
+            <th style="width: 120px;" class="text-center">
+              <span class="material-icons align-middle me-1" style="font-size:16px;">mail</span>
+              Email
+            </th>
+          </tr>
+        </thead>
+        <tbody id="erp-pref-tbody">
+          <tr><td colspan="3" class="text-center text-muted py-4">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card-footer bg-white d-flex align-items-center justify-content-between">
+      <div class="text-muted small" id="erp-pref-status">Loaded defaults.</div>
+      <div>
+        <button type="button" class="btn btn-primary btn-sm" id="erp-pref-save" disabled>
+          <span class="material-icons align-middle me-1" style="font-size:16px;">save</span>
+          Save changes
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="alert alert-info small mt-3">
+    <strong>Emails go to your login email.</strong> Delivery uses the Gmail account that
+    owns this Apps Script deployment, so make sure your ERP account email is one you
+    actually check. You can turn every category to in-app-only from this page.
+  </div>
+</section>
