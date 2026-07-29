@@ -84,10 +84,10 @@
     </button>
   </li>
   <li class="nav-item" role="presentation">
-    <button class="nav-link disabled" type="button" title="Available in Phase 1e">Budget</button>
+    <button class="nav-link" data-tab="budget" type="button">Budget</button>
   </li>
   <li class="nav-item" role="presentation">
-    <button class="nav-link disabled" type="button" title="Available in Phase 1e">Expenses</button>
+    <button class="nav-link disabled" type="button" title="Available in Phase 1e-\u03b2">Expenses</button>
   </li>
 </ul>
 
@@ -156,6 +156,18 @@
       </div>
       <div id="erp-prj-detail-team-container">
         <div class="text-center text-muted py-4">Loading team…</div>
+      </div>
+    </div>
+
+    <div data-tab-panel="budget" hidden>
+      <div class="d-flex align-items-center justify-content-between mb-3">
+        <div class="text-muted small">Latest budgets for this project. Expense drawdown is coming in Phase 1e-&beta;.</div>
+        <button class="btn btn-outline-primary btn-sm" id="erp-prj-detail-budget-new">
+          <span class="material-icons align-middle me-1" style="font-size:16px;">savings</span>New budget
+        </button>
+      </div>
+      <div id="erp-prj-detail-budget-container">
+        <div class="text-center text-muted py-4">Loading budgets&hellip;</div>
       </div>
     </div>
   </div>

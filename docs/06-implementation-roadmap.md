@@ -128,12 +128,82 @@ Definition of Done: many-to-many multi-role fully functional dengan UI intuitif.
 
 ### 12.7 Phase 1e — Budget + Expense (Weeks 10–12)
 
+Ships as **two sequential PRs** so Budget planning can be smoke-tested
+before Expense + Approval chain lands.
+
+#### 12.7.α Phase 1e-α — Budget planning + approval (this PR)
+
 Tasks:
-- [ ] `BudgetRepository`, `BudgetDetailRepository`, `BudgetCategoryRepository`
-- [ ] `BudgetService` (upsert, submit, approve, reject, revise)
-- [ ] `BudgetValidator`
-- [ ] `BudgetController`
-- [ ] UI Budget: BudgetForm (category × amount grid), BudgetList
+- [x] `BudgetRepository`, `BudgetDetailRepository`, `BudgetCategoryRepository`
+  (uniqueness on projectId + fiscalYear, code-uniqueness for categories,
+  cache invalidation by id / project / year / (project,year))
+- [x] `BudgetValidator` — hard rules (FK, amount ≥ 0 & max 2 dp, dup
+  categoryId in grid, code shape); soft warnings live in the service
+- [x] `BudgetService`:
+    - `upsert` — single "save the grid" entrypoint; diffs details in place
+      when status ∈ {Draft, Revised}, refuses if Submitted/Approved
+    - `submit` (Draft/Revised → Submitted)
+    - `approve` (Submitted → Approved) — sets `approvedBy` + `approvedAt`
+    - `reject` (Submitted → Rejected) — requires a reason, appends it
+      to notes with a timestamped `[Rejected on …]` header
+    - `revise` (Rejected → Revised) — owner reopens for edits
+    - `remove` — soft-delete a Draft budget + its details
+- [x] `BudgetCategoryService` — admin CRUD; system categories can be
+  renamed but code + delete are locked
+- [x] `BudgetController` — routes: `budget.list/.get/.upsert/.submit/
+  .approve/.reject/.revise/.delete` + `budgetCategory.*`
+- [x] Soft warnings on upsert/submit:
+    - `OVER_DIRECTOR_THRESHOLD` — total > `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD`
+    - `CATEGORY_HEAVY` — a single line item takes > 80% of the total
+    - `EMPTY_CATEGORY` — a line item with plannedAmount = 0 kept in the
+      grid
+- [x] UI: **Budget list** — filters by project + fiscal year + status,
+  status badges, deep link to detail
+- [x] UI: **Budget form** — modal grid (project × fiscal-year picker →
+  category × plannedAmount table + notes + running total). Editing a
+  budget locks project + fiscalYear (they are the unique key). Grid
+  editor supports Add-one-category, Add-every-category, per-row remove
+- [x] UI: **Budget detail** — 3-stat card (Planned / Realized /
+  Remaining), line-item table with columns for planned + realized +
+  remaining, approve / reject / revise / edit / delete actions gated
+  by both status and `ERP.can('budget', …)`
+- [x] UI: Settings → **Budget Categories** CRUD tab — mirrors the
+  Departments / Positions pattern, plus a description field and a
+  system-lock indicator
+- [x] UI: Project Detail → **Budget** tab lit up — replaces the Phase 1c
+  disabled placeholder; shows per-year budgets for this project with
+  deep link into the full detail
+- [x] `FormatUtil.currency` — server-side currency formatter for warning
+  messages, locale-aware via `Config.DEFAULT_CURRENCY`
+- [x] Demo seed additions in `SeedDemoData.gs`:
+    - 4 budgets covering every workflow state (Approved over threshold,
+      Submitted, Draft, Approved on a Completed project)
+    - Line items reference the 9 system categories seeded by OnInstall
+- [x] Audit log entries use `AUDIT_ACTION.APPROVE` / `REJECT` for
+  approval decisions (distinct from generic UPDATE) — so the inbox
+  in Phase 1f can back-fill decision history
+- [ ] Notifications on submit / approve / reject — **deferred to Phase 1f**
+  (audit-log entries are already captured for back-fill)
+- [ ] Multi-step Director approval for budgets > `BUDGET_DIRECTOR_THRESHOLD`
+  — **deferred to Phase 1e-β**, will reuse the approval-chain engine
+  built there; today we surface a soft warning and let a single
+  Finance/Director approval finalize the budget
+- [ ] Manual test — **pending user validation**:
+    - Draft → submit → approve happy path
+    - Draft → submit → reject with reason → revise → resubmit → approve
+    - Over-threshold soft warning fires
+    - Delete a Draft (with line items) succeeds; delete an Approved
+      budget is refused
+    - Budget Categories tab: rename a system category (name change
+      persists, code is locked); delete a custom category with no
+      references succeeds
+
+Definition of Done: budget-only workflow fully functional; Expenses,
+Director-two-step, and email notifications ship in the next PRs.
+
+#### 12.7.β Phase 1e-β — Expense + approval chain + realization (next PR)
+
+Tasks:
 - [ ] `ExpenseRepository`, `ExpenseService`, `ExpenseValidator`, `ExpenseController`
 - [ ] Approval workflow engine: threshold-based routing, approval chain in JSON
 - [ ] `ApprovalService` (routeNext, approve, reject)
@@ -141,8 +211,9 @@ Tasks:
 - [ ] UI Approval Inbox (per user role)
 - [ ] Realtime remaining budget update on expense pay
 - [ ] Email notification untuk approval chain
+- [ ] Retrofit multi-step Director approval to Budget module
 - [ ] Audit log semua approval decision
-- [ ] Manual test: 
+- [ ] Manual test:
   - Submit expense < PM threshold → langsung ke Finance
   - Submit expense > Director threshold → PM → Finance → Director
   - Reject di step manapun → notif requester

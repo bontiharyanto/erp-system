@@ -1,0 +1,177 @@
+<!--
+  Budget module — list view. The detail view lives in BudgetDetail.html and
+  is swapped in when the route contains a budget id (#/budgets/BDG_...).
+
+  The form is a modal (#erp-bdg-form-modal) launched from either the New
+  button (empty grid pre-filled with system categories) or the Edit action
+  on a Draft/Revised row.
+-->
+<div id="erp-bdg-list-view">
+  <div class="d-flex align-items-center justify-content-between mb-3">
+    <div>
+      <h4 class="mb-1">Budgets</h4>
+      <p class="text-muted small mb-0">One budget per project × fiscal year. Draft → Submitted → Approved.</p>
+    </div>
+    <button class="btn btn-primary" id="erp-bdg-new-btn">
+      <span class="material-icons align-middle me-1" style="font-size:18px;">savings</span>
+      New budget
+    </button>
+  </div>
+
+  <div class="card mb-3">
+    <div class="card-body py-3">
+      <div class="row g-2">
+        <div class="col-md-4">
+          <label class="form-label small text-muted mb-1">Project</label>
+          <select class="form-select form-select-sm" id="erp-bdg-filter-project">
+            <option value="">All projects</option>
+          </select>
+        </div>
+        <div class="col-md-3">
+          <label class="form-label small text-muted mb-1">Fiscal year</label>
+          <select class="form-select form-select-sm" id="erp-bdg-filter-year">
+            <option value="">All years</option>
+          </select>
+        </div>
+        <div class="col-md-3">
+          <label class="form-label small text-muted mb-1">Status</label>
+          <select class="form-select form-select-sm" id="erp-bdg-filter-status">
+            <option value="">All statuses</option>
+            <option value="Draft">Draft</option>
+            <option value="Submitted">Submitted</option>
+            <option value="Approved">Approved</option>
+            <option value="Rejected">Rejected</option>
+            <option value="Revised">Revised</option>
+          </select>
+        </div>
+        <div class="col-md-2 d-flex align-items-end">
+          <button class="btn btn-outline-secondary btn-sm w-100" id="erp-bdg-filter-clear">Clear</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th style="width:110px;">FY</th>
+            <th>Project</th>
+            <th class="text-end" style="width:170px;">Total planned</th>
+            <th class="text-end" style="width:170px;">Realized</th>
+            <th style="width:130px;">Status</th>
+            <th style="width:150px;">Approver</th>
+            <th style="width:100px;" class="text-end">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="erp-bdg-tbody">
+          <tr><td colspan="7" class="text-center text-muted py-5">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card-footer bg-white text-muted small" id="erp-bdg-footer">—</div>
+  </div>
+</div>
+
+<!-- Detail view is injected here by Budget.js when route is #/budgets/:id -->
+<div id="erp-bdg-detail-view" hidden></div>
+
+<!-- ============================================================
+     Create / edit modal (grid). Used by both the list + detail views.
+============================================================= -->
+<div class="modal fade" tabindex="-1" id="erp-bdg-form-modal" aria-hidden="true">
+  <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
+    <form class="modal-content" id="erp-bdg-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title" id="erp-bdg-form-title">New budget</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" name="id" />
+        <div class="alert alert-danger d-none" id="erp-bdg-form-alert" role="alert"></div>
+        <div class="alert alert-warning d-none" id="erp-bdg-form-warnings" role="alert"></div>
+
+        <div class="row g-3 mb-3">
+          <div class="col-md-7">
+            <label class="form-label">Project <span class="text-danger">*</span></label>
+            <select class="form-select" name="projectId" required id="erp-bdg-form-project">
+              <option value="">Select project…</option>
+            </select>
+            <div class="invalid-feedback d-block" data-field-error="projectId"></div>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">Fiscal year <span class="text-danger">*</span></label>
+            <input type="number" min="2000" max="2100" step="1" class="form-control" name="fiscalYear" required />
+            <div class="invalid-feedback d-block" data-field-error="fiscalYear"></div>
+          </div>
+          <div class="col-md-2 d-flex align-items-end">
+            <div class="text-muted small">Total planned</div>
+          </div>
+        </div>
+
+        <div class="d-flex align-items-center justify-content-between mb-2">
+          <div class="text-muted small">Set a planned amount per category. Zero amounts are dropped on save.</div>
+          <div>
+            <span class="text-muted small me-2">Total planned</span>
+            <span class="fw-semibold" id="erp-bdg-form-total">—</span>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-sm align-middle mb-2">
+            <thead class="table-light">
+              <tr>
+                <th style="width:110px;">Code</th>
+                <th>Category</th>
+                <th style="width:210px;">Planned amount</th>
+                <th>Notes</th>
+                <th style="width:40px;"></th>
+              </tr>
+            </thead>
+            <tbody id="erp-bdg-form-grid-tbody"></tbody>
+          </table>
+        </div>
+        <div class="d-flex gap-2 mt-1">
+          <select class="form-select form-select-sm" id="erp-bdg-form-add-cat" style="max-width:280px;">
+            <option value="">Add another category…</option>
+          </select>
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="erp-bdg-form-add-cat-btn">Add</button>
+          <button type="button" class="btn btn-link btn-sm text-muted" id="erp-bdg-form-add-all">Add every category</button>
+        </div>
+
+        <div class="mt-3">
+          <label class="form-label small text-muted">Notes</label>
+          <textarea class="form-control" name="notes" rows="2" maxlength="1000" placeholder="Assumptions, scope, reference documents…"></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <div class="me-auto text-muted small" id="erp-bdg-form-meta"></div>
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="erp-bdg-form-save">Save draft</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Reject reason prompt -->
+<div class="modal fade" tabindex="-1" id="erp-bdg-reject-modal" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="erp-bdg-reject-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title">Reject budget</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" name="id" />
+        <div class="alert alert-danger d-none" data-alert></div>
+        <label class="form-label">Reason for rejection <span class="text-danger">*</span></label>
+        <textarea class="form-control" name="reason" rows="3" required maxlength="1000" placeholder="Describe what needs to change before approval."></textarea>
+        <div class="invalid-feedback d-block" data-field-error="reason"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-danger">Reject &amp; return to author</button>
+      </div>
+    </form>
+  </div>
+</div>

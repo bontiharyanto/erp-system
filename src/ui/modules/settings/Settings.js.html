@@ -1,15 +1,20 @@
 <script>
   /**
-   * Settings module — CRUD for Departments and Positions.
+   * Settings module — CRUD for Departments, Positions, and Budget Categories.
    * Registers the 'settings' route into ERP.routes.
    * Admin-only UI; the server enforces via PermissionService.
+   *
+   * Budget categories have two extra rules beyond dept/position:
+   *   - `description` field is editable
+   *   - `isSystem` categories (seeded during OnInstall) can be renamed but
+   *     their `code` is locked and delete is refused server-side
    */
   (function () {
     'use strict';
 
     if (!window.ERP) return;
 
-    var STATE = { departments: [], positions: [], modal: null };
+    var STATE = { departments: [], positions: [], budgetCategories: [], modal: null };
 
     function rowHtml(kind, r) {
       var actions =
@@ -24,6 +29,29 @@
             '<td><code class="small">' + ERP.escapeHtml(r.code || '') + '</code></td>' +
             '<td>' + ERP.escapeHtml(r.name || '') + '</td>' +
             '<td class="text-end">' + actions + '</td>' +
+          '</tr>'
+        );
+      }
+      if (kind === 'budgetCategory') {
+        // System categories: rename allowed, delete blocked.
+        var deleteBtn = r.isSystem
+          ? '<button class="btn btn-sm btn-outline-secondary disabled" title="System category — cannot delete">' +
+              '<span class="material-icons" style="font-size:16px;">lock</span></button>'
+          : '<button class="btn btn-sm btn-outline-danger" data-action="delete" title="Delete">' +
+              '<span class="material-icons" style="font-size:16px;">delete</span></button>';
+        var bcActions =
+          '<button class="btn btn-sm btn-outline-secondary me-1" data-action="edit" title="Edit">' +
+          '<span class="material-icons" style="font-size:16px;">edit</span></button>' + deleteBtn;
+        var sysBadge = r.isSystem
+          ? '<span class="badge text-bg-secondary"><span class="material-icons align-middle" style="font-size:12px;">lock</span> System</span>'
+          : '<span class="badge text-bg-light border">Custom</span>';
+        return (
+          '<tr data-id="' + ERP.escapeHtml(r.id) + '">' +
+            '<td><code class="small">' + ERP.escapeHtml(r.code || '') + '</code></td>' +
+            '<td>' + ERP.escapeHtml(r.name || '') + '</td>' +
+            '<td class="text-muted small">' + ERP.escapeHtml(r.description || '—') + '</td>' +
+            '<td>' + sysBadge + '</td>' +
+            '<td class="text-end">' + bcActions + '</td>' +
           '</tr>'
         );
       }
@@ -67,21 +95,48 @@
         .then(function (rows) { STATE.positions = rows || []; renderPosTable(); });
     }
 
+    function renderBudgetCategoryTable() {
+      var tbody = document.getElementById('erp-bcat-tbody');
+      if (!tbody) return;
+      if (!STATE.budgetCategories.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted py-4">No budget categories yet.</td></tr>';
+        return;
+      }
+      var sorted = STATE.budgetCategories.slice().sort(function (a, b) {
+        // System first (kept together at top), then alpha by code.
+        if (!!b.isSystem !== !!a.isSystem) return (b.isSystem ? 1 : 0) - (a.isSystem ? 1 : 0);
+        return String(a.code || '').localeCompare(String(b.code || ''));
+      });
+      tbody.innerHTML = sorted.map(function (r) { return rowHtml('budgetCategory', r); }).join('');
+    }
+
+    function loadBudgetCategories() {
+      return ERP.api('budgetCategory.list', {})
+        .then(function (rows) { STATE.budgetCategories = rows || []; renderBudgetCategoryTable(); });
+    }
+
     function openModal(kind, record) {
       var form = document.getElementById('erp-master-form');
       var title = document.getElementById('erp-master-modal-title');
       var levelWrap = document.getElementById('erp-master-level-wrap');
+      var descWrap = document.getElementById('erp-master-desc-wrap');
+      var sysNote = document.getElementById('erp-master-system-note');
       form.reset();
       form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
       document.getElementById('erp-master-alert').classList.add('d-none');
+      sysNote.classList.add('d-none');
+      levelWrap.hidden = true;
+      descWrap.hidden = true;
 
       document.getElementById('erp-master-kind').value = kind;
       if (kind === 'department') {
         title.textContent = record ? 'Edit department' : 'New department';
-        levelWrap.hidden = true;
-      } else {
+      } else if (kind === 'position') {
         title.textContent = record ? 'Edit position' : 'New position';
         levelWrap.hidden = false;
+      } else if (kind === 'budgetCategory') {
+        title.textContent = record ? 'Edit budget category' : 'New budget category';
+        descWrap.hidden = false;
       }
 
       if (record) {
@@ -90,6 +145,10 @@
         form.code.readOnly = true; // code is a stable natural key
         form.name.value = record.name || '';
         if (kind === 'position') form.level.value = record.level || '';
+        if (kind === 'budgetCategory') {
+          form.description.value = record.description || '';
+          if (record.isSystem) sysNote.classList.remove('d-none');
+        }
       } else {
         form.id.value = '';
         form.code.readOnly = false;
@@ -117,9 +176,17 @@
         name: form.name.value.trim(),
       };
       if (kind === 'position') payload.level = form.level.value || '';
+      if (kind === 'budgetCategory') payload.description = form.description.value.trim();
       var id = form.id.value;
       if (id) payload.id = id;
       var action = kind + (id ? '.update' : '.create');
+
+      var successMsg = kind === 'department' ? 'Department saved.'
+        : kind === 'position' ? 'Position saved.'
+        : 'Budget category saved.';
+      var reloader = kind === 'department' ? loadDepts
+        : kind === 'position' ? loadPositions
+        : loadBudgetCategories;
 
       btn.disabled = true;
       btn.textContent = 'Saving…';
@@ -127,8 +194,8 @@
       ERP.api(action, payload)
         .then(function () {
           STATE.modal.hide();
-          ERP.toast(kind === 'department' ? 'Department saved.' : 'Position saved.', 'success');
-          return kind === 'department' ? loadDepts() : loadPositions();
+          ERP.toast(successMsg, 'success');
+          return reloader();
         })
         .catch(function (err) {
           if (err && err.details && err.details.fields) {
@@ -153,7 +220,9 @@
       var tr = btn.closest('tr[data-id]');
       if (!tr) return;
       var id = tr.getAttribute('data-id');
-      var list = kind === 'department' ? STATE.departments : STATE.positions;
+      var list = kind === 'department' ? STATE.departments
+        : kind === 'position' ? STATE.positions
+        : STATE.budgetCategories;
       var row = list.find(function (r) { return r.id === id; });
       if (!row) return;
 
@@ -161,10 +230,15 @@
         openModal(kind, row);
       } else if (btn.getAttribute('data-action') === 'delete') {
         if (!confirm('Delete ' + kind + ' "' + row.name + '"?')) return;
+        var reloader = kind === 'department' ? loadDepts
+          : kind === 'position' ? loadPositions
+          : loadBudgetCategories;
+        var label = kind === 'budgetCategory' ? 'Budget category' :
+          kind.charAt(0).toUpperCase() + kind.slice(1);
         ERP.api(kind + '.delete', { id: id })
           .then(function () {
-            ERP.toast(kind.charAt(0).toUpperCase() + kind.slice(1) + ' deleted.', 'success');
-            return kind === 'department' ? loadDepts() : loadPositions();
+            ERP.toast(label + ' deleted.', 'success');
+            return reloader();
           })
           .catch(function (err) {
             ERP.toast((err && err.message) || 'Delete failed.', 'danger');
@@ -174,15 +248,19 @@
 
     ERP.registerRoute('settings', function (content) {
       content.innerHTML = document.getElementById('erp-tpl-settings').innerHTML;
+      STATE.modal = null; // template re-injected → any prior modal instance is stale
 
       document.getElementById('erp-dept-new-btn').addEventListener('click', function () { openModal('department', null); });
       document.getElementById('erp-pos-new-btn').addEventListener('click', function () { openModal('position', null); });
+      document.getElementById('erp-bcat-new-btn').addEventListener('click', function () { openModal('budgetCategory', null); });
       document.getElementById('erp-master-form').addEventListener('submit', submitForm);
       document.getElementById('erp-dept-tbody').addEventListener('click', function (e) { handleAction('department', e); });
       document.getElementById('erp-pos-tbody').addEventListener('click', function (e) { handleAction('position', e); });
+      document.getElementById('erp-bcat-tbody').addEventListener('click', function (e) { handleAction('budgetCategory', e); });
 
       loadDepts();
       loadPositions();
+      loadBudgetCategories();
     });
   })();
 </script>

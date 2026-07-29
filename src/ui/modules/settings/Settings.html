@@ -14,6 +14,11 @@
       <span class="material-icons align-middle me-1" style="font-size:18px;">work</span>Positions
     </button>
   </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link" data-bs-toggle="tab" data-bs-target="#erp-tab-bcats" type="button" role="tab">
+      <span class="material-icons align-middle me-1" style="font-size:18px;">category</span>Budget categories
+    </button>
+  </li>
 </ul>
 
 <div class="tab-content pt-3">
@@ -67,6 +72,36 @@
       </div>
     </div>
   </div>
+
+  <div class="tab-pane fade" id="erp-tab-bcats" role="tabpanel">
+    <div class="d-flex align-items-center justify-content-between mb-3">
+      <div class="text-muted small">
+        Chart-of-accounts-style buckets for budget planning &amp; expense classification.
+        System categories can be renamed but not deleted.
+      </div>
+      <button class="btn btn-primary btn-sm" id="erp-bcat-new-btn">
+        <span class="material-icons align-middle me-1" style="font-size:16px;">add</span>New category
+      </button>
+    </div>
+    <div class="card">
+      <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0" id="erp-bcat-table">
+          <thead class="table-light">
+            <tr>
+              <th style="width:130px;">Code</th>
+              <th>Name</th>
+              <th>Description</th>
+              <th style="width:110px;">System</th>
+              <th style="width:120px;" class="text-end">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="erp-bcat-tbody">
+            <tr><td colspan="5" class="text-center text-muted py-4">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
 </div>
 
 <div class="modal fade" tabindex="-1" id="erp-master-modal" aria-hidden="true">
@@ -101,6 +136,17 @@
             <option>Junior</option><option>Mid</option><option>Senior</option>
             <option>Lead</option><option>Head</option><option>Executive</option>
           </select>
+        </div>
+
+        <div class="mb-3" id="erp-master-desc-wrap" hidden>
+          <label class="form-label">Description</label>
+          <textarea class="form-control" name="description" rows="2" maxlength="500"
+            placeholder="What kinds of expenses land in this bucket?"></textarea>
+        </div>
+
+        <div class="alert alert-info small py-2 d-none" id="erp-master-system-note">
+          <span class="material-icons align-middle me-1" style="font-size:16px;">lock</span>
+          This is a system category. You can rename it, but the code and delete are locked.
         </div>
       </div>
       <div class="modal-footer">

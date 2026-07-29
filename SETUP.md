@@ -220,7 +220,7 @@ In the Apps Script editor, **Deploy → Manage deployments → Edit → Version 
   - **Clients**: table with search + industry filter, create/edit modal, per-row deactivate. Project counts shown inline.
   - **Projects (list)**: table with search + client / status / priority / type filters, progress bar per row, deep link to detail
   - **Projects (form)**: 3-step wizard (Info → Timeline & budget → Milestones), inline milestone editor with weight, validation errors jump you back to the offending step
-  - **Projects (detail)**: header cards (progress / timeline / contract value), status dropdown, tabbed body (Overview + Milestones; Team enabled in Phase 1d; Budget / Expenses in Phase 1e), inline "Complete milestone" action
+  - **Projects (detail)**: header cards (progress / timeline / contract value), status dropdown, tabbed body (Overview + Milestones; Team enabled in Phase 1d; Budget enabled in Phase 1e-α; Expenses in Phase 1e-β), inline "Complete milestone" action
 
 ## What ships in Phase 1d
 
@@ -249,3 +249,85 @@ In the Apps Script editor, **Deploy → Manage deployments → Edit → Version 
   - **Employee Detail** (was deferred from Phase 1b): Profile + Assignments tabs, active-allocation stat card that flags over-allocation, and a "Manage" link into the Assignments page pre-focused on the employee
 - **List perf**: repository caches by-project and by-employee separately, invalidated on every write; the workload report loops all active assignments in the window exactly once and pre-indexes employees by id.
 - **Deferred to Phase 1f**: in-app notifications on assignment create/update/cancel — the audit-log entries are captured now so the notification bell can back-fill from history when it lands.
+
+## What ships in Phase 1e-α
+
+**⭐ Core requirement — Budget planning + approval (per project × fiscal year)**
+
+Phase 1e is being shipped in two sequential PRs. This one — **1e-α** —
+covers everything needed to plan, review, and approve a budget. Expense
+entry, receipt uploads, the multi-step approval chain engine, and the
+realtime remaining-budget drawdown all land in **1e-β**.
+
+- Repositories:
+  - `BudgetRepository` — caches by id / project / fiscalYear /
+    (projectId, fiscalYear); enforces uniqueness of the (project × FY)
+    pair on insert
+  - `BudgetDetailRepository` — caches by parent budgetId and by id;
+    supports `insertMany` for the first save and per-row diffing on
+    subsequent saves
+  - `BudgetCategoryRepository` — small master table cache pattern
+    (mirrors Departments / Positions), plus an `isSystem` flag carried
+    through from the OnInstall seed
+- Services:
+  - `BudgetService` — `list / get / upsert / submit / approve / reject /
+    revise / remove`. `upsert` is the single "save the grid" entrypoint;
+    it diffs `details` in place when status ∈ {Draft, Revised}, refuses
+    if the budget is Submitted/Approved
+  - `BudgetCategoryService` — admin CRUD gated by `budget.create.all` /
+    `budget.update.all`; system categories can be renamed but their
+    `code` is locked and delete is refused server-side
+- Validators: `BudgetValidator` — hard rules for header (FK, fiscalYear
+  2000–2100 integer, status ∈ `BUDGET_STATUS`) and each detail
+  (categoryId + `plannedAmount ≥ 0` max 2 dp); duplicate categoryIds in
+  a single grid are rejected before the service is even called
+- Controllers: `BudgetController` — 8 `budget.*` routes + 5
+  `budgetCategory.*` routes
+- **Status transitions** are enforced centrally:
+  `Draft → Submitted → Approved` (happy path);
+  `Submitted → Rejected → Revised → Submitted` (revise cycle).
+  Any illegal transition throws `INVALID_STATE_TRANSITION` — the UI
+  keys off both `status` and `ERP.can('budget', …)` to gate action
+  buttons, but the server never trusts the client
+- **Soft warnings** (non-blocking, surfaced in `response.meta.warnings`):
+  - `OVER_DIRECTOR_THRESHOLD` — total planned exceeds
+    `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD` (default: IDR 50,000,000).
+    Director sign-off is expected out-of-band until the multi-step
+    approval engine lands in 1e-β
+  - `CATEGORY_HEAVY` — one category takes more than 80% of the total,
+    a common sign of miscategorized amounts
+  - `EMPTY_CATEGORY` — a line item with `plannedAmount = 0` is still in
+    the grid; user should either fill or remove
+- **Audit log**: `AUDIT_ACTION.APPROVE` / `REJECT` are used for approval
+  decisions (distinct from generic `UPDATE`). The notification bell in
+  Phase 1f can back-fill decision history from these entries
+- **Currency formatting**: server-side `FormatUtil.currency(amount,
+  code)` uses `Intl.NumberFormat` with the locale derived from the
+  currency code (fallback: grouped digits). Used inside warning
+  messages so users see e.g. "Rp 4.500.000.000" in their locale
+- UI pages:
+  - **Budgets** — list with filters (project + fiscal year + status),
+    status badges, clear-filters shortcut, deep link to detail
+  - **Budget form** — modal grid: project + fiscal year picker (locked
+    on edit), Add-one-category picker, Add-every-category shortcut,
+    running total, per-row remove; zero-amount rows are dropped on
+    save; warnings surface inline instead of blocking the submit
+  - **Budget detail** — three-card summary (Planned / Realized /
+    Remaining) with a progress bar, line-item table (planned, realized
+    placeholder, remaining), action buttons gated by status +
+    permission (Edit / Submit for Draft/Revised; Approve / Reject for
+    Submitted; Revise for Rejected; Delete for Draft only)
+  - **Reject modal** — captures a required reason that is appended to
+    the notes field with a `[Rejected on <iso>]` header for audit
+  - **Settings → Budget Categories** — CRUD tab alongside Departments
+    / Positions, plus a description field and a "System" badge that
+    disables delete on seeded categories
+  - **Project Detail → Budget tab** — lit up; shows per-fiscal-year
+    budgets for that project with deep link into the full detail
+- **Demo seed additions**: 4 budgets covering every state (Approved
+  over threshold, Submitted, Draft, Approved on a Completed project),
+  each referencing the 9 system categories seeded during OnInstall
+- **Deferred to Phase 1e-β**: expense entry, receipt uploads, approval
+  chain engine, realtime budget realization on Paid, email
+  notifications through the approval chain, retrofit of multi-step
+  Director approval to the Budget module

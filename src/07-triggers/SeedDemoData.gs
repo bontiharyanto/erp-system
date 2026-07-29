@@ -15,6 +15,11 @@
  *   - Single-project line staff (Engineers, QA, Designer)
  *   - Historical assignments on the Completed project (audit trail demo)
  *   - 1 employee left unassigned (resource pool demo)
+ *   - 4 budgets covering every workflow state
+ *       * Approved + over-Director-threshold (Sinar Jaya HQ Tower)
+ *       * Submitted, waiting for approval (Core Banking Migration)
+ *       * Draft, still being planned (MediCare Patient Portal)
+ *       * Approved + Completed project (Sinar Jaya Warehouse Extension)
  *
  * Run from the Apps Script editor:
  *   Function dropdown → seedDemoData → Run
@@ -373,6 +378,147 @@ const SeedDemoData = (function () {
       '; milestones inserted=' + msInserted);
   }
 
+  // ---------- Budgets ----------
+  // One budget per (project × fiscal year). Covers every state we care about
+  // in the workflow: Draft (owner still editing), Submitted (waiting for
+  // Finance/Director sign-off), Approved (unlocked for expenses), and a
+  // second Approved for the Completed project to keep historical coverage.
+  //
+  // Fiscal year 2026 matches project startDate ranges in the fixture set.
+
+  const BUDGETS = [
+    {
+      projectName: 'Sinar Jaya HQ Tower',
+      fiscalYear: 2026,
+      status: 'Approved',
+      approverEmail: 'eka.pratiwi@acme.example',
+      notes: 'Year-one construction budget. Contingency sized at ~11% given foundation risk.',
+      lines: [
+        { code: 'SALARY',     plannedAmount: 2500000000, notes: 'Site staff, engineers, PM allocations.' },
+        { code: 'TOOLS',      plannedAmount:  300000000, notes: 'Design + PM software licences.' },
+        { code: 'TRAVEL',     plannedAmount:  200000000, notes: 'Site visits, supplier meetings.' },
+        { code: 'EQUIPMENT',  plannedAmount:  800000000, notes: 'Cranes, formwork, safety gear.' },
+        { code: 'MARKETING',  plannedAmount:   50000000, notes: 'Ground-breaking + press event.' },
+        { code: 'TRAINING',   plannedAmount:  100000000, notes: 'HSE certifications, on-site drills.' },
+        { code: 'CONTINGENCY',plannedAmount:  500000000, notes: 'Reserve for foundation-phase surprises.' },
+        { code: 'OTHER',      plannedAmount:   50000000, notes: 'Permits, minor expenses.' },
+      ],
+    },
+    {
+      projectName: 'Core Banking Migration',
+      fiscalYear: 2026,
+      status: 'Submitted',
+      notes: 'Awaiting Finance review. Cloud spend front-loaded for data migration phase.',
+      lines: [
+        { code: 'SALARY',     plannedAmount: 1800000000, notes: 'Engineering + PM allocations.' },
+        { code: 'CLOUD',      plannedAmount:  300000000, notes: 'Migration cluster + parallel-run env.' },
+        { code: 'TOOLS',      plannedAmount:  100000000, notes: 'Data mapping + testing tools.' },
+        { code: 'TRAVEL',     plannedAmount:   50000000, notes: 'On-site cutover support.' },
+        { code: 'TRAINING',   plannedAmount:  100000000, notes: 'Bank staff training sessions.' },
+        { code: 'CONTINGENCY',plannedAmount:  150000000, notes: '~6% reserve for cutover risks.' },
+      ],
+    },
+    {
+      projectName: 'MediCare Patient Portal',
+      fiscalYear: 2026,
+      status: 'Draft',
+      notes: 'PM still tuning cloud spend estimates before submitting.',
+      lines: [
+        { code: 'SALARY',     plannedAmount:  500000000, notes: 'Devs + QA + designer.' },
+        { code: 'CLOUD',      plannedAmount:  100000000, notes: 'Hosting + HIPAA-equivalent storage.' },
+        { code: 'TOOLS',      plannedAmount:   50000000, notes: 'Design + collab tools.' },
+        { code: 'TRAINING',   plannedAmount:   50000000, notes: 'Clinician onboarding kit.' },
+        { code: 'CONTINGENCY',plannedAmount:  100000000, notes: 'Reserve for regulator feedback.' },
+      ],
+    },
+    {
+      projectName: 'Sinar Jaya Warehouse Extension',
+      fiscalYear: 2026,
+      status: 'Approved',
+      approverEmail: 'eka.pratiwi@acme.example',
+      notes: 'Closed out — kept for historical reporting.',
+      lines: [
+        { code: 'SALARY',     plannedAmount:  500000000, notes: '' },
+        { code: 'EQUIPMENT',  plannedAmount:  250000000, notes: 'Extension-specific gear.' },
+        { code: 'TRAVEL',     plannedAmount:   50000000, notes: '' },
+        { code: 'CONTINGENCY',plannedAmount:  150000000, notes: '' },
+        { code: 'OTHER',      plannedAmount:   50000000, notes: '' },
+      ],
+    },
+  ];
+
+  function seedBudgets() {
+    console.log('--- Seeding budgets ---');
+    let inserted = 0, skipped = 0, linesInserted = 0;
+
+    LockHelper.withLock(function () {
+      BUDGETS.forEach(function (spec) {
+        const proj = ProjectRepository.findAll().find(function (p) {
+          return p.name === spec.projectName;
+        });
+        if (!proj) {
+          console.warn('Skipping budget — project not found: ' + spec.projectName);
+          skipped++;
+          return;
+        }
+
+        // Idempotency: one budget per (project, fiscalYear).
+        const existing = BudgetRepository.findByProjectAndYear(proj.id, spec.fiscalYear);
+        if (existing) { skipped++; return; }
+
+        const totalPlanned = spec.lines.reduce(function (s, l) {
+          return s + (Number(l.plannedAmount) || 0);
+        }, 0);
+
+        let approvedBy = '';
+        let approvedAt = '';
+        if (spec.status === 'Approved') {
+          // approvedBy stores a Users.id (matches ctx.userId at approval time).
+          // Prefer the specified approver's User row; fall back to 'system'
+          // for seeds where the user hasn't been provisioned yet.
+          const approverUser = spec.approverEmail
+            ? UserRepository.findByEmail(spec.approverEmail)
+            : null;
+          approvedBy = (approverUser && approverUser.id) || 'system';
+          approvedAt = DateUtil.nowIso();
+        }
+
+        const budget = BudgetRepository.insert({
+          projectId: proj.id,
+          fiscalYear: spec.fiscalYear,
+          totalPlanned: totalPlanned,
+          totalRealized: 0,
+          status: spec.status,
+          approvedBy: approvedBy,
+          approvedAt: approvedAt,
+          notes: spec.notes || '',
+        }, SYSTEM_CTX);
+        inserted++;
+
+        // Line items — resolved by category code against the seeded catalog.
+        spec.lines.forEach(function (l) {
+          const cat = BudgetCategoryRepository.findByCode(l.code);
+          if (!cat) {
+            console.warn('  Line skipped, category not found: ' + l.code);
+            return;
+          }
+          BudgetDetailRepository.insert({
+            budgetId: budget.id,
+            categoryId: cat.id,
+            plannedAmount: Number(l.plannedAmount) || 0,
+            realizedAmount: 0,
+            remainingAmount: Number(l.plannedAmount) || 0,
+            notes: l.notes || '',
+          }, SYSTEM_CTX);
+          linesInserted++;
+        });
+      });
+    });
+
+    console.log('Budgets inserted=' + inserted + ' skipped=' + skipped +
+      '; lines inserted=' + linesInserted);
+  }
+
   function seedAssignments() {
     console.log('--- Seeding assignments ---');
     let inserted = 0, skipped = 0;
@@ -437,6 +583,7 @@ const SeedDemoData = (function () {
     seedClients();
     seedProjectsAndMilestones();
     seedAssignments();
+    seedBudgets();
     console.log('==========================================================');
     console.log('DEMO DATA SEED — complete.');
     console.log('Log in as ' + Config.SUPPORT_EMAIL + ' and open #/assignments.');
@@ -448,6 +595,7 @@ const SeedDemoData = (function () {
     seedClients: seedClients,
     seedProjectsAndMilestones: seedProjectsAndMilestones,
     seedAssignments: seedAssignments,
+    seedBudgets: seedBudgets,
     seedAll: seedAll,
   };
 })();
@@ -474,4 +622,8 @@ function seedDemoProjects() {
 
 function seedDemoAssignments() {
   return SeedDemoData.seedAssignments();
+}
+
+function seedDemoBudgets() {
+  return SeedDemoData.seedBudgets();
 }

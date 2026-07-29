@@ -596,6 +596,7 @@
           tabs.forEach(function (t) { t.classList.toggle('active', t === tab); });
           panels.forEach(function (p) { p.hidden = p.getAttribute('data-tab-panel') !== name; });
           if (name === 'team') loadTeamTab(project);
+          if (name === 'budget') loadBudgetTab(project);
         });
       });
 
@@ -635,6 +636,17 @@
       // Preload team so the tab badge shows the real count on first render.
       loadTeamTab(project);
 
+      // Budget tab (Phase 1e-α: read-only summary + link into full budget page).
+      var newBudgetBtn = document.getElementById('erp-prj-detail-budget-new');
+      if (newBudgetBtn) {
+        newBudgetBtn.addEventListener('click', function () {
+          // Deep-link to the budgets page with the project pre-selected via the
+          // filter dropdown. The user clicks "New budget" from there — the
+          // upsert form defaults to this year.
+          window.location.hash = '#/budgets';
+        });
+      }
+
       // Milestone actions
       document.getElementById('erp-prj-detail-ms-new').addEventListener('click', function () {
         openMilestoneModal(null, project.id);
@@ -659,6 +671,61 @@
       }).then(function (rows) {
         if (count) count.textContent = Array.isArray(rows) ? rows.length : 0;
       });
+    }
+
+    function loadBudgetTab(project) {
+      var container = document.getElementById('erp-prj-detail-budget-container');
+      if (!container) return;
+      container.innerHTML = '<div class="text-center text-muted py-4">' +
+        '<div class="spinner-border spinner-border-sm me-2"></div>Loading budgets…</div>';
+      ERP.api('budget.list', { projectId: project.id })
+        .then(function (rows) {
+          if (!Array.isArray(rows) || !rows.length) {
+            container.innerHTML =
+              '<div class="text-center text-muted py-4">' +
+              '<span class="material-icons d-block mb-2" style="font-size:36px;">savings</span>' +
+              'No budgets for this project yet.' +
+              ' <a class="ms-2" href="#/budgets">Create one</a></div>';
+            return;
+          }
+          var statusColor = {
+            Draft: 'secondary', Submitted: 'info', Approved: 'success',
+            Rejected: 'danger', Revised: 'warning',
+          };
+          var html =
+            '<div class="table-responsive"><table class="table table-sm align-middle mb-0">' +
+              '<thead class="table-light"><tr>' +
+                '<th style="width:110px;">FY</th>' +
+                '<th class="text-end">Planned</th>' +
+                '<th class="text-end">Realized</th>' +
+                '<th style="width:130px;">Status</th>' +
+                '<th style="width:110px;" class="text-end"></th>' +
+              '</tr></thead><tbody>' +
+              rows.map(function (b) {
+                var color = statusColor[b.status] || 'secondary';
+                var planned = 'IDR ' + (Number(b.totalPlanned) || 0).toLocaleString();
+                var realized = 'IDR ' + (Number(b.totalRealized) || 0).toLocaleString();
+                return (
+                  '<tr>' +
+                    '<td><span class="badge text-bg-light border">' + ERP.escapeHtml(String(b.fiscalYear || '—')) + '</span></td>' +
+                    '<td class="text-end">' + ERP.escapeHtml(planned) + '</td>' +
+                    '<td class="text-end">' + ERP.escapeHtml(realized) + '</td>' +
+                    '<td><span class="badge text-bg-' + color + '">' + ERP.escapeHtml(b.status) + '</span></td>' +
+                    '<td class="text-end">' +
+                      '<a class="btn btn-sm btn-outline-primary" href="#/budgets/' + ERP.escapeHtml(b.id) + '">Open</a>' +
+                    '</td>' +
+                  '</tr>'
+                );
+              }).join('') +
+            '</tbody></table></div>';
+          container.innerHTML = html;
+        })
+        .catch(function (err) {
+          container.innerHTML =
+            '<div class="alert alert-danger">' +
+            ERP.escapeHtml((err && err.message) || 'Failed to load budgets.') +
+            '</div>';
+        });
     }
 
     function handleMilestoneAction(action, id, project) {
