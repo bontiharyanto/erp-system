@@ -20,6 +20,14 @@
     <div class="erp-toast-container"></div>
 
     <!--
+      Always-mounted modals. Bootstrap .modal.fade is display:none by
+      default, so this doesn't affect layout. Keeping them at the shell
+      level lets any view open them (e.g. the assignment modal is used
+      from the Assignments page and both detail tabs).
+    -->
+    <?!= include('modules/assignment/AssignmentModal') ?>
+
+    <!--
       Server-rendered partials stashed as hidden templates. app.js pulls them
       out and injects them into the DOM as routes are entered. This avoids
       embedding partials as JS-string literals (which would break on
@@ -29,7 +37,32 @@
     <template id="erp-tpl-forgot"><?!= include('modules/auth/Forgot') ?></template>
     <template id="erp-tpl-reset"><?!= include('modules/auth/ResetPassword') ?></template>
     <template id="erp-tpl-change"><?!= include('modules/auth/ChangePassword') ?></template>
+    <template id="erp-tpl-employees"><?!= include('modules/employee/Employee') ?></template>
+    <template id="erp-tpl-clients"><?!= include('modules/client/Client') ?></template>
+    <template id="erp-tpl-projects"><?!= include('modules/project/Project') ?></template>
+    <template id="erp-tpl-project-detail"><?!= include('modules/project/ProjectDetail') ?></template>
+    <template id="erp-tpl-employee-detail"><?!= include('modules/employee/EmployeeDetail') ?></template>
+    <template id="erp-tpl-assignments"><?!= include('modules/assignment/Assignment') ?></template>
+    <template id="erp-tpl-budgets"><?!= include('modules/budget/Budget') ?></template>
+    <template id="erp-tpl-budget-detail"><?!= include('modules/budget/BudgetDetail') ?></template>
+    <template id="erp-tpl-expenses"><?!= include('modules/expense/Expense') ?></template>
+    <template id="erp-tpl-expense-detail"><?!= include('modules/expense/ExpenseDetail') ?></template>
+    <template id="erp-tpl-approvals"><?!= include('modules/approval/Approval') ?></template>
+    <template id="erp-tpl-dashboard"><?!= include('modules/dashboard/Dashboard') ?></template>
+    <template id="erp-tpl-preferences"><?!= include('modules/preferences/Preferences') ?></template>
+    <template id="erp-tpl-settings"><?!= include('modules/settings/Settings') ?></template>
 
     <?!= include('assets/app.js') ?>
+    <?!= include('modules/employee/Employee.js') ?>
+    <?!= include('modules/client/Client.js') ?>
+    <?!= include('modules/project/Project.js') ?>
+    <?!= include('modules/assignment/Assignment.js') ?>
+    <?!= include('modules/budget/Budget.js') ?>
+    <?!= include('modules/expense/Expense.js') ?>
+    <?!= include('modules/approval/Approval.js') ?>
+    <?!= include('modules/dashboard/Dashboard.js') ?>
+    <?!= include('modules/notification/Notification.js') ?>
+    <?!= include('modules/preferences/Preferences.js') ?>
+    <?!= include('modules/settings/Settings.js') ?>
   </body>
 </html>

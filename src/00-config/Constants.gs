@@ -21,7 +21,9 @@ const SHEETS = Object.freeze({
   BUDGETS: 'Budgets',
   BUDGET_DETAILS: 'BudgetDetails',
   EXPENSES: 'Expenses',
+  EXPENSE_ATTACHMENTS: 'ExpenseAttachments',
   NOTIFICATIONS: 'Notifications',
+  USER_PREFERENCES: 'UserPreferences',
   AUDIT_LOGS: 'AuditLogs',
   SETTINGS: 'Settings',
 });
@@ -43,7 +45,9 @@ const ID_PREFIX = Object.freeze({
   BUDGET: 'BDG',
   BUDGET_DETAIL: 'BDL',
   EXPENSE: 'EXP',
+  EXPENSE_ATTACHMENT: 'EXA',
   NOTIFICATION: 'NTF',
+  USER_PREFERENCE: 'PRF',
   AUDIT_LOG: 'LOG',
   SETTING: 'SET',
 });

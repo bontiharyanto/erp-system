@@ -1,0 +1,847 @@
+<script>
+  /**
+   * Project module — list, multi-step create/edit wizard, and detail view
+   * with milestone CRUD.
+   *
+   * Route surface (both handled by the 'projects' route):
+   *   #/projects         → list view
+   *   #/projects/<id>    → detail view (tabbed)
+   *
+   * The list and detail templates live in the same route so state (STATE.rows,
+   * ref data caches) is preserved across in-app navigation.
+   */
+  (function () {
+    'use strict';
+
+    if (!window.ERP) return;
+
+    var STATE = {
+      rows: [],
+      clients: [],
+      employees: [],
+      filters: { query: '', clientId: '', status: '', priority: '', projectType: '' },
+      formModal: null,
+      formStep: 1,
+      formMilestones: [],
+      current: null,
+      msModal: null,
+    };
+
+    var STATUS_BADGES = {
+      Draft: 'secondary',
+      Active: 'primary',
+      OnHold: 'warning',
+      Completed: 'success',
+      Cancelled: 'dark',
+    };
+    var PRIORITY_BADGES = {
+      Low: 'light border',
+      Medium: 'info',
+      High: 'warning',
+      Critical: 'danger',
+    };
+    var MS_STATUS_BADGES = {
+      Pending: 'secondary',
+      InProgress: 'primary',
+      Completed: 'success',
+      Overdue: 'danger',
+    };
+
+    function fmt(v, fallback) {
+      return v == null || v === '' ? (fallback || '—') : ERP.escapeHtml(v);
+    }
+
+    function fmtDate(v) { return v ? ERP.escapeHtml(String(v).substring(0, 10)) : '—'; }
+
+    function fmtCurrency(v, currency) {
+      if (v == null || v === '') return '—';
+      var n = Number(v);
+      if (isNaN(n)) return ERP.escapeHtml(String(v));
+      return ERP.escapeHtml((currency || 'IDR') + ' ' + n.toLocaleString());
+    }
+
+    // ---------------------------------------------------------------
+    // Ref data (clients + employees) — cached in STATE for both views.
+    // ---------------------------------------------------------------
+
+    function loadRefData() {
+      return Promise.all([
+        ERP.api('client.list', {}).catch(function () { return []; }),
+        ERP.api('employee.list', {}).catch(function () { return []; }),
+      ]).then(function (results) {
+        STATE.clients = results[0] || [];
+        STATE.employees = results[1] || [];
+        populateFilterDropdowns();
+        populateFormDropdowns();
+      });
+    }
+
+    function populateFilterDropdowns() {
+      var clientSel = document.getElementById('erp-prj-filter-client');
+      if (clientSel) {
+        clientSel.innerHTML = '<option value="">All clients</option>' +
+          STATE.clients.map(function (c) {
+            return '<option value="' + ERP.escapeHtml(c.id) + '">' +
+              ERP.escapeHtml(c.companyName) + '</option>';
+          }).join('');
+      }
+    }
+
+    function populateFormDropdowns() {
+      var clientSel = document.getElementById('erp-prj-form-client');
+      if (clientSel) {
+        clientSel.innerHTML = '<option value="">Select client…</option>' +
+          STATE.clients.map(function (c) {
+            return '<option value="' + ERP.escapeHtml(c.id) + '">' +
+              ERP.escapeHtml(c.companyName) + ' (' + ERP.escapeHtml(c.clientCode) + ')</option>';
+          }).join('');
+      }
+      var mgrSel = document.getElementById('erp-prj-form-manager');
+      if (mgrSel) {
+        mgrSel.innerHTML = '<option value="">Unassigned (assign later)</option>' +
+          STATE.employees.map(function (e) {
+            return '<option value="' + ERP.escapeHtml(e.id) + '">' +
+              ERP.escapeHtml(e.fullName || (e.firstName + ' ' + e.lastName)) +
+              (e.positionName ? ' — ' + ERP.escapeHtml(e.positionName) : '') +
+              '</option>';
+          }).join('');
+      }
+    }
+
+    // ---------------------------------------------------------------
+    // List view
+    // ---------------------------------------------------------------
+
+    function hasActiveFilters() {
+      var f = STATE.filters || {};
+      return !!(f.query || f.clientId || f.status || f.priority || f.projectType);
+    }
+
+    function renderList() {
+      var tbody = document.getElementById('erp-prj-tbody');
+      var footer = document.getElementById('erp-prj-footer');
+      if (!tbody) return;
+
+      if (!STATE.rows.length) {
+        tbody.innerHTML = ERP.ui.rowEmpty(8, {
+          icon: hasActiveFilters() ? 'filter_alt_off' : 'folder_open',
+          message: hasActiveFilters()
+            ? 'No projects match the current filters.'
+            : 'No projects yet. Click <b>New project</b> to add one.',
+        });
+        if (footer) footer.textContent = '0 projects';
+        return;
+      }
+
+      var html = STATE.rows.map(function (p) {
+        var statusBadge = STATUS_BADGES[p.status] || 'secondary';
+        var priorityBadge = PRIORITY_BADGES[p.priority] || 'secondary';
+        var progress = Number(p.progress) || 0;
+        var timeline = fmtDate(p.startDate) + ' → ' + fmtDate(p.endDate);
+        return (
+          '<tr data-id="' + ERP.escapeHtml(p.id) + '">' +
+            '<td><code class="small">' + fmt(p.projectNumber) + '</code></td>' +
+            '<td><div class="fw-semibold">' + fmt(p.name) + '</div>' +
+              (p.location ? '<div class="text-muted small">' + fmt(p.location) + '</div>' : '') +
+            '</td>' +
+            '<td>' + fmt(p.clientName) +
+              (p.clientCode ? ' <span class="text-muted small">(' + fmt(p.clientCode) + ')</span>' : '') +
+            '</td>' +
+            '<td><span class="badge text-bg-' + statusBadge + '">' + fmt(p.status) + '</span></td>' +
+            '<td><span class="badge text-bg-' + priorityBadge + '">' + fmt(p.priority) + '</span></td>' +
+            '<td class="small">' + timeline + '</td>' +
+            '<td>' +
+              '<div class="progress" style="height:6px;"><div class="progress-bar" role="progressbar" style="width:' + progress + '%"></div></div>' +
+              '<div class="text-muted small mt-1">' + progress + '% · ' + (Number(p.milestoneCount) || 0) + ' milestone' + (p.milestoneCount === 1 ? '' : 's') + '</div>' +
+            '</td>' +
+            '<td class="text-end">' +
+              '<a class="btn btn-sm btn-outline-primary" href="#/projects/' + ERP.escapeHtml(p.id) + '" title="Open">' +
+                '<span class="material-icons" style="font-size:16px;">open_in_new</span></a>' +
+            '</td>' +
+          '</tr>'
+        );
+      }).join('');
+      tbody.innerHTML = html;
+      if (footer) footer.textContent = STATE.rows.length + ' project' + (STATE.rows.length === 1 ? '' : 's');
+    }
+
+    function loadRows() {
+      var tbody = document.getElementById('erp-prj-tbody');
+      if (tbody) tbody.innerHTML = ERP.ui.rowLoading(8);
+      var payload = {
+        query: STATE.filters.query || undefined,
+        clientId: STATE.filters.clientId || undefined,
+        status: STATE.filters.status || undefined,
+        priority: STATE.filters.priority || undefined,
+        projectType: STATE.filters.projectType || undefined,
+      };
+      return ERP.api('project.list', payload)
+        .then(function (rows) {
+          STATE.rows = Array.isArray(rows) ? rows : [];
+          try { renderList(); }
+          catch (renderErr) {
+            if (tbody) tbody.innerHTML = ERP.ui.rowError(8, renderErr);
+          }
+        })
+        .catch(function (err) {
+          if (tbody) tbody.innerHTML = ERP.ui.rowError(8, err);
+        });
+    }
+
+    function bindListFilters() {
+      var q = document.getElementById('erp-prj-search');
+      var debounceTimer = null;
+      if (q) {
+        q.addEventListener('input', function () {
+          STATE.filters.query = q.value;
+          clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(loadRows, 250);
+        });
+      }
+      [
+        ['erp-prj-filter-client', 'clientId'],
+        ['erp-prj-filter-status', 'status'],
+        ['erp-prj-filter-priority', 'priority'],
+        ['erp-prj-filter-type', 'projectType'],
+      ].forEach(function (pair) {
+        var el = document.getElementById(pair[0]);
+        if (!el) return;
+        el.addEventListener('change', function () {
+          STATE.filters[pair[1]] = el.value;
+          loadRows();
+        });
+      });
+    }
+
+    // ---------------------------------------------------------------
+    // Create/Edit wizard (Info → Timeline → Milestones)
+    // ---------------------------------------------------------------
+
+    function showStep(n) {
+      STATE.formStep = n;
+      document.querySelectorAll('#erp-prj-form section[data-panel]').forEach(function (s) {
+        s.hidden = String(s.getAttribute('data-panel')) !== String(n);
+      });
+      document.querySelectorAll('#erp-prj-steps li').forEach(function (li) {
+        var step = Number(li.getAttribute('data-step'));
+        li.classList.toggle('active', step === n);
+        li.classList.toggle('done', step < n);
+      });
+      document.getElementById('erp-prj-back').classList.toggle('d-none', n === 1);
+      document.getElementById('erp-prj-next').classList.toggle('d-none', n === 3);
+      document.getElementById('erp-prj-save').classList.toggle('d-none', n !== 3);
+      if (n === 2) refreshDuration();
+      if (n === 3) renderMilestonesEditor();
+    }
+
+    function refreshDuration() {
+      var form = document.getElementById('erp-prj-form');
+      var s = form.startDate.value;
+      var e = form.endDate.value;
+      var out = document.getElementById('erp-prj-duration');
+      if (!out) return;
+      if (!s || !e) { out.value = '—'; return; }
+      var days = Math.round((new Date(e).getTime() - new Date(s).getTime()) / 86400000);
+      out.value = isNaN(days) ? '—' : (days + 1) + ' day' + (days === 0 ? '' : 's');
+    }
+
+    function renderMilestonesEditor() {
+      var tbody = document.getElementById('erp-prj-ms-tbody');
+      if (!tbody) return;
+      if (!STATE.formMilestones.length) {
+        tbody.innerHTML = ERP.ui.rowEmpty(5, {
+          icon: 'flag',
+          message: 'No milestones yet — click <b>Add milestone</b>.',
+        });
+        document.getElementById('erp-prj-ms-total').textContent = '0';
+        return;
+      }
+      tbody.innerHTML = STATE.formMilestones.map(function (m, i) {
+        return (
+          '<tr data-idx="' + i + '">' +
+            '<td class="text-muted small">' + (i + 1) + '</td>' +
+            '<td><input type="text" class="form-control form-control-sm" data-field="name" value="' + ERP.escapeHtml(m.name || '') + '" placeholder="Milestone name" /></td>' +
+            '<td><input type="date" class="form-control form-control-sm" data-field="dueDate" value="' + ERP.escapeHtml(m.dueDate || '') + '" /></td>' +
+            '<td><input type="number" class="form-control form-control-sm" data-field="weight" min="0" max="100" value="' + (Number(m.weight) || 0) + '" /></td>' +
+            '<td class="text-end">' +
+              '<button type="button" class="btn btn-sm btn-outline-danger" data-action="rm-ms" title="Remove">' +
+                '<span class="material-icons" style="font-size:14px;">delete</span></button>' +
+            '</td>' +
+          '</tr>'
+        );
+      }).join('');
+      var total = STATE.formMilestones.reduce(function (s, m) { return s + (Number(m.weight) || 0); }, 0);
+      document.getElementById('erp-prj-ms-total').textContent = total;
+    }
+
+    function bindWizard() {
+      document.getElementById('erp-prj-next').addEventListener('click', function () {
+        if (STATE.formStep < 3) showStep(STATE.formStep + 1);
+      });
+      document.getElementById('erp-prj-back').addEventListener('click', function () {
+        if (STATE.formStep > 1) showStep(STATE.formStep - 1);
+      });
+      document.querySelectorAll('#erp-prj-steps li').forEach(function (li) {
+        li.addEventListener('click', function () { showStep(Number(li.getAttribute('data-step'))); });
+      });
+      document.getElementById('erp-prj-ms-add').addEventListener('click', function () {
+        STATE.formMilestones.push({ name: '', dueDate: '', weight: 0, order: STATE.formMilestones.length + 1 });
+        renderMilestonesEditor();
+      });
+      document.getElementById('erp-prj-ms-tbody').addEventListener('input', function (e) {
+        var tr = e.target.closest('tr[data-idx]');
+        if (!tr) return;
+        var idx = Number(tr.getAttribute('data-idx'));
+        var field = e.target.getAttribute('data-field');
+        if (!field || !STATE.formMilestones[idx]) return;
+        STATE.formMilestones[idx][field] = field === 'weight' ? Number(e.target.value) || 0 : e.target.value;
+        if (field === 'weight') {
+          var total = STATE.formMilestones.reduce(function (s, m) { return s + (Number(m.weight) || 0); }, 0);
+          document.getElementById('erp-prj-ms-total').textContent = total;
+        }
+      });
+      document.getElementById('erp-prj-ms-tbody').addEventListener('click', function (e) {
+        var btn = e.target.closest('button[data-action="rm-ms"]');
+        if (!btn) return;
+        var tr = btn.closest('tr[data-idx]');
+        if (!tr) return;
+        var idx = Number(tr.getAttribute('data-idx'));
+        STATE.formMilestones.splice(idx, 1);
+        renderMilestonesEditor();
+      });
+      ['startDate', 'endDate'].forEach(function (name) {
+        var el = document.querySelector('#erp-prj-form [name="' + name + '"]');
+        if (el) el.addEventListener('change', refreshDuration);
+      });
+    }
+
+    function openFormModal(record) {
+      var form = document.getElementById('erp-prj-form');
+      var title = document.getElementById('erp-prj-modal-title');
+      var meta = document.getElementById('erp-prj-meta');
+      form.reset();
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      document.getElementById('erp-prj-alert').classList.add('d-none');
+      STATE.formMilestones = [];
+
+      if (record) {
+        title.textContent = 'Edit project';
+        form.id.value = record.id || '';
+        form.name.value = record.name || '';
+        form.clientId.value = record.clientId || '';
+        form.managerId.value = record.managerId || '';
+        form.projectType.value = record.projectType || '';
+        form.priority.value = record.priority || 'Medium';
+        form.status.value = record.status || 'Draft';
+        form.location.value = record.location || '';
+        form.startDate.value = record.startDate ? String(record.startDate).substring(0, 10) : '';
+        form.endDate.value = record.endDate ? String(record.endDate).substring(0, 10) : '';
+        form.contractValue.value = record.contractValue || '';
+        form.currency.value = record.currency || 'IDR';
+        form.description.value = record.description || '';
+        form.notes.value = record.notes || '';
+        meta.textContent = record.projectNumber ? '#' + record.projectNumber : '';
+      } else {
+        title.textContent = 'New project';
+        form.id.value = '';
+        form.currency.value = 'IDR';
+        form.priority.value = 'Medium';
+        form.status.value = 'Draft';
+        meta.textContent = 'Number auto-assigned on save';
+      }
+
+      showStep(1);
+      if (!STATE.formModal) {
+        STATE.formModal = new bootstrap.Modal(document.getElementById('erp-prj-modal'));
+      }
+      STATE.formModal.show();
+    }
+
+    function submitForm(e) {
+      e.preventDefault();
+      var form = e.currentTarget;
+      var alertEl = document.getElementById('erp-prj-alert');
+      var btn = document.getElementById('erp-prj-save');
+
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      alertEl.classList.add('d-none');
+
+      var payload = {
+        name: form.name.value.trim(),
+        clientId: form.clientId.value,
+        managerId: form.managerId.value || '',
+        projectType: form.projectType.value,
+        priority: form.priority.value,
+        status: form.status.value,
+        location: form.location.value.trim(),
+        startDate: form.startDate.value,
+        endDate: form.endDate.value,
+        contractValue: form.contractValue.value ? Number(form.contractValue.value) : '',
+        currency: form.currency.value.trim() || 'IDR',
+        description: form.description.value.trim(),
+        notes: form.notes.value.trim(),
+      };
+
+      var id = form.id.value;
+      var isCreate = !id;
+      if (isCreate && STATE.formMilestones.length) {
+        payload.milestones = STATE.formMilestones
+          .filter(function (m) { return m.name && m.dueDate; })
+          .map(function (m, idx) {
+            return {
+              name: m.name,
+              dueDate: m.dueDate,
+              weight: Number(m.weight) || 0,
+              order: idx + 1,
+              status: 'Pending',
+            };
+          });
+      }
+
+      if (!isCreate) payload.id = id;
+      var action = isCreate ? 'project.create' : 'project.update';
+
+      btn.disabled = true;
+      btn.textContent = 'Saving…';
+
+      ERP.api(action, payload)
+        .then(function (rec) {
+          STATE.formModal.hide();
+          ERP.toast(isCreate ? 'Project created.' : 'Project updated.', 'success');
+          if (isCreate && rec && rec.id) {
+            // Land on the detail view for the freshly-created project.
+            window.location.hash = '#/projects/' + rec.id;
+          } else {
+            return loadRows().then(function () {
+              if (STATE.current && STATE.current.id === id) renderDetail(rec);
+            });
+          }
+        })
+        .catch(function (err) {
+          if (err && err.details && err.details.fields) {
+            Object.keys(err.details.fields).forEach(function (name) {
+              var slot = form.querySelector('[data-field-error="' + name + '"]');
+              if (slot) slot.textContent = err.details.fields[name];
+            });
+            // Jump the wizard back to the step that owns the erroring field.
+            var stepMap = {
+              name: 1, clientId: 1, managerId: 1, projectType: 1, priority: 1, status: 1, location: 1,
+              startDate: 2, endDate: 2, contractValue: 2, currency: 2, notes: 2, description: 1,
+            };
+            var firstBadStep = Math.min.apply(null, Object.keys(err.details.fields).map(function (k) { return stepMap[k] || 3; }));
+            showStep(firstBadStep);
+          } else {
+            alertEl.textContent = (err && err.message) || 'Save failed.';
+            alertEl.classList.remove('d-none');
+          }
+        })
+        .then(function () {
+          btn.disabled = false;
+          btn.textContent = 'Save project';
+        });
+    }
+
+    // ---------------------------------------------------------------
+    // Detail view
+    // ---------------------------------------------------------------
+
+    function showListView() {
+      document.getElementById('erp-prj-list-view').classList.remove('d-none');
+      var detail = document.getElementById('erp-prj-detail-view');
+      detail.classList.add('d-none');
+      detail.innerHTML = '';
+    }
+
+    function showDetailView() {
+      document.getElementById('erp-prj-list-view').classList.add('d-none');
+      var detail = document.getElementById('erp-prj-detail-view');
+      detail.classList.remove('d-none');
+    }
+
+    function loadDetail(id) {
+      var detail = document.getElementById('erp-prj-detail-view');
+      showDetailView();
+      detail.innerHTML = ERP.ui.blockLoading('Loading project…');
+
+      return ERP.api('project.get', { id: id })
+        .then(function (rec) {
+          STATE.current = rec;
+          detail.innerHTML = document.getElementById('erp-tpl-project-detail').innerHTML;
+          // Detail template was just (re)injected — the milestone modal in
+          // there is a brand new DOM element, so drop any stale Bootstrap
+          // instance so openMilestoneModal binds against the live one.
+          STATE.msModal = null;
+          renderDetail(rec);
+          bindDetailAffordances(rec);
+        })
+        .catch(function (err) {
+          detail.innerHTML =
+            '<div class="p-3">' +
+            ERP.ui.blockError(err) +
+            '<div class="mt-2 small"><a href="#/projects">Back to project list</a></div>' +
+            '</div>';
+        });
+    }
+
+    function renderDetail(p) {
+      if (!p) return;
+      STATE.current = p;
+      document.getElementById('erp-prj-detail-name').textContent = p.name || '(unnamed)';
+      document.getElementById('erp-prj-detail-sub').innerHTML =
+        '<code class="small">' + fmt(p.projectNumber) + '</code> · ' +
+        fmt(p.clientName) + (p.clientCode ? ' <span class="text-muted small">(' + fmt(p.clientCode) + ')</span>' : '');
+      document.getElementById('erp-prj-detail-status-label').textContent = p.status || '—';
+      document.getElementById('erp-prj-detail-number').textContent = p.projectNumber || '—';
+      document.getElementById('erp-prj-detail-type').textContent = p.projectType || '—';
+      document.getElementById('erp-prj-detail-location').textContent = p.location || '—';
+      document.getElementById('erp-prj-detail-description').innerHTML = p.description ? fmt(p.description) : '<span class="text-muted">—</span>';
+      document.getElementById('erp-prj-detail-notes').innerHTML = p.notes ? fmt(p.notes) : '<span class="text-muted">—</span>';
+
+      var progress = Number(p.progress) || 0;
+      document.getElementById('erp-prj-detail-progress').textContent = progress + '%';
+      document.getElementById('erp-prj-detail-progress-bar').style.width = progress + '%';
+      var completedCount = (p.milestones || []).filter(function (m) { return m.status === 'Completed'; }).length;
+      document.getElementById('erp-prj-detail-progress-detail').textContent =
+        completedCount + ' of ' + (Number(p.milestoneCount) || 0) + ' milestones complete';
+
+      document.getElementById('erp-prj-detail-timeline').textContent = fmtDate(p.startDate) + ' → ' + fmtDate(p.endDate);
+      if (p.startDate && p.endDate) {
+        var days = Math.round((new Date(p.endDate).getTime() - new Date(p.startDate).getTime()) / 86400000) + 1;
+        document.getElementById('erp-prj-detail-timeline-detail').textContent =
+          days + ' day' + (days === 1 ? '' : 's') + ' scheduled';
+      } else {
+        document.getElementById('erp-prj-detail-timeline-detail').textContent = '—';
+      }
+
+      document.getElementById('erp-prj-detail-value').textContent = fmtCurrency(p.contractValue, p.currency);
+      document.getElementById('erp-prj-detail-manager').textContent = p.managerName
+        ? 'PM: ' + p.managerName
+        : 'PM: unassigned';
+
+      var driveLink = document.getElementById('erp-prj-detail-drive');
+      var driveNone = document.getElementById('erp-prj-detail-drive-none');
+      if (p.driveFolderUrl) {
+        driveLink.href = p.driveFolderUrl;
+        driveLink.classList.remove('d-none');
+        driveNone.classList.add('d-none');
+      } else {
+        driveLink.classList.add('d-none');
+        driveNone.classList.remove('d-none');
+      }
+
+      document.getElementById('erp-prj-detail-ms-count').textContent = Number(p.milestoneCount) || 0;
+      renderMilestonesTable(p.milestones || []);
+    }
+
+    function renderMilestonesTable(milestones) {
+      var tbody = document.getElementById('erp-prj-detail-ms-tbody');
+      if (!tbody) return;
+      if (!milestones.length) {
+        tbody.innerHTML = ERP.ui.rowEmpty(6, {
+          icon: 'flag',
+          message: 'No milestones yet. Add one to start tracking progress.',
+        });
+        return;
+      }
+      tbody.innerHTML = milestones.map(function (m, i) {
+        var badge = MS_STATUS_BADGES[m.status] || 'secondary';
+        var completeBtn = m.status === 'Completed'
+          ? '<button type="button" class="btn btn-sm btn-outline-secondary me-1" data-ms-action="reopen">Reopen</button>'
+          : '<button type="button" class="btn btn-sm btn-outline-success me-1" data-ms-action="complete">' +
+              '<span class="material-icons align-middle" style="font-size:14px;">check</span> Complete</button>';
+        return (
+          '<tr data-ms-id="' + ERP.escapeHtml(m.id) + '">' +
+            '<td class="text-muted small">' + fmt(m.order || (i + 1)) + '</td>' +
+            '<td><div class="fw-medium">' + fmt(m.name) + '</div>' +
+              (m.description ? '<div class="text-muted small">' + fmt(m.description) + '</div>' : '') +
+            '</td>' +
+            '<td>' + fmtDate(m.dueDate) +
+              (m.completedAt ? '<div class="text-muted small">done ' + fmtDate(m.completedAt) + '</div>' : '') +
+            '</td>' +
+            '<td>' + fmt(m.weight ? m.weight + '%' : '—') + '</td>' +
+            '<td><span class="badge text-bg-' + badge + '">' + fmt(m.status) + '</span></td>' +
+            '<td class="text-end">' +
+              completeBtn +
+              '<button type="button" class="btn btn-sm btn-outline-secondary me-1" data-ms-action="edit">' +
+                '<span class="material-icons align-middle" style="font-size:14px;">edit</span></button>' +
+              '<button type="button" class="btn btn-sm btn-outline-danger" data-ms-action="delete">' +
+                '<span class="material-icons align-middle" style="font-size:14px;">delete</span></button>' +
+            '</td>' +
+          '</tr>'
+        );
+      }).join('');
+    }
+
+    function bindDetailAffordances(project) {
+      // Tabs
+      var tabs = document.querySelectorAll('#erp-prj-detail-tabs .nav-link:not(.disabled)');
+      var panels = document.querySelectorAll('#erp-prj-detail-view [data-tab-panel]');
+      tabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          var name = tab.getAttribute('data-tab');
+          tabs.forEach(function (t) { t.classList.toggle('active', t === tab); });
+          panels.forEach(function (p) { p.hidden = p.getAttribute('data-tab-panel') !== name; });
+          if (name === 'team') loadTeamTab(project);
+          if (name === 'budget') loadBudgetTab(project);
+        });
+      });
+
+      // Team tab affordances (Manage → assignments page, Add → modal via ERP.Assignments).
+      var manageLink = document.getElementById('erp-prj-detail-team-manage-link');
+      if (manageLink) manageLink.href = '#/assignments/project/' + project.id;
+      var addBtn = document.getElementById('erp-prj-detail-team-add');
+      if (addBtn) {
+        addBtn.addEventListener('click', function () {
+          if (!ERP.Assignments) return;
+          ERP.Assignments.openBulkForProject(project.id, function () {
+            loadTeamTab(project);
+          });
+        });
+      }
+
+      // Status change
+      document.querySelectorAll('#erp-prj-detail-status-menu [data-status]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var next = btn.getAttribute('data-status');
+          ERP.api('project.setStatus', { id: project.id, status: next })
+            .then(function (rec) {
+              ERP.toast('Status changed to ' + next + '.', 'success');
+              renderDetail(rec);
+            })
+            .catch(function (err) {
+              ERP.toast((err && err.message) || 'Status update failed.', 'danger');
+            });
+        });
+      });
+
+      // Edit
+      document.getElementById('erp-prj-detail-edit').addEventListener('click', function () {
+        openFormModal(project);
+      });
+
+      // Preload team so the tab badge shows the real count on first render.
+      loadTeamTab(project);
+
+      // Budget tab (Phase 1e-α: read-only summary + link into full budget page).
+      var newBudgetBtn = document.getElementById('erp-prj-detail-budget-new');
+      if (newBudgetBtn) {
+        newBudgetBtn.addEventListener('click', function () {
+          // Deep-link to the budgets page with the project pre-selected via the
+          // filter dropdown. The user clicks "New budget" from there — the
+          // upsert form defaults to this year.
+          window.location.hash = '#/budgets';
+        });
+      }
+
+      // Milestone actions
+      document.getElementById('erp-prj-detail-ms-new').addEventListener('click', function () {
+        openMilestoneModal(null, project.id);
+      });
+      document.getElementById('erp-prj-detail-ms-tbody').addEventListener('click', function (e) {
+        var btn = e.target.closest('button[data-ms-action]');
+        if (!btn) return;
+        var tr = btn.closest('tr[data-ms-id]');
+        if (!tr) return;
+        var id = tr.getAttribute('data-ms-id');
+        var action = btn.getAttribute('data-ms-action');
+        handleMilestoneAction(action, id, project);
+      });
+    }
+
+    function loadTeamTab(project) {
+      if (!ERP.Assignments) return;
+      var container = document.getElementById('erp-prj-detail-team-container');
+      var count = document.getElementById('erp-prj-detail-team-count');
+      ERP.Assignments.renderForProject(container, project.id, {
+        onChange: function () { loadTeamTab(project); },
+      }).then(function (rows) {
+        if (count) count.textContent = Array.isArray(rows) ? rows.length : 0;
+      });
+    }
+
+    function loadBudgetTab(project) {
+      var container = document.getElementById('erp-prj-detail-budget-container');
+      if (!container) return;
+      container.innerHTML = ERP.ui.blockLoading('Loading budgets…');
+      ERP.api('budget.list', { projectId: project.id })
+        .then(function (rows) {
+          if (!Array.isArray(rows) || !rows.length) {
+            container.innerHTML = ERP.ui.blockEmpty({
+              icon: 'savings',
+              title: 'No budgets yet',
+              subtitle: 'This project has no budgets defined.',
+              cta: '<a class="btn btn-sm btn-outline-primary" href="#/budgets">Create one</a>',
+            });
+            return;
+          }
+          var statusColor = {
+            Draft: 'secondary', Submitted: 'info', Approved: 'success',
+            Rejected: 'danger', Revised: 'warning',
+          };
+          var html =
+            '<div class="table-responsive"><table class="table table-sm align-middle mb-0">' +
+              '<thead class="table-light"><tr>' +
+                '<th style="width:110px;">FY</th>' +
+                '<th class="text-end">Planned</th>' +
+                '<th class="text-end">Realized</th>' +
+                '<th style="width:130px;">Status</th>' +
+                '<th style="width:110px;" class="text-end"></th>' +
+              '</tr></thead><tbody>' +
+              rows.map(function (b) {
+                var color = statusColor[b.status] || 'secondary';
+                var planned = 'IDR ' + (Number(b.totalPlanned) || 0).toLocaleString();
+                var realized = 'IDR ' + (Number(b.totalRealized) || 0).toLocaleString();
+                return (
+                  '<tr>' +
+                    '<td><span class="badge text-bg-light border">' + ERP.escapeHtml(String(b.fiscalYear || '—')) + '</span></td>' +
+                    '<td class="text-end">' + ERP.escapeHtml(planned) + '</td>' +
+                    '<td class="text-end">' + ERP.escapeHtml(realized) + '</td>' +
+                    '<td><span class="badge text-bg-' + color + '">' + ERP.escapeHtml(b.status) + '</span></td>' +
+                    '<td class="text-end">' +
+                      '<a class="btn btn-sm btn-outline-primary" href="#/budgets/' + ERP.escapeHtml(b.id) + '">Open</a>' +
+                    '</td>' +
+                  '</tr>'
+                );
+              }).join('') +
+            '</tbody></table></div>';
+          container.innerHTML = html;
+        })
+        .catch(function (err) {
+          container.innerHTML = ERP.ui.blockError(err);
+        });
+    }
+
+    function handleMilestoneAction(action, id, project) {
+      if (action === 'complete') {
+        ERP.api('milestone.complete', { id: id })
+          .then(function () { ERP.toast('Milestone completed.', 'success'); return loadDetail(project.id); })
+          .catch(function (err) { ERP.toast((err && err.message) || 'Failed.', 'danger'); });
+      } else if (action === 'reopen') {
+        ERP.api('milestone.update', { id: id, status: 'InProgress' })
+          .then(function () { ERP.toast('Milestone reopened.', 'info'); return loadDetail(project.id); })
+          .catch(function (err) { ERP.toast((err && err.message) || 'Failed.', 'danger'); });
+      } else if (action === 'edit') {
+        ERP.api('milestone.get', { id: id })
+          .then(function (rec) { openMilestoneModal(rec, project.id); })
+          .catch(function (err) { ERP.toast((err && err.message) || 'Failed.', 'danger'); });
+      } else if (action === 'delete') {
+        if (!confirm('Delete this milestone? Progress will be recalculated.')) return;
+        ERP.api('milestone.delete', { id: id })
+          .then(function () { ERP.toast('Milestone deleted.', 'success'); return loadDetail(project.id); })
+          .catch(function (err) { ERP.toast((err && err.message) || 'Failed.', 'danger'); });
+      }
+    }
+
+    function openMilestoneModal(record, projectId) {
+      var form = document.getElementById('erp-ms-form');
+      if (!form) return;
+      form.reset();
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      document.getElementById('erp-ms-alert').classList.add('d-none');
+      var title = document.getElementById('erp-ms-modal-title');
+
+      form.id.value = record ? record.id : '';
+      form.projectId.value = projectId;
+      if (record) {
+        title.textContent = 'Edit milestone';
+        form.name.value = record.name || '';
+        form.dueDate.value = record.dueDate ? String(record.dueDate).substring(0, 10) : '';
+        form.weight.value = Number(record.weight) || 0;
+        form.order.value = Number(record.order) || 0;
+        form.status.value = record.status || 'Pending';
+        form.description.value = record.description || '';
+      } else {
+        title.textContent = 'New milestone';
+        form.status.value = 'Pending';
+      }
+
+      if (!STATE.msModal) {
+        STATE.msModal = new bootstrap.Modal(document.getElementById('erp-ms-modal'));
+        form.addEventListener('submit', submitMilestoneForm);
+      }
+      STATE.msModal.show();
+    }
+
+    function submitMilestoneForm(e) {
+      e.preventDefault();
+      var form = e.currentTarget;
+      var alertEl = document.getElementById('erp-ms-alert');
+      var btn = document.getElementById('erp-ms-save');
+
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      alertEl.classList.add('d-none');
+
+      var payload = {
+        projectId: form.projectId.value,
+        name: form.name.value.trim(),
+        dueDate: form.dueDate.value,
+        weight: Number(form.weight.value) || 0,
+        order: Number(form.order.value) || 0,
+        status: form.status.value,
+        description: form.description.value.trim(),
+      };
+      var id = form.id.value;
+      if (id) payload.id = id;
+      var action = id ? 'milestone.update' : 'milestone.create';
+
+      btn.disabled = true;
+      btn.textContent = 'Saving…';
+
+      ERP.api(action, payload)
+        .then(function () {
+          STATE.msModal.hide();
+          ERP.toast(id ? 'Milestone updated.' : 'Milestone added.', 'success');
+          return loadDetail(payload.projectId);
+        })
+        .catch(function (err) {
+          if (err && err.details && err.details.fields) {
+            Object.keys(err.details.fields).forEach(function (name) {
+              var slot = form.querySelector('[data-field-error="' + name + '"]');
+              if (slot) slot.textContent = err.details.fields[name];
+            });
+          } else {
+            alertEl.textContent = (err && err.message) || 'Save failed.';
+            alertEl.classList.remove('d-none');
+          }
+        })
+        .then(function () {
+          btn.disabled = false;
+          btn.textContent = 'Save';
+        });
+    }
+
+    // ---------------------------------------------------------------
+    // Route registration
+    // ---------------------------------------------------------------
+
+    var wired = false;
+    function wireListOnce() {
+      if (wired) return;
+      wired = true;
+      document.getElementById('erp-prj-new-btn').addEventListener('click', function () { openFormModal(null); });
+      document.getElementById('erp-prj-form').addEventListener('submit', submitForm);
+      bindListFilters();
+      bindWizard();
+    }
+
+    ERP.registerRoute('projects', function (content, route) {
+      content.innerHTML = document.getElementById('erp-tpl-projects').innerHTML;
+      // Template was replaced — the old modals no longer point at live DOM,
+      // so drop them so they get recreated against the fresh elements.
+      wired = false;
+      STATE.formModal = null;
+      STATE.msModal = null;
+      wireListOnce();
+
+      var params = route && route.params ? route.params : [];
+      if (params.length && params[0]) {
+        // Detail view — do not need to load list, but ref data is helpful
+        // for the Edit modal, which reuses the wizard form.
+        loadRefData().then(function () { return loadDetail(params[0]); });
+      } else {
+        showListView();
+        loadRefData().then(loadRows);
+      }
+    });
+  })();
+</script>

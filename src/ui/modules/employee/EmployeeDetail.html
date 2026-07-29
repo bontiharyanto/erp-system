@@ -1,0 +1,116 @@
+<!--
+  Employee detail template. Rendered into #erp-content-root when the route
+  is #/employees/:id. Includes a profile summary and an Assignments tab
+  populated by ERP.Assignments.renderForEmployee.
+-->
+<div class="d-flex align-items-center justify-content-between mb-3">
+  <div>
+    <a href="#/employees" class="text-decoration-none small">
+      <span class="material-icons align-middle" style="font-size:16px;">arrow_back</span>
+      Back to employees
+    </a>
+    <h4 class="mb-0 mt-1" id="erp-emp-detail-name">Loading…</h4>
+    <div class="text-muted small" id="erp-emp-detail-sub"></div>
+  </div>
+  <div class="d-flex gap-2 align-items-center">
+    <button class="btn btn-outline-secondary btn-sm" id="erp-emp-detail-edit">
+      <span class="material-icons align-middle me-1" style="font-size:16px;">edit</span>Edit
+    </button>
+  </div>
+</div>
+
+<div class="row g-3 mb-3">
+  <div class="col-md-4">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Availability</div>
+        <div class="mt-1"><span class="badge" id="erp-emp-detail-availability">—</span></div>
+        <div class="text-muted small mt-2" id="erp-emp-detail-employment">—</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Active allocation</div>
+        <div class="d-flex align-items-center mt-1">
+          <div class="display-6 me-2" id="erp-emp-detail-alloc">0%</div>
+          <div class="flex-grow-1">
+            <div class="progress" style="height:8px;">
+              <div class="progress-bar" id="erp-emp-detail-alloc-bar" role="progressbar" style="width:0%"></div>
+            </div>
+            <div class="text-muted small mt-1" id="erp-emp-detail-alloc-detail">Across 0 active project(s)</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Department &amp; Position</div>
+        <div class="fw-semibold mt-1" id="erp-emp-detail-dept">—</div>
+        <div class="text-muted small" id="erp-emp-detail-position">—</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<ul class="nav nav-tabs" id="erp-emp-detail-tabs" role="tablist">
+  <li class="nav-item" role="presentation">
+    <button class="nav-link active" data-tab="profile" type="button">Profile</button>
+  </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link" data-tab="assignments" type="button">
+      Assignments <span class="badge text-bg-secondary" id="erp-emp-detail-asn-count">0</span>
+    </button>
+  </li>
+</ul>
+
+<div class="card border-top-0 rounded-0 rounded-bottom">
+  <div class="card-body">
+    <div data-tab-panel="profile">
+      <div class="row g-3">
+        <div class="col-md-6">
+          <dl class="row mb-0 small">
+            <dt class="col-4 text-muted">Number</dt>
+            <dd class="col-8"><code id="erp-emp-detail-number">—</code></dd>
+            <dt class="col-4 text-muted">Email</dt>
+            <dd class="col-8" id="erp-emp-detail-email">—</dd>
+            <dt class="col-4 text-muted">Phone</dt>
+            <dd class="col-8" id="erp-emp-detail-phone">—</dd>
+            <dt class="col-4 text-muted">Join date</dt>
+            <dd class="col-8" id="erp-emp-detail-join">—</dd>
+          </dl>
+        </div>
+        <div class="col-md-6">
+          <div class="text-muted small">Skills</div>
+          <div id="erp-emp-detail-skills" class="mt-1">—</div>
+          <div class="text-muted small mt-3">Certificates</div>
+          <div id="erp-emp-detail-certs" class="mt-1">—</div>
+        </div>
+        <div class="col-md-12">
+          <div class="text-muted small">Notes</div>
+          <div id="erp-emp-detail-notes" class="mt-1">—</div>
+        </div>
+      </div>
+    </div>
+
+    <div data-tab-panel="assignments" hidden>
+      <div class="d-flex align-items-center justify-content-between mb-3">
+        <div class="text-muted small">All assignments &mdash; active + history. Warnings are shown when over-allocated.</div>
+        <div class="d-flex gap-2">
+          <a class="btn btn-outline-secondary btn-sm" id="erp-emp-detail-asn-manage" href="#">
+            <span class="material-icons align-middle me-1" style="font-size:16px;">open_in_new</span>Manage
+          </a>
+          <button class="btn btn-outline-primary btn-sm" id="erp-emp-detail-asn-new">
+            <span class="material-icons align-middle me-1" style="font-size:16px;">add</span>New assignment
+          </button>
+        </div>
+      </div>
+      <div id="erp-emp-detail-asn-container">
+        <div class="text-center text-muted py-4">Loading…</div>
+      </div>
+    </div>
+  </div>
+</div>

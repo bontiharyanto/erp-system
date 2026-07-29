@@ -1,0 +1,897 @@
+<script>
+  /**
+   * Assignments module — three-tab page (By project / By employee /
+   * Workload) plus a shared create/edit modal that also drives:
+   *
+   *   - Project Detail "Team" tab   → via ERP.Assignments.renderForProject
+   *   - Employee Detail "Assignments" tab → via ERP.Assignments.renderForEmployee
+   *   - Bulk "Add team" flow          → via ERP.Assignments.openBulkForProject
+   *
+   * Route surface:
+   *   #/assignments                → three-tab dashboard
+   *   #/assignments/project/<id>   → dashboard pre-focused on that project
+   *   #/assignments/employee/<id>  → dashboard pre-focused on that employee
+   */
+  (function () {
+    'use strict';
+
+    if (!window.ERP) return;
+
+    // Kept in sync with src/00-config/Enums.gs — ASSIGNMENT_ROLE + ASSIGNMENT_STATUS.
+    var ROLES = [
+      'ProjectManager', 'OperationManager', 'SiteSupervisor',
+      'TechLead', 'Developer', 'Engineer', 'QA',
+      'Designer', 'DevOps', 'Consultant', 'Support',
+    ];
+    var ROLE_LABELS = {
+      ProjectManager: 'Project Manager',
+      OperationManager: 'Operation Manager',
+      SiteSupervisor: 'Site Supervisor',
+      TechLead: 'Tech Lead',
+      Developer: 'Developer',
+      Engineer: 'Engineer',
+      QA: 'QA',
+      Designer: 'Designer',
+      DevOps: 'DevOps',
+      Consultant: 'Consultant',
+      Support: 'Support',
+    };
+    var STATUSES = ['Active', 'Suspended', 'Completed', 'Cancelled'];
+    var STATUS_BADGES = {
+      Active: 'primary',
+      Suspended: 'warning',
+      Completed: 'success',
+      Cancelled: 'dark',
+    };
+    var AVAIL_BADGES = {
+      Available: 'success',
+      Busy: 'warning',
+      OnLeave: 'info',
+      Unavailable: 'secondary',
+    };
+
+    var STATE = {
+      projects: [],
+      employees: [],
+      // Tab: By project
+      bp: { projectId: '', role: '', status: 'Active', rows: [] },
+      // Tab: By employee
+      be: { employeeId: '', role: '', status: 'Active', rows: [] },
+      // Tab: Workload
+      wl: { from: '', to: '', report: null },
+      formModal: null,
+      formMode: 'single', // 'single' | 'bulk' | 'single-edit'
+      pageWired: false,
+    };
+
+    function fmt(v, fallback) {
+      return v == null || v === '' ? (fallback || '—') : ERP.escapeHtml(v);
+    }
+    function fmtDate(v) { return v ? ERP.escapeHtml(String(v).substring(0, 10)) : '—'; }
+    function roleLabel(r) { return ROLE_LABELS[r] || r || '—'; }
+    function today() { return new Date().toISOString().substring(0, 10); }
+    function firstOfMonth() {
+      var d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1).toISOString().substring(0, 10);
+    }
+    function lastOfMonth() {
+      var d = new Date(); return new Date(d.getFullYear(), d.getMonth() + 1, 0).toISOString().substring(0, 10);
+    }
+    function employeeById(id) {
+      for (var i = 0; i < STATE.employees.length; i++) if (STATE.employees[i].id === id) return STATE.employees[i];
+      return null;
+    }
+    function projectById(id) {
+      for (var i = 0; i < STATE.projects.length; i++) if (STATE.projects[i].id === id) return STATE.projects[i];
+      return null;
+    }
+    function employeeName(e) {
+      if (!e) return '—';
+      return e.fullName || ([e.firstName, e.lastName].filter(Boolean).join(' ')) || e.email || '—';
+    }
+
+    // ---------------------------------------------------------------
+    // Ref data (projects + employees) — cached in STATE for all tabs.
+    // ---------------------------------------------------------------
+
+    function loadRefData() {
+      return Promise.all([
+        ERP.api('project.list', {}).catch(function () { return []; }),
+        ERP.api('employee.list', {}).catch(function () { return []; }),
+      ]).then(function (r) {
+        STATE.projects = r[0] || [];
+        STATE.employees = r[1] || [];
+      });
+    }
+
+    function populateProjectSelect(el, includeAll) {
+      if (!el) return;
+      var opts = includeAll
+        ? '<option value="">All projects</option>'
+        : '<option value="">Select project…</option>';
+      opts += STATE.projects.map(function (p) {
+        return '<option value="' + ERP.escapeHtml(p.id) + '">' +
+          ERP.escapeHtml(p.projectNumber || '(no #)') + ' — ' +
+          ERP.escapeHtml(p.name) + '</option>';
+      }).join('');
+      el.innerHTML = opts;
+    }
+
+    function populateEmployeeSelect(el, placeholder) {
+      if (!el) return;
+      el.innerHTML = '<option value="">' + ERP.escapeHtml(placeholder || 'Select employee…') + '</option>' +
+        STATE.employees.map(function (e) {
+          var name = employeeName(e);
+          return '<option value="' + ERP.escapeHtml(e.id) + '">' +
+            ERP.escapeHtml(name) +
+            (e.employeeNumber ? ' — ' + ERP.escapeHtml(e.employeeNumber) : '') +
+            '</option>';
+        }).join('');
+    }
+
+    function populateRoleSelect(el, includeAll) {
+      if (!el) return;
+      var opts = includeAll ? '<option value="">All roles</option>' : '<option value="">Select role…</option>';
+      opts += ROLES.map(function (r) {
+        return '<option value="' + ERP.escapeHtml(r) + '">' + ERP.escapeHtml(roleLabel(r)) + '</option>';
+      }).join('');
+      el.innerHTML = opts;
+    }
+
+    // ---------------------------------------------------------------
+    // Renderers (shared between the standalone page and detail tabs)
+    // ---------------------------------------------------------------
+
+    /**
+     * Group assignments by role and render a stacked card layout.
+     * `container` HTMLElement gets rebuilt with the result.
+     */
+    function renderGroupedByRole(container, rows, opts) {
+      opts = opts || {};
+      if (!rows.length) {
+        container.innerHTML =
+          '<div class="erp-empty-state">' +
+          '<span class="material-icons">groups</span>' +
+          '<h6 class="mt-3">No team members yet</h6>' +
+          '<p class="mb-2 small">Add one to start staffing this project.</p>' +
+          '</div>';
+        return;
+      }
+      var byRole = {};
+      rows.forEach(function (a) {
+        var r = a.role || 'Other';
+        (byRole[r] = byRole[r] || []).push(a);
+      });
+      // Preserve enum ordering, then any extras.
+      var order = ROLES.filter(function (r) { return byRole[r]; })
+        .concat(Object.keys(byRole).filter(function (r) { return ROLES.indexOf(r) === -1; }));
+
+      container.innerHTML = order.map(function (r) {
+        var group = byRole[r];
+        var activeSum = group
+          .filter(function (a) { return a.assignmentStatus === 'Active'; })
+          .reduce(function (s, a) { return s + (Number(a.allocationPercentage) || 0); }, 0);
+        var rows = group.map(function (a) {
+          var badge = STATUS_BADGES[a.assignmentStatus] || 'secondary';
+          var allocation = Number(a.allocationPercentage) || 0;
+          var actions = opts.readonly ? '' :
+            '<div class="btn-group btn-group-sm">' +
+              '<button type="button" class="btn btn-outline-secondary" data-asn-action="edit" data-asn-id="' +
+                ERP.escapeHtml(a.id) + '"><span class="material-icons" style="font-size:14px;">edit</span></button>' +
+              (a.assignmentStatus === 'Active'
+                ? '<button type="button" class="btn btn-outline-success" data-asn-action="complete" data-asn-id="' +
+                    ERP.escapeHtml(a.id) + '" title="Mark completed"><span class="material-icons" style="font-size:14px;">done_all</span></button>' +
+                  '<button type="button" class="btn btn-outline-danger" data-asn-action="cancel" data-asn-id="' +
+                    ERP.escapeHtml(a.id) + '" title="Cancel"><span class="material-icons" style="font-size:14px;">cancel</span></button>'
+                : '') +
+            '</div>';
+          return (
+            '<tr>' +
+              '<td>' +
+                '<div class="fw-medium">' + fmt(a.employeeName) + '</div>' +
+                (a.employeeNumber ? '<div class="text-muted small">' + fmt(a.employeeNumber) + '</div>' : '') +
+              '</td>' +
+              '<td style="width:140px;">' +
+                '<div>' + allocation + '%</div>' +
+                '<div class="progress" style="height:4px;"><div class="progress-bar" style="width:' + Math.min(100, allocation) + '%;"></div></div>' +
+              '</td>' +
+              '<td class="small" style="width:200px;">' + fmtDate(a.startDate) + ' → ' + fmtDate(a.endDate) + '</td>' +
+              '<td style="width:110px;"><span class="badge text-bg-' + badge + '">' + fmt(a.assignmentStatus) + '</span></td>' +
+              '<td class="text-end" style="width:120px;">' + actions + '</td>' +
+            '</tr>'
+          );
+        }).join('');
+        return (
+          '<div class="card mb-3">' +
+            '<div class="card-header d-flex justify-content-between align-items-center">' +
+              '<div><b>' + ERP.escapeHtml(roleLabel(r)) + '</b> <span class="text-muted small">(' + group.length + ')</span></div>' +
+              '<div class="small ' + (activeSum > 100 ? 'text-danger' : 'text-muted') + '">' +
+                'Active allocation: ' + activeSum + '%' +
+              '</div>' +
+            '</div>' +
+            '<div class="table-responsive">' +
+              '<table class="table table-sm table-hover align-middle mb-0"><tbody>' + rows + '</tbody></table>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join('');
+    }
+
+    /**
+     * List assignments for a single employee, sorted by start date desc,
+     * with a small "Active" / "History" separator.
+     */
+    function renderEmployeeTimeline(container, rows, opts) {
+      opts = opts || {};
+      if (!rows.length) {
+        container.innerHTML = ERP.ui.blockEmpty({
+          icon: 'event_busy',
+          title: 'No assignments',
+          subtitle: 'This employee has never been assigned to a project.',
+        });
+        return;
+      }
+      var active = [], history = [];
+      rows.forEach(function (a) {
+        (a.assignmentStatus === 'Active' ? active : history).push(a);
+      });
+      var section = function (title, list, muted) {
+        if (!list.length) return '';
+        var body = list.map(function (a) {
+          var badge = STATUS_BADGES[a.assignmentStatus] || 'secondary';
+          var allocation = Number(a.allocationPercentage) || 0;
+          var pctBar =
+            '<div class="progress" style="height:4px;width:80px;"><div class="progress-bar" style="width:' + Math.min(100, allocation) + '%;"></div></div>';
+          var actions = opts.readonly ? '' :
+            '<div class="btn-group btn-group-sm">' +
+              '<button type="button" class="btn btn-outline-secondary" data-asn-action="edit" data-asn-id="' +
+                ERP.escapeHtml(a.id) + '"><span class="material-icons" style="font-size:14px;">edit</span></button>' +
+              (a.assignmentStatus === 'Active'
+                ? '<button type="button" class="btn btn-outline-success" data-asn-action="complete" data-asn-id="' +
+                    ERP.escapeHtml(a.id) + '" title="Mark completed"><span class="material-icons" style="font-size:14px;">done_all</span></button>' +
+                  '<button type="button" class="btn btn-outline-danger" data-asn-action="cancel" data-asn-id="' +
+                    ERP.escapeHtml(a.id) + '" title="Cancel"><span class="material-icons" style="font-size:14px;">cancel</span></button>'
+                : '') +
+            '</div>';
+          return (
+            '<tr class="' + (muted ? 'text-muted' : '') + '">' +
+              '<td>' +
+                '<div class="fw-medium">' + fmt(a.projectName) + '</div>' +
+                (a.projectNumber ? '<div class="small text-muted">' + fmt(a.projectNumber) + '</div>' : '') +
+              '</td>' +
+              '<td>' + fmt(roleLabel(a.role)) + '</td>' +
+              '<td class="small">' + fmtDate(a.startDate) + ' → ' + fmtDate(a.endDate) + '</td>' +
+              '<td style="width:120px;"><div>' + allocation + '%</div>' + pctBar + '</td>' +
+              '<td><span class="badge text-bg-' + badge + '">' + fmt(a.assignmentStatus) + '</span></td>' +
+              '<td class="text-end" style="width:120px;">' + actions + '</td>' +
+            '</tr>'
+          );
+        }).join('');
+        return (
+          '<div class="mb-3">' +
+            '<div class="text-uppercase small text-muted mb-2">' + ERP.escapeHtml(title) + '</div>' +
+            '<div class="table-responsive"><table class="table table-sm table-hover align-middle mb-0">' +
+              '<thead class="table-light"><tr>' +
+                '<th>Project</th><th>Role</th><th>Timeline</th><th>Allocation</th><th>Status</th><th></th>' +
+              '</tr></thead><tbody>' + body + '</tbody></table></div>' +
+          '</div>'
+        );
+      };
+      var activeSum = active.reduce(function (s, a) { return s + (Number(a.allocationPercentage) || 0); }, 0);
+      var header = '<div class="alert ' + (activeSum > 100 ? 'alert-danger' : 'alert-info') + ' py-2 mb-3 small">' +
+        'Active allocation: <b>' + activeSum + '%</b> across ' + active.length + ' assignment' + (active.length === 1 ? '' : 's') +
+        (activeSum > 100 ? ' — this employee is over-allocated.' : '') +
+      '</div>';
+      container.innerHTML = header + section('Active', active, false) + section('History', history, true);
+    }
+
+    // ---------------------------------------------------------------
+    // Actions (edit / complete / cancel) — bound via delegation
+    // ---------------------------------------------------------------
+
+    function bindRowActions(container, onChange) {
+      if (!container || container.dataset.asnBound) return;
+      container.dataset.asnBound = '1';
+      container.addEventListener('click', function (e) {
+        var btn = e.target.closest('button[data-asn-action]');
+        if (!btn) return;
+        var id = btn.getAttribute('data-asn-id');
+        var action = btn.getAttribute('data-asn-action');
+        if (action === 'edit') {
+          ERP.api('assignment.get', { id: id })
+            .then(function (rec) { openFormModalEdit(rec, onChange); })
+            .catch(function (err) { ERP.toast((err && err.message) || 'Failed to load.', 'danger'); });
+        } else if (action === 'complete') {
+          if (!confirm('Mark this assignment as completed?')) return;
+          ERP.api('assignment.complete', { id: id })
+            .then(function () { ERP.toast('Assignment completed.', 'success'); if (onChange) onChange(); })
+            .catch(function (err) { ERP.toast((err && err.message) || 'Failed.', 'danger'); });
+        } else if (action === 'cancel') {
+          var reason = prompt('Cancel this assignment?\n\nOptional reason (kept in the audit log):', '');
+          if (reason === null) return;
+          ERP.api('assignment.cancel', { id: id, reason: reason })
+            .then(function () { ERP.toast('Assignment cancelled.', 'success'); if (onChange) onChange(); })
+            .catch(function (err) { ERP.toast((err && err.message) || 'Failed.', 'danger'); });
+        }
+      });
+    }
+
+    // ---------------------------------------------------------------
+    // BY PROJECT tab
+    // ---------------------------------------------------------------
+
+    function loadByProject() {
+      var container = document.getElementById('erp-asn-bp-container');
+      if (!STATE.bp.projectId) {
+        container.innerHTML =
+          '<div class="erp-empty-state">' +
+          '<span class="material-icons">groups</span>' +
+          '<h6 class="mt-3">Pick a project</h6>' +
+          '<p class="mb-0 small">Choose a project above to see its team, grouped by role.</p>' +
+          '</div>';
+        document.getElementById('erp-asn-bp-bulk-btn').disabled = true;
+        return Promise.resolve();
+      }
+      container.innerHTML = ERP.ui.blockLoading('Loading team…');
+      var payload = {
+        projectId: STATE.bp.projectId,
+        role: STATE.bp.role || undefined,
+        status: STATE.bp.status || undefined,
+      };
+      return ERP.api('assignment.list', payload)
+        .then(function (rows) {
+          STATE.bp.rows = Array.isArray(rows) ? rows : [];
+          renderGroupedByRole(container, STATE.bp.rows);
+          bindRowActions(container, function () { loadByProject(); });
+          document.getElementById('erp-asn-bp-bulk-btn').disabled = false;
+        })
+        .catch(function (err) {
+          container.innerHTML = '<div class="p-2">' + ERP.ui.blockError(err) + '</div>';
+        });
+    }
+
+    function bindByProjectTab() {
+      populateProjectSelect(document.getElementById('erp-asn-bp-project'), false);
+      populateRoleSelect(document.getElementById('erp-asn-bp-role'), true);
+
+      document.getElementById('erp-asn-bp-project').addEventListener('change', function (e) {
+        STATE.bp.projectId = e.target.value;
+        loadByProject();
+      });
+      document.getElementById('erp-asn-bp-role').addEventListener('change', function (e) {
+        STATE.bp.role = e.target.value;
+        loadByProject();
+      });
+      document.getElementById('erp-asn-bp-status').addEventListener('change', function (e) {
+        STATE.bp.status = e.target.value;
+        loadByProject();
+      });
+      document.getElementById('erp-asn-bp-bulk-btn').addEventListener('click', function () {
+        if (STATE.bp.projectId) openBulkForProject(STATE.bp.projectId, function () { loadByProject(); });
+      });
+    }
+
+    // ---------------------------------------------------------------
+    // BY EMPLOYEE tab
+    // ---------------------------------------------------------------
+
+    function loadByEmployee() {
+      var container = document.getElementById('erp-asn-be-container');
+      var openLink = document.getElementById('erp-asn-be-open-btn');
+      if (!STATE.be.employeeId) {
+        container.innerHTML = ERP.ui.blockEmpty({
+          icon: 'person_search',
+          title: 'Pick an employee',
+          subtitle: 'Choose an employee above to see all of their assignments.',
+        });
+        openLink.classList.add('disabled');
+        openLink.setAttribute('href', '#');
+        return Promise.resolve();
+      }
+      openLink.classList.remove('disabled');
+      openLink.setAttribute('href', '#/employees/' + STATE.be.employeeId);
+
+      container.innerHTML = ERP.ui.blockLoading();
+      var payload = {
+        employeeId: STATE.be.employeeId,
+        role: STATE.be.role || undefined,
+        status: STATE.be.status || undefined,
+      };
+      return ERP.api('assignment.list', payload)
+        .then(function (rows) {
+          STATE.be.rows = Array.isArray(rows) ? rows : [];
+          renderEmployeeTimeline(container, STATE.be.rows);
+          bindRowActions(container, function () { loadByEmployee(); });
+        })
+        .catch(function (err) {
+          container.innerHTML = '<div class="p-2">' + ERP.ui.blockError(err) + '</div>';
+        });
+    }
+
+    function bindByEmployeeTab() {
+      populateEmployeeSelect(document.getElementById('erp-asn-be-employee'), 'Select employee…');
+      populateRoleSelect(document.getElementById('erp-asn-be-role'), true);
+      document.getElementById('erp-asn-be-employee').addEventListener('change', function (e) {
+        STATE.be.employeeId = e.target.value;
+        loadByEmployee();
+      });
+      document.getElementById('erp-asn-be-role').addEventListener('change', function (e) {
+        STATE.be.role = e.target.value;
+        loadByEmployee();
+      });
+      document.getElementById('erp-asn-be-status').addEventListener('change', function (e) {
+        STATE.be.status = e.target.value;
+        loadByEmployee();
+      });
+    }
+
+    // ---------------------------------------------------------------
+    // WORKLOAD tab
+    // ---------------------------------------------------------------
+
+    function loadWorkload() {
+      var tbody = document.getElementById('erp-asn-wl-tbody');
+      var summary = document.getElementById('erp-asn-wl-summary');
+      var flag = document.getElementById('erp-asn-wl-flag');
+      tbody.innerHTML = ERP.ui.rowLoading(5);
+      var payload = {
+        from: STATE.wl.from || undefined,
+        to: STATE.wl.to || undefined,
+      };
+      return ERP.api('assignment.workloadReport', payload)
+        .then(function (rep) {
+          STATE.wl.report = rep;
+          var window = rep && rep.window || {};
+          summary.textContent = 'Window: ' + (window.from || '—') + ' → ' + (window.to || '—');
+          var employees = (rep && rep.employees) || [];
+          var over = employees.filter(function (r) { return r.overAllocated; }).length;
+          flag.textContent = over;
+          flag.className = 'badge ms-1 text-bg-' + (over ? 'danger' : 'secondary');
+          if (!employees.length) {
+            tbody.innerHTML = ERP.ui.rowEmpty(5, {
+              icon: 'work_off',
+              message: 'No active assignments in this window.',
+            });
+            return;
+          }
+          tbody.innerHTML = employees.map(function (r) {
+            var badge = AVAIL_BADGES[r.availabilityStatus] || 'secondary';
+            var pct = Number(r.totalAllocation) || 0;
+            var barWidth = Math.min(100, pct);
+            var barClass = r.overAllocated ? 'bg-danger' : (pct > 80 ? 'bg-warning' : '');
+            var pctClass = r.overAllocated ? 'text-danger fw-bold' : '';
+            var link = '<a href="#/employees/' + ERP.escapeHtml(r.employeeId) + '" ' +
+              'class="text-decoration-none">' + fmt(r.employeeName) + '</a>';
+            return (
+              '<tr>' +
+                '<td><code class="small">' + fmt(r.employeeNumber) + '</code></td>' +
+                '<td>' + link + '</td>' +
+                '<td><span class="badge text-bg-' + badge + '">' + fmt(r.availabilityStatus) + '</span></td>' +
+                '<td>' +
+                  '<div class="' + pctClass + '">' + pct + '%' +
+                    (r.overAllocated ? ' <span class="material-icons align-middle" style="font-size:16px;">warning</span>' : '') +
+                  '</div>' +
+                  '<div class="progress" style="height:6px;">' +
+                    '<div class="progress-bar ' + barClass + '" style="width:' + barWidth + '%;"></div>' +
+                  '</div>' +
+                '</td>' +
+                '<td>' + (r.assignmentCount || 0) + '</td>' +
+              '</tr>'
+            );
+          }).join('');
+        })
+        .catch(function (err) {
+          tbody.innerHTML = ERP.ui.rowError(5, err);
+        });
+    }
+
+    function bindWorkloadTab() {
+      document.getElementById('erp-asn-wl-from').value = STATE.wl.from = firstOfMonth();
+      document.getElementById('erp-asn-wl-to').value = STATE.wl.to = lastOfMonth();
+      document.getElementById('erp-asn-wl-run').addEventListener('click', function () {
+        STATE.wl.from = document.getElementById('erp-asn-wl-from').value;
+        STATE.wl.to = document.getElementById('erp-asn-wl-to').value;
+        loadWorkload();
+      });
+      document.getElementById('erp-asn-wl-thismonth').addEventListener('click', function () {
+        document.getElementById('erp-asn-wl-from').value = STATE.wl.from = firstOfMonth();
+        document.getElementById('erp-asn-wl-to').value = STATE.wl.to = lastOfMonth();
+        loadWorkload();
+      });
+    }
+
+    // ---------------------------------------------------------------
+    // Tab wiring
+    // ---------------------------------------------------------------
+
+    function bindTabs() {
+      var tabs = document.querySelectorAll('#erp-asn-tabs .nav-link');
+      var panels = document.querySelectorAll('[data-tab-panel]');
+      tabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          var name = tab.getAttribute('data-tab');
+          tabs.forEach(function (t) { t.classList.toggle('active', t === tab); });
+          panels.forEach(function (p) { p.hidden = p.getAttribute('data-tab-panel') !== name; });
+          if (name === 'workload' && !STATE.wl.report) loadWorkload();
+        });
+      });
+    }
+
+    // ---------------------------------------------------------------
+    // Form modal (single / bulk / edit)
+    // ---------------------------------------------------------------
+
+    function setFormMode(mode) {
+      STATE.formMode = mode;
+      document.querySelector('#erp-asn-form input[name="mode"]').value = mode;
+      document.querySelectorAll('#erp-asn-form [data-mode]').forEach(function (el) {
+        var wanted = el.getAttribute('data-mode');
+        // single-edit is a special variant that also shows in single-edit mode.
+        var show = wanted === mode || (wanted === 'single-edit' && mode === 'single-edit') ||
+          (wanted === 'single' && (mode === 'single' || mode === 'single-edit'));
+        el.hidden = !show;
+      });
+      var title = document.getElementById('erp-asn-modal-title');
+      title.textContent =
+        mode === 'bulk' ? 'Add team members' :
+        mode === 'single-edit' ? 'Edit assignment' : 'New assignment';
+      document.getElementById('erp-asn-save').textContent =
+        mode === 'bulk' ? 'Assign team' : 'Save';
+    }
+
+    function refreshBulkEmpCount() {
+      var checked = document.querySelectorAll('#erp-asn-form-emp-list input[type="checkbox"]:checked').length;
+      document.getElementById('erp-asn-form-emp-count').textContent =
+        checked + ' selected';
+    }
+
+    function renderBulkEmployeeList() {
+      var wrap = document.getElementById('erp-asn-form-emp-list');
+      if (!STATE.employees.length) {
+        wrap.innerHTML = '<div class="text-muted small p-2">No employees available.</div>';
+        return;
+      }
+      wrap.innerHTML =
+        '<div class="p-1 border-bottom mb-1">' +
+          '<input type="text" class="form-control form-control-sm" id="erp-asn-form-emp-search" placeholder="Search name / number…" />' +
+        '</div>' +
+        STATE.employees.map(function (e) {
+          var name = employeeName(e);
+          return (
+            '<div class="form-check py-1" data-emp-name="' + ERP.escapeHtml((name + ' ' + (e.employeeNumber || '')).toLowerCase()) + '">' +
+              '<input class="form-check-input" type="checkbox" value="' + ERP.escapeHtml(e.id) + '" id="erp-asn-emp-' + ERP.escapeHtml(e.id) + '" />' +
+              '<label class="form-check-label" for="erp-asn-emp-' + ERP.escapeHtml(e.id) + '">' +
+                ERP.escapeHtml(name) +
+                (e.employeeNumber ? ' <span class="text-muted small">· ' + ERP.escapeHtml(e.employeeNumber) : '') +
+                (e.availabilityStatus ? ' · ' + ERP.escapeHtml(e.availabilityStatus) : '') +
+                (e.employeeNumber ? '</span>' : '') +
+              '</label>' +
+            '</div>'
+          );
+        }).join('');
+      wrap.addEventListener('change', function (e) {
+        if (e.target && e.target.type === 'checkbox') refreshBulkEmpCount();
+      });
+      var search = document.getElementById('erp-asn-form-emp-search');
+      if (search) {
+        search.addEventListener('input', function () {
+          var q = search.value.trim().toLowerCase();
+          wrap.querySelectorAll('.form-check').forEach(function (row) {
+            var text = row.getAttribute('data-emp-name');
+            row.style.display = (!q || text.indexOf(q) !== -1) ? '' : 'none';
+          });
+        });
+      }
+      refreshBulkEmpCount();
+    }
+
+    function _onSaveSuccess() {
+      // Refresh all tabs so any of them that already had data update in place.
+      if (STATE.bp.projectId) loadByProject();
+      if (STATE.be.employeeId) loadByEmployee();
+      if (STATE.wl.report) loadWorkload();
+    }
+
+    function _onSaveSuccessDetail(project) {
+      // Detail view has its own reloader supplied at open time; fall back to _onSaveSuccess otherwise.
+      if (typeof project === 'function') project();
+      else _onSaveSuccess();
+    }
+
+    function openFormModalSingle(prefill, onChange) {
+      var form = document.getElementById('erp-asn-form');
+      form.reset();
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      document.getElementById('erp-asn-alert').classList.add('d-none');
+      document.getElementById('erp-asn-warnings').classList.add('d-none');
+      document.getElementById('erp-asn-form-meta').textContent = 'ID auto-assigned on save';
+
+      setFormMode('single');
+      populateProjectSelect(document.getElementById('erp-asn-form-project'), false);
+      populateRoleSelect(document.getElementById('erp-asn-form-role'), false);
+      populateEmployeeSelect(document.getElementById('erp-asn-form-employee'), 'Select employee…');
+
+      form.id.value = '';
+      form.startDate.value = (prefill && prefill.startDate) || today();
+      form.endDate.value = (prefill && prefill.endDate) || '';
+      form.allocationPercentage.value = 100;
+      if (prefill) {
+        if (prefill.projectId) form.projectId.value = prefill.projectId;
+        if (prefill.employeeId) form.employeeId.value = prefill.employeeId;
+      }
+      STATE._afterSave = onChange || _onSaveSuccess;
+      _showModal();
+    }
+
+    function openBulkForProject(projectId, onChange) {
+      var form = document.getElementById('erp-asn-form');
+      form.reset();
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      document.getElementById('erp-asn-alert').classList.add('d-none');
+      document.getElementById('erp-asn-warnings').classList.add('d-none');
+      document.getElementById('erp-asn-form-meta').textContent = 'One RPC per employee on save';
+
+      setFormMode('bulk');
+      populateProjectSelect(document.getElementById('erp-asn-form-project'), false);
+      populateRoleSelect(document.getElementById('erp-asn-form-role'), false);
+      renderBulkEmployeeList();
+
+      form.id.value = '';
+      form.projectId.value = projectId || '';
+      form.startDate.value = today();
+      form.allocationPercentage.value = 100;
+
+      STATE._afterSave = onChange || _onSaveSuccess;
+      _showModal();
+    }
+
+    function openFormModalEdit(rec, onChange) {
+      if (!rec) return;
+      var form = document.getElementById('erp-asn-form');
+      form.reset();
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      document.getElementById('erp-asn-alert').classList.add('d-none');
+      document.getElementById('erp-asn-warnings').classList.add('d-none');
+      document.getElementById('erp-asn-form-meta').textContent = 'ID: ' + rec.id;
+
+      setFormMode('single-edit');
+      populateProjectSelect(document.getElementById('erp-asn-form-project'), false);
+      populateRoleSelect(document.getElementById('erp-asn-form-role'), false);
+      populateEmployeeSelect(document.getElementById('erp-asn-form-employee'), 'Select employee…');
+
+      form.id.value = rec.id;
+      form.projectId.value = rec.projectId || '';
+      form.employeeId.value = rec.employeeId || '';
+      form.role.value = rec.role || '';
+      form.assignmentStatus.value = rec.assignmentStatus || 'Active';
+      form.startDate.value = rec.startDate ? String(rec.startDate).substring(0, 10) : '';
+      form.endDate.value = rec.endDate ? String(rec.endDate).substring(0, 10) : '';
+      form.allocationPercentage.value = Number(rec.allocationPercentage) || 0;
+      form.remarks.value = rec.remarks || '';
+
+      STATE._afterSave = onChange || _onSaveSuccess;
+      _showModal();
+    }
+
+    function _showModal() {
+      if (!STATE.formModal) {
+        STATE.formModal = new bootstrap.Modal(document.getElementById('erp-asn-modal'));
+      }
+      STATE.formModal.show();
+    }
+
+    function submitForm(e) {
+      e.preventDefault();
+      var form = e.currentTarget;
+      var mode = STATE.formMode;
+      var alertEl = document.getElementById('erp-asn-alert');
+      var warnEl = document.getElementById('erp-asn-warnings');
+      var btn = document.getElementById('erp-asn-save');
+
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      alertEl.classList.add('d-none');
+      warnEl.classList.add('d-none');
+
+      var shared = {
+        projectId: form.projectId.value,
+        role: form.role.value,
+        startDate: form.startDate.value,
+        endDate: form.endDate.value,
+        allocationPercentage: Number(form.allocationPercentage.value) || 0,
+        remarks: form.remarks.value.trim(),
+      };
+
+      var action, payload;
+      if (mode === 'bulk') {
+        var ids = Array.prototype.slice
+          .call(document.querySelectorAll('#erp-asn-form-emp-list input[type="checkbox"]:checked'))
+          .map(function (cb) { return cb.value; });
+        if (!ids.length) {
+          alertEl.textContent = 'Select at least one employee.';
+          alertEl.classList.remove('d-none');
+          return;
+        }
+        payload = Object.assign({}, shared, { employeeIds: ids });
+        action = 'assignment.createBulk';
+      } else if (mode === 'single-edit') {
+        payload = Object.assign({}, shared, {
+          id: form.id.value,
+          employeeId: form.employeeId.value,
+          assignmentStatus: form.assignmentStatus.value,
+        });
+        action = 'assignment.update';
+      } else {
+        payload = Object.assign({}, shared, {
+          employeeId: form.employeeId.value,
+        });
+        action = 'assignment.create';
+      }
+
+      btn.disabled = true; btn.textContent = 'Saving…';
+
+      // For assignment.* the raw envelope carries meta.warnings; ERP.api unwraps to `data` only,
+      // so use google.script.run directly for this call so we can surface warnings.
+      var token = ERP.session.get();
+      new Promise(function (resolve, reject) {
+        google.script.run
+          .withSuccessHandler(function (env) {
+            if (!env || env.ok !== true) reject((env && env.error) || { message: 'Save failed.' });
+            else resolve(env);
+          })
+          .withFailureHandler(function (err) { reject({ message: (err && err.message) || String(err) }); })
+          .api(action, payload, token);
+      })
+        .then(function (env) {
+          var warnings = (env && env.meta && env.meta.warnings) || null;
+          if (mode === 'bulk' && warnings && Object.keys(warnings).length) {
+            var lines = Object.keys(warnings).map(function (eid) {
+              var e = employeeById(eid);
+              var name = e ? employeeName(e) : eid;
+              var msgs = warnings[eid].map(function (w) { return '• ' + w.message; }).join('<br>');
+              return '<b>' + ERP.escapeHtml(name) + ':</b><br>' + msgs;
+            }).join('<hr class="my-2">');
+            warnEl.innerHTML = '<b>Saved with warnings:</b><br>' + lines;
+            warnEl.classList.remove('d-none');
+          } else if (warnings && warnings.length) {
+            warnEl.innerHTML = '<b>Saved with warnings:</b><br>' + warnings.map(function (w) {
+              return '• ' + ERP.escapeHtml(w.message);
+            }).join('<br>');
+            warnEl.classList.remove('d-none');
+          } else {
+            STATE.formModal.hide();
+          }
+          ERP.toast(
+            mode === 'bulk' ? 'Team assigned.' :
+            mode === 'single-edit' ? 'Assignment updated.' : 'Assignment created.',
+            'success'
+          );
+          if (typeof STATE._afterSave === 'function') STATE._afterSave();
+        })
+        .catch(function (err) {
+          if (err && err.details && err.details.fields) {
+            Object.keys(err.details.fields).forEach(function (name) {
+              var slot = form.querySelector('[data-field-error="' + name + '"]');
+              if (slot) slot.textContent = err.details.fields[name];
+            });
+          } else {
+            alertEl.textContent = (err && err.message) || 'Save failed.';
+            alertEl.classList.remove('d-none');
+          }
+        })
+        .then(function () {
+          btn.disabled = false;
+          btn.textContent = mode === 'bulk' ? 'Assign team' : 'Save';
+        });
+    }
+
+    // ---------------------------------------------------------------
+    // Route registration + external presenters
+    // ---------------------------------------------------------------
+
+    function bindPageOnce() {
+      if (STATE.pageWired) return;
+      STATE.pageWired = true;
+      bindTabs();
+      bindByProjectTab();
+      bindByEmployeeTab();
+      bindWorkloadTab();
+      document.getElementById('erp-asn-new-btn').addEventListener('click', function () {
+        openFormModalSingle(null, _onSaveSuccess);
+      });
+    }
+
+    // The modal itself lives at AppShell level so the form is present as
+    // soon as the app boots — bind its submit handler once, before any
+    // route runs. This lets Team-tab / Employee-tab callers open the modal
+    // without first visiting the Assignments page.
+    (function bindFormOnce() {
+      var form = document.getElementById('erp-asn-form');
+      if (!form || form.dataset.asnBound) return;
+      form.dataset.asnBound = '1';
+      form.addEventListener('submit', submitForm);
+    })();
+
+    ERP.registerRoute('assignments', function (content, route) {
+      content.innerHTML = document.getElementById('erp-tpl-assignments').innerHTML;
+      // Template just replaced — old references to modal + wiring are stale.
+      STATE.formModal = null;
+      STATE.pageWired = false;
+
+      loadRefData().then(function () {
+        bindPageOnce();
+
+        var params = (route && route.params) || [];
+        if (params[0] === 'project' && params[1]) {
+          STATE.bp.projectId = params[1];
+          var proj = document.getElementById('erp-asn-bp-project');
+          if (proj) proj.value = params[1];
+          loadByProject();
+        } else if (params[0] === 'employee' && params[1]) {
+          // Jump to the by-employee tab.
+          STATE.be.employeeId = params[1];
+          var emp = document.getElementById('erp-asn-be-employee');
+          if (emp) emp.value = params[1];
+          document.querySelector('#erp-asn-tabs .nav-link[data-tab="by-employee"]').click();
+          loadByEmployee();
+        }
+      });
+    });
+
+    // ---------------------------------------------------------------
+    // External presenters used by ProjectDetail and EmployeeDetail
+    // ---------------------------------------------------------------
+
+    ERP.Assignments = {
+      /** Render assignments for a project into an existing container. */
+      renderForProject: function (container, projectId, opts) {
+        if (!container) return Promise.resolve();
+        opts = opts || {};
+        container.innerHTML = ERP.ui.blockLoading('Loading team…');
+        return ERP.api('assignment.list', {
+          projectId: projectId,
+          status: opts.status || undefined,
+        }).then(function (rows) {
+          renderGroupedByRole(container, rows || [], opts);
+          bindRowActions(container, opts.onChange || function () {
+            ERP.Assignments.renderForProject(container, projectId, opts);
+          });
+          return rows;
+        });
+      },
+      /** Render assignments for an employee into an existing container. */
+      renderForEmployee: function (container, employeeId, opts) {
+        if (!container) return Promise.resolve();
+        opts = opts || {};
+        container.innerHTML = ERP.ui.blockLoading();
+        return ERP.api('assignment.list', {
+          employeeId: employeeId,
+          status: opts.status || undefined,
+        }).then(function (rows) {
+          renderEmployeeTimeline(container, rows || [], opts);
+          bindRowActions(container, opts.onChange || function () {
+            ERP.Assignments.renderForEmployee(container, employeeId, opts);
+          });
+          return rows;
+        });
+      },
+      /** Open the create-modal in single mode, pre-filled. */
+      openCreate: function (prefill, onChange) {
+        // Ensure ref data is warm before opening (page load may not have run).
+        if (STATE.employees.length && STATE.projects.length) {
+          openFormModalSingle(prefill, onChange);
+        } else {
+          loadRefData().then(function () { openFormModalSingle(prefill, onChange); });
+        }
+      },
+      /** Open the create-modal in bulk mode, pre-filled with a project. */
+      openBulkForProject: function (projectId, onChange) {
+        if (STATE.employees.length && STATE.projects.length) {
+          openBulkForProject(projectId, onChange);
+        } else {
+          loadRefData().then(function () { openBulkForProject(projectId, onChange); });
+        }
+      },
+      /** Ensure ref data is loaded (idempotent). */
+      warmup: loadRefData,
+    };
+  })();
+</script>

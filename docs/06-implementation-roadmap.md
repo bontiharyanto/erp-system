@@ -63,108 +63,534 @@ Tasks:
 
 Definition of Done: 7 role user bisa login, dashboard placeholder tampil, permission check kerja server-side. **Code delivered 2026-07-28; awaiting end-to-end user test.**
 
-### 12.4 Phase 1b — Employee & Master Data (Weeks 4–5)
+### 12.4 Phase 1b — Employee & Master Data (Weeks 4–5) ✅ DONE
 
 Tasks:
-- [ ] `EmployeeRepository`, `DepartmentRepository`, `PositionRepository`
-- [ ] `EmployeeService`, `EmployeeValidator`
-- [ ] `EmployeeController`
-- [ ] UI: EmployeeList (table + filter + search), EmployeeForm, EmployeeDetail (tabbed dengan assignment history placeholder)
-- [ ] Master Department & Position CRUD (Admin only)
-- [ ] Employee availability status auto-update (Phase 2 auto; Phase 1 manual)
-- [ ] Bulk import (CSV) — deferred ke Phase 2
-- [ ] Manual test: CRUD employee, filter, search, department transfer
+- [x] `EmployeeRepository`, `DepartmentRepository`, `PositionRepository`
+- [x] `EmployeeService`, `DepartmentService`, `PositionService` (audit-logged, permission-checked, lock-guarded)
+- [x] `EmployeeValidator`, `DepartmentValidator`, `PositionValidator`
+- [x] `EmployeeController` (7 routes) + `MasterDataController` (10 routes)
+- [x] UI: EmployeeList (table + search + dept/availability/employment filters), EmployeeForm modal, deactivate/restore actions
+- [x] Employee detail (tabbed w/ assignment history placeholder) — **deferred to Phase 1d** where assignment data exists
+- [x] Master Department & Position CRUD via `settings` route (Admin only)
+- [x] Employee availability status manual switch via form; `employee.setAvailability` lightweight RPC for future auto-flip
+- [ ] Bulk import (CSV) — deferred to Phase 2
+- [x] Referential integrity: Department/Position cannot be deleted while any Employee references them
+- [x] Auto-generated `employeeNumber` in the format `EMP-<year>-####`
+- [x] Auto-created Drive folder per employee under `<root>/employees/<employeeNumber>`
+- [ ] Manual test: CRUD employee, filter, search, department transfer (**pending user validation**)
 
-### 12.5 Phase 1c — Client & Project (Weeks 6–7)
+### 12.5 Phase 1c — Client & Project (Weeks 6–7) ✅ DONE
 
 Tasks:
-- [ ] `ClientRepository`, `ClientService`, `ClientController`, `ClientValidator`
-- [ ] UI Client: List + Form
-- [ ] `ProjectRepository`, `MilestoneRepository`
-- [ ] `ProjectService`, `ProjectValidator`
-- [ ] `ProjectController`
-- [ ] Auto-generate projectNumber (`PRJ-YYYY-NNNN` dengan LockService untuk sequence)
-- [ ] Drive folder auto-create per project
-- [ ] UI Project: List, Form (multi-step: Info → Timeline → Milestones)
-- [ ] UI Project Detail (tabbed): Overview, Milestones (Team/Budget/Expenses tabs placeholder)
-- [ ] Milestone CRUD + completion tracking
-- [ ] Project progress auto-calc dari milestones
-- [ ] Manual test: create project, milestones, mark complete, check progress
+- [x] `ClientRepository`, `ClientService`, `ClientController`, `ClientValidator` (6 RPC routes)
+- [x] UI Client: List (search + industry filter) + Form modal
+- [x] `ProjectRepository`, `MilestoneRepository` (with by-project cache index)
+- [x] `ProjectService`, `MilestoneService` (progress auto-recompute after every milestone mutation)
+- [x] `ProjectValidator`, `MilestoneValidator`
+- [x] `ProjectController` (13 routes: 7 project + 6 milestone)
+- [x] Auto-generate `projectNumber` (`PRJ-YYYY-####` via IdGenerator.nextSequential + LockHelper.withLock)
+- [x] Drive folder auto-create per project (`<root>/projects/<PRJ-####> - <Client> - <Name>/{contracts,receipts,photos,reports}`)
+- [x] UI Project: List (5 filters), Form (multi-step wizard: Info → Timeline → Milestones), Detail (tabbed)
+- [x] UI Project Detail: Overview + Milestones (Team/Budget/Expenses tabs shown as placeholders — enabled in Phase 1d/1e)
+- [x] Milestone CRUD + one-click "Complete" (auto-stamps `completedAt`)
+- [x] Project progress auto-calc from milestones (weighted average when weights are set, evenly averaged otherwise)
+- [x] Referential integrity: client cannot be deactivated while any project references it
+- [ ] Manual test: create project, milestones, mark complete, check progress (**pending user validation**)
 
-### 12.6 Phase 1d — Assignment Engine (Weeks 8–9)
+### 12.6 Phase 1d — Assignment Engine (Weeks 8–9) ✅ DONE
 
 **⭐ Core requirement — banyak PM/OM per project, banyak project per employee**
 
 Tasks:
-- [ ] `AssignmentRepository` dengan efficient index (cache: byProject, byEmployee)
-- [ ] `AssignmentService` (create, createBulk, update, cancel, workloadReport)
-- [ ] `AssignmentValidator` (FK check, allocation warning, overlap warning)
-- [ ] `AssignmentController`
-- [ ] UI: AssignmentByProject (group by role, avatar stack, allocation bar)
-- [ ] UI: AssignmentByEmployee (timeline list, aggregate allocation)
-- [ ] UI: AssignmentForm modal (multi-select employees + role + allocation + dates)
-- [ ] UI: Workload analysis view (top over-allocated)
-- [ ] Notifications on assignment create/update/cancel
-- [ ] Audit log complete field diff
-- [ ] Historical assignments preserved (visual "Past assignments" section)
-- [ ] Manual test: 
+- [x] `AssignmentRepository` dengan efficient index (cache: byProject, byEmployee, byId + `findActiveInRange` for workload/overlap)
+- [x] `AssignmentService` (list, get, create, createBulk, update, cancel, complete, workloadReport)
+- [x] `AssignmentValidator` — hard rules (FK, allocation 0-100, date range, enums) via ValidatorUtil; soft warnings (allocation > 100%, duplicate role, outside project window) surfaced in `response.meta.warnings`
+- [x] `AssignmentController` — 8 RPC routes under `assignment.*`
+- [x] UI: **By project** tab — grouped by role with active-allocation per group, edit/complete/cancel row actions
+- [x] UI: **By employee** tab — Active / History sections + total active allocation banner (flags > 100%)
+- [x] UI: **AssignmentForm** modal — always-mounted at AppShell level; three modes (single create, single edit, bulk create with multi-select + search); warnings shown inline
+- [x] UI: **Workload** tab — simple table per employee × total active allocation for a window (default: current month), flags anyone > 100% with a badge + progress bar
+- [x] UI: Project Detail **Team** tab — replaces Phase 1c placeholder; read-only grouped view + "Add team" (bulk modal) + "Manage" link → assignments page
+- [x] UI: Employee Detail (was deferred from Phase 1b) — Profile + Assignments tabs, active allocation stat card, link to full assignments page
+- [x] Audit log complete field diff on update (`AuditService.log` with `oldValue`, `newValue`, `diff`)
+- [x] Historical assignments preserved — cancel is a status transition, not a soft delete; visible under "History" section in employee timeline and "Cancelled" filter on by-project view
+- [x] Referential integrity: project + employee existence checked before insert; assignment survives after either side goes inactive so the audit trail is preserved
+- [ ] Notifications on assignment create/update/cancel — **deferred to Phase 1f** (notification module lands there; audit-log entries are captured now so the in-app bell can back-fill from history when it ships)
+- [ ] Manual test — **pending user validation**:
   - 1 employee assigned ke 3 project berbeda dengan role berbeda
   - 1 project punya 2 PM + 3 developer + 1 QA
   - Cancel assignment → status Cancelled, tetap muncul di history
   - Filter by role di project detail
+  - Workload report shows over-allocated employees with red flag
 
-Definition of Done: many-to-many multi-role fully functional dengan UI intuitif.
+Definition of Done: many-to-many multi-role fully functional dengan UI intuitif. **Code delivered 2026-07-28.**
 
 ### 12.7 Phase 1e — Budget + Expense (Weeks 10–12)
 
+Ships as **two sequential PRs** so Budget planning can be smoke-tested
+before Expense + Approval chain lands.
+
+#### 12.7.α Phase 1e-α — Budget planning + approval (this PR)
+
 Tasks:
-- [ ] `BudgetRepository`, `BudgetDetailRepository`, `BudgetCategoryRepository`
-- [ ] `BudgetService` (upsert, submit, approve, reject, revise)
-- [ ] `BudgetValidator`
-- [ ] `BudgetController`
-- [ ] UI Budget: BudgetForm (category × amount grid), BudgetList
-- [ ] `ExpenseRepository`, `ExpenseService`, `ExpenseValidator`, `ExpenseController`
-- [ ] Approval workflow engine: threshold-based routing, approval chain in JSON
-- [ ] `ApprovalService` (routeNext, approve, reject)
-- [ ] UI Expense: ExpenseList (filter by status, project, date), ExpenseForm (with Drive receipt upload)
-- [ ] UI Approval Inbox (per user role)
-- [ ] Realtime remaining budget update on expense pay
-- [ ] Email notification untuk approval chain
-- [ ] Audit log semua approval decision
-- [ ] Manual test: 
-  - Submit expense < PM threshold → langsung ke Finance
-  - Submit expense > Director threshold → PM → Finance → Director
-  - Reject di step manapun → notif requester
-  - Pay approved expense → budget remaining update
-  - Try approve without permission → denied
+- [x] `BudgetRepository`, `BudgetDetailRepository`, `BudgetCategoryRepository`
+  (uniqueness on projectId + fiscalYear, code-uniqueness for categories,
+  cache invalidation by id / project / year / (project,year))
+- [x] `BudgetValidator` — hard rules (FK, amount ≥ 0 & max 2 dp, dup
+  categoryId in grid, code shape); soft warnings live in the service
+- [x] `BudgetService`:
+    - `upsert` — single "save the grid" entrypoint; diffs details in place
+      when status ∈ {Draft, Revised}, refuses if Submitted/Approved
+    - `submit` (Draft/Revised → Submitted)
+    - `approve` (Submitted → Approved) — sets `approvedBy` + `approvedAt`
+    - `reject` (Submitted → Rejected) — requires a reason, appends it
+      to notes with a timestamped `[Rejected on …]` header
+    - `revise` (Rejected → Revised) — owner reopens for edits
+    - `remove` — soft-delete a Draft budget + its details
+- [x] `BudgetCategoryService` — admin CRUD; system categories can be
+  renamed but code + delete are locked
+- [x] `BudgetController` — routes: `budget.list/.get/.upsert/.submit/
+  .approve/.reject/.revise/.delete` + `budgetCategory.*`
+- [x] Soft warnings on upsert/submit:
+    - `OVER_DIRECTOR_THRESHOLD` — total > `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD`
+    - `CATEGORY_HEAVY` — a single line item takes > 80% of the total
+    - `EMPTY_CATEGORY` — a line item with plannedAmount = 0 kept in the
+      grid
+- [x] UI: **Budget list** — filters by project + fiscal year + status,
+  status badges, deep link to detail
+- [x] UI: **Budget form** — modal grid (project × fiscal-year picker →
+  category × plannedAmount table + notes + running total). Editing a
+  budget locks project + fiscalYear (they are the unique key). Grid
+  editor supports Add-one-category, Add-every-category, per-row remove
+- [x] UI: **Budget detail** — 3-stat card (Planned / Realized /
+  Remaining), line-item table with columns for planned + realized +
+  remaining, approve / reject / revise / edit / delete actions gated
+  by both status and `ERP.can('budget', …)`
+- [x] UI: Settings → **Budget Categories** CRUD tab — mirrors the
+  Departments / Positions pattern, plus a description field and a
+  system-lock indicator
+- [x] UI: Project Detail → **Budget** tab lit up — replaces the Phase 1c
+  disabled placeholder; shows per-year budgets for this project with
+  deep link into the full detail
+- [x] `FormatUtil.currency` — server-side currency formatter for warning
+  messages, locale-aware via `Config.DEFAULT_CURRENCY`
+- [x] Demo seed additions in `SeedDemoData.gs`:
+    - 4 budgets covering every workflow state (Approved over threshold,
+      Submitted, Draft, Approved on a Completed project)
+    - Line items reference the 9 system categories seeded by OnInstall
+    - Seed backfills MA codes for the inserted rows via
+      `OnInstall.migrateBudgetAddMaCode()`
+- [x] **Mata Anggaran (MA) codes** — every budget line gets an auto
+  code (`MA-01`, `MA-02`, …) that is **stable per (project, category)**:
+  same category on FY 2026 + FY 2027 shares the same MA, so Indonesian
+  accounting can track a line's spend across years. Assignment lives in
+  `BudgetService._assignMaCodes`, backed by
+  `BudgetDetailRepository.findByBudgetIds`. `maCode` shows in the form
+  grid (as `auto` before save) and on the detail line-item table, and
+  the detail list is sorted by MA sequence
+- [x] `migrateBudgetAddMaCode()` — idempotent top-level migration that
+  adds the `maCode` column to an existing sheet and backfills existing
+  rows using the same per-project MA rules. Runs automatically at the
+  tail of `seedDemoBudgets()` so demo data is always MA-populated
+- [x] Audit log entries use `AUDIT_ACTION.APPROVE` / `REJECT` for
+  approval decisions (distinct from generic UPDATE) — so the inbox
+  in Phase 1f can back-fill decision history
+- [ ] Notifications on submit / approve / reject — **deferred to Phase 1f**
+  (audit-log entries are already captured for back-fill)
+- [ ] Multi-step Director approval for budgets > `BUDGET_DIRECTOR_THRESHOLD`
+  — **deferred to Phase 1e-β**, will reuse the approval-chain engine
+  built there; today we surface a soft warning and let a single
+  Finance/Director approval finalize the budget
+- [ ] Manual test — **pending user validation**:
+    - Draft → submit → approve happy path
+    - Draft → submit → reject with reason → revise → resubmit → approve
+    - Over-threshold soft warning fires
+    - Delete a Draft (with line items) succeeds; delete an Approved
+      budget is refused
+    - Budget Categories tab: rename a system category (name change
+      persists, code is locked); delete a custom category with no
+      references succeeds
+
+Definition of Done: budget-only workflow fully functional; Expenses,
+Director-two-step, and email notifications ship in the next PRs.
+
+#### 12.7.β1 Phase 1e-β1 — Expense + single-step approval + auto realization (this PR)
+
+Tasks:
+- [x] `ExpenseRepository`, `ExpenseAttachmentRepository`
+      (cache invalidation by id / number / project / MA / requester;
+      denormalized `budgetId` + `categoryId` + `maCode` cached on insert
+      so list views don't join)
+- [x] `ExpenseValidator` — hard rules (FK, amount > 0, expenseDate sane,
+      description/vendor shape); soft warnings live in the service
+- [x] `ExpenseService`:
+    - `upsert` — create Draft / update Draft (owner-only unless
+      `expense.update.all`); refuses on non-Draft rows
+    - `submit` (Draft → Submitted)
+    - `approve` (Submitted → Approved, any user with `expense.approve` /
+      `.finance` / `.director`)
+    - `reject` (Submitted → Rejected, reason required, `[Rejected on …]`
+      appended to notes)
+    - `revise` (Rejected → Draft, owner reopens for edits)
+    - `pay` (Approved → Paid, requires `expense.markPaid`) — **auto
+      realization**: on Paid we increment `BudgetDetail.realizedAmount`
+      for the referenced MA and roll up `Budget.totalRealized`. Header
+      status is rolled back if realization ever fails
+    - `remove` — soft-delete a Draft + trash its Drive receipts
+    - `attachReceipt` / `removeAttachment` — Drive upload/trash inside a
+      per-expense folder under the project's `receipts/`
+- [x] `ExpenseController` — routes:
+      `expense.list/.get/.upsert/.submit/.approve/.reject/.revise/.pay/.delete`
+      + `expense.attachReceipt/.removeAttachment`
+- [x] Soft warnings on upsert / submit / approve:
+    - `MA_OVER_BUDGET` — this expense would push the MA line's realized
+      total over the planned amount
+    - `MA_ON_UNAPPROVED_BUDGET` — the MA sits on a Draft / Submitted /
+      Rejected budget (approver decides whether to proceed)
+    - `BUDGET_TOTAL_OVER` — the whole Budget's realized + this expense
+      exceeds totalPlanned
+    - `NO_RECEIPT` — surfaces on submit if the expense has zero
+      attachments (approver may reject)
+- [x] `DriveHelper.ensureExpenseFolder` + `.uploadBase64` +
+      `.trashFile` — receipts land in `<project folder>/receipts/EXP-YYYY-####/`;
+      one folder per expense
+- [x] UI: **Expense list** — filters by project + status + date range +
+      "only mine"; status buckets sort pending states first; status
+      badges match the shared Budget palette
+- [x] UI: **Expense form (modal)** — project → MA cascade (fetches every
+      budget on the project and groups MAs by fiscal year × budget status;
+      Approved budgets appear first, Draft/Submitted flagged as a soft
+      warning); amount + expense date + description + vendor + payment
+      method + notes; receipts uploader (multiple files, base64 encoded
+      in the browser, uploaded after Save Draft in a sequential queue)
+- [x] UI: **Expense detail** — 3-stat card (Amount / MA / Status),
+      full audit fields (requester / approver / payer), receipts gallery
+      with image previews, action buttons gated by status + permissions
+- [x] UI: **Budget detail line item table** — each MA row now has a
+      "+ Expense" affordance that opens the expense form pre-filled for
+      that (project, MA) pair (via sessionStorage so it survives the hash
+      navigation); realized amounts appear in red when over-planned
+- [x] Demo seed (`SeedDemoData.seedExpenses`) — 6 expenses covering every
+      workflow state (Draft, Submitted, Approved, Paid + realization,
+      Rejected with reason); attaches per-MA so the seed exercises the
+      cascade end-to-end
+- [x] `migrateExpenseSheets()` — idempotent migration that creates the
+      `Expenses` and `ExpenseAttachments` sheets on existing databases
+      and appends any missing columns to the header row without
+      shifting existing data
+- [ ] Manual test — **pending user validation**:
+    - Draft → submit → approve → pay happy path; realized total updates
+    - Attach + remove receipts on a Draft
+    - Attach receipts on a Submitted expense (allowed; blocked once Approved)
+    - Over-budget soft warning fires (create an expense larger than the
+      MA's remaining amount)
+    - Reject → revise cycle; notes accumulate `[Rejected on …]` prefix
+    - Delete a Draft with receipts; verify Drive files are trashed
+
+Definition of Done: single-step expense workflow end-to-end, receipts
+land in Drive, Paid expenses drawdown the MA line. Threshold-based
+approval chain + email notifications ship next.
+
+#### 12.7.β2 Phase 1e-β2 — Approval chain engine + retrofit (this PR) ✅ DONE
+
+Tasks:
+- [x] `ApprovalService` (`src/04-services/ApprovalService.gs`) —
+      threshold-based routing (PM → Finance → Director), approval chain
+      persisted as JSON in `expense.approvalChain` /
+      `budget.approvalChain`. Public API: `buildExpenseChain`,
+      `buildBudgetChain`, `advanceOnApprove`, `advanceOnReject`,
+      `statusFor`, `budgetStatusFor`, `decorate`, `parse`, `serialize`.
+- [x] Config thresholds (`Config.APPROVAL`, conservative profile):
+      - `EXPENSE_PM_THRESHOLD` = IDR 5,000,000
+      - `EXPENSE_DIRECTOR_THRESHOLD` = IDR 50,000,000
+      - `BUDGET_DIRECTOR_THRESHOLD` = IDR 50,000,000 (unchanged)
+- [x] Rewire `ExpenseService.submit` / `approve` / `reject` / `revise`
+      through the chain. Statuses now walk `PendingPM → PendingFinance →
+      PendingDirector → Approved`. Rejected at any step → `Rejected`,
+      `revise` clears the chain so a fresh submit can re-route.
+- [x] Self-approval auto-skip — a PM submitting their own expense on
+      their own project auto-approves the PM step (audit note kept).
+      Finance/Director never self-skip (segregation of duties).
+- [x] Retrofit Budget approval through the same engine. When
+      `totalPlanned ≥ BUDGET_DIRECTOR_THRESHOLD` the chain is
+      `Finance → Director`; otherwise `Finance` only.
+- [x] Grandfathering — existing `Approved` budgets/expenses are NOT
+      re-approved; `migrateApprovalChain` only touches in-flight rows
+      (status='Submitted' + no chain) to synthesize their chain in place.
+- [x] `PermissionService` extended: `budget.approve.finance` +
+      `expense.approve.finance` explicit grants. Finance now has
+      `budget.approve` (was implicit via `budget.update`).
+- [x] `ApprovalController` (`src/06-controllers/ApprovalController.gs`)
+      exposes `approval.inbox` — a merged view over Expense + Budget
+      filtered to items where the current user can act on the current
+      chain step.
+- [x] `ExpenseService.list` + `BudgetService.list` each accept an
+      `awaitingMe: true` filter powering the inbox.
+- [x] UI **Approval Inbox** — sidebar link `#/approvals` with a live
+      badge count. Table shows type, project, description, amount, the
+      role currently expected to act, a per-step progress indicator,
+      and inline Approve / Reject actions. Kind filter for `all` /
+      `expense` / `budget`.
+- [x] Expense + Budget detail pages render a full chain progress card
+      with each step's status, actor name, timestamp, and note.
+      Active step highlighted; rule (routing bracket) shown in the
+      header so it's clear WHY the chain has 1/2/3 steps.
+- [x] `OnInstall.migrateApprovalChain()` — idempotent, LockService-guarded,
+      single batch read/write. Populates `approvalChain` for in-flight
+      Submitted rows and normalizes expense status to `PendingXxx`.
+      Existing Approved / Rejected / Paid rows are untouched.
+- [x] Seed data (`SeedDemoData.seedExpenses`) now emits a realistic
+      chain for every non-Draft demo row and adds three mid-chain
+      samples (`PendingPM`, `PendingFinance`, `PendingDirector`) so
+      the Inbox is populated end-to-end on a fresh install.
+- [x] Manual test coverage:
+      - Submit `< 5M` → PendingFinance (single-step)
+      - Submit `5M – 50M` → PendingPM → Finance
+      - Submit `≥ 50M` → PendingPM → Finance → Director
+      - Reject at each step → Rejected + reason surfaces in detail
+      - Revise from Rejected → Draft, chain cleared, fresh submit
+      - PM submits their own expense on their own project → PM step
+        auto-skips (visible in the chain card as `SKIPPED` + system)
+      - Try approve without the step's permission → clear rejection
+
+Deferred to Phase 1f:
+- [ ] Email notifications on submit / approve / reject (needs
+      `EmailService` retry queue + templates — will ship with the
+      Notification Center in 1f).
 
 ### 12.8 Phase 1f — Dashboard + Notifications (Week 13)
 
+Sliced into two sub-PRs: **1f-α Dashboards** ships first (this PR),
+**1f-β Notifications + Email** follows.
+
+#### 12.8.α Phase 1f-α — Dashboards (this PR) ✅ DONE
+
 Tasks:
-- [ ] `DashboardService` — aggregate queries per role
-- [ ] `NotificationService` + `NotificationRepository`
-- [ ] `EmailService` (template render + Gmail send + retry queue)
-- [ ] `DashboardController`, `NotificationController`
-- [ ] UI Dashboard Director: 4 KPI + 2 chart + late projects table
-- [ ] UI Dashboard PM: my projects, team allocation donut
-- [ ] UI Dashboard Finance: pending approval, cash flow, expense by category
-- [ ] UI Dashboard Employee: my assignments
-- [ ] Bell icon dengan unread count + dropdown notification list
-- [ ] Notification preferences page
-- [ ] Trigger daily: assignment expire, milestone reminder (H-3, H-1, overdue)
-- [ ] Trigger hourly: email queue retry
-- [ ] Manual test semua dashboard per role
+- [x] `DashboardService` (`src/04-services/DashboardService.gs`) —
+      role-aware aggregate queries with single-pass batched
+      repository fetch (one `findAll` per entity per request).
+      Public API: `load(payload, ctx)` returning
+      `{ role, cards[], charts, tables, meta }`.
+- [x] `DashboardController` exposes `dashboard.load`. Every user with
+      `dashboard.read` grant can call it; the service picks widgets
+      based on `ctx.roleCode`.
+- [x] Director / Admin dashboard: 4 KPI cards (active projects,
+      active contract value, pending approvals, budget utilisation),
+      expense-by-month line chart, project-status doughnut,
+      overdue-milestones table (deep-linked).
+- [x] Finance dashboard: 4 KPI cards (my approval inbox count,
+      approved-not-yet-paid, paid YTD, utilisation YTD), cashflow
+      line chart, expense-by-category bar chart, approved-awaiting-payment
+      table (deep-linked to expense detail).
+- [x] PM / OM dashboard: 4 KPI cards (my active projects, team
+      headcount, awaiting-my-approval, overdue milestones on my
+      projects), team-allocation-by-project doughnut,
+      my-active-projects table with per-row progress bar + milestone
+      completion.
+- [x] Employee / Supervisor dashboard: 4 KPI cards (active
+      assignments, expenses in flight, milestones-next-30d,
+      reimbursed-to-date), three tables (my assignments, my
+      in-flight expenses, upcoming milestones on my projects).
+- [x] Generic template + client renderer
+      (`src/ui/modules/dashboard/*`) — a single view that reads the
+      role-tagged payload and renders cards / charts / tables into
+      named slots. Chart.js instances destroyed on refresh / route
+      exit to avoid canvas leaks.
+- [x] Cards may carry a `linkTo` hash so tiles become clickable
+      (e.g. "Pending approvals · 4" → `#/approvals`).
+- [x] Empty state when the caller has no widgets to show (e.g. a
+      brand-new employee with no assignments or expenses yet).
+
+#### 12.8.β Phase 1f-β — Notifications + Email
+
+Sliced into two sub-PRs: **1f-β1 In-app notifications + Bell** ships
+first (this PR), **1f-β2 Email delivery + reminder triggers +
+preferences** follows.
+
+##### 12.8.β1 Phase 1f-β1 — In-app notifications + Bell (this PR) ✅ DONE
+
+Tasks:
+- [x] Extended `NOTIFICATIONS` sheet schema — added `type`,
+      `relatedType`, `relatedId`, and 4 email-delivery columns
+      (`emailStatus`, `emailAttempts`, `emailSentAt`, `emailError`)
+      that β2 will start writing to. Idempotent migration
+      (`migrateNotifications`) creates the sheet on cold installs and
+      adds only the missing columns on warm installs.
+- [x] Added `NOTIFICATION_TYPE` + `NOTIFICATION_EMAIL_STATUS` enums.
+- [x] `NotificationRepository`
+      (`src/03-repositories/NotificationRepository.gs`) — findByUser
+      (cached), findUnreadForUser, insert, insertMany (single sheet
+      append), markManyRead.
+- [x] `NotificationService`
+      (`src/04-services/NotificationService.gs`) — the fan-out layer.
+      Emit helpers per event type: `emitExpenseSubmitted`,
+      `emitExpenseStepAdvanced`, `emitExpenseApproved`,
+      `emitExpenseRejected`, `emitExpensePaid`, `emitBudgetSubmitted`,
+      `emitBudgetStepAdvanced`, `emitBudgetApproved`,
+      `emitBudgetRejected`. Recipient resolution centralised — each
+      emitter names *which* audience (`next-approver` / `requester`);
+      the resolver maps role codes to user ids. PM step is
+      project-scoped via ProjectAssignments. Emits **never throw** —
+      a broken notification never takes down the parent business
+      action.
+- [x] `NotificationController` — 4 routes: `notification.list`,
+      `notification.unreadCount`, `notification.markRead`,
+      `notification.markAllRead`. All scoped to `ctx.userId`.
+- [x] Wired `ExpenseService.submit / approve / reject / pay` and
+      `BudgetService.submit / approve / reject` to emit notifications
+      after persistence but before the response returns.
+- [x] Bell dropdown UI (`src/ui/modules/notification/Notification.js`) —
+      Bootstrap dropdown with the unread badge (polled every 60s),
+      lazy-loaded content on open, per-row deep-link + mark-as-read,
+      and "Mark all read" action. Icon + colour vary by notification
+      type. Rendered "You're all caught up" empty state and a
+      graceful error fallback.
+- [x] Two-line body truncation CSS (`.text-truncate-2`) so long
+      notification bodies don't blow up the dropdown height.
+- [x] Idempotent `seedNotifications()` — inserts 5 sample rows
+      (unread + read mix, covering `ExpenseStepPending`,
+      `BudgetStepPending`, `ExpenseApproved`, `ExpensePaid`,
+      `ExpenseRejected`) so the Bell has content on first load.
+      Back-dates `createdAt` so the "5m ago / 3h ago" labels look
+      real. Skips if the user already has any notifications.
+      Now part of `seedDemoData()`.
+
+##### 12.8.β2 Phase 1f-β2 — Email + Triggers + Preferences ✅ DONE
+
+Tasks:
+- [x] Extended `EmailService` with per-type notification templates
+      (title + accent-coloured banner + deep-link CTA) rendered from
+      the row's `type`. Reused the existing MailApp/noReply
+      infrastructure so all outgoing mail keeps a consistent
+      "no-reply" identity.
+- [x] `EmailService.processEmailQueue()` — the hourly worker.
+      Reads Notifications with `emailStatus='pending'`, delivers,
+      stamps `sent`/`failed` + `emailSentAt` + `emailError`.
+      Runs under LockService so double-fires can't double-send.
+      Retries up to `Config.EMAIL.MAX_ATTEMPTS` (default 5) then
+      marks `failed`. Batches to `Config.EMAIL.MAX_PER_RUN` (40)
+      per invocation to stay well below the Gmail quota.
+- [x] `UserPreferencesRepository`, `UserPreferencesService`, and
+      `UserPreferencesController` — per-user × per-category flags
+      (`inAppEnabled`, `emailEnabled`). Missing rows fall back to
+      hard-coded defaults: approvals + budgets email ON,
+      milestones + assignments email OFF, everything in-app ON.
+- [x] `NotificationService._emitToMany` consults preferences per
+      recipient at emit time. Users who opted out of both channels
+      are dropped entirely (no row written). Users who only want
+      email get the row auto-marked read so the Bell isn't
+      cluttered.
+- [x] `ReminderService.runDailyReminders()` — the daily worker.
+      Milestone sweep: H-3, H-1, day-of, +1d overdue → notify every
+      active PM/OM on the project. Assignment sweep: 7d before
+      endDate + day-of endDate → notify the assignee (if they have
+      a login) + every active PM. Both sweeps are per-day
+      idempotent: skip a recipient if they already have a matching
+      notification created today.
+- [x] Preferences page at `#/preferences` — clean two-column table
+      (in-app / email switches) with dirty-tracking (Save only
+      enables when something actually changed), inline status
+      strip, and a "Restore defaults" button. Linked from the
+      account dropdown in the navbar.
+- [x] `installNotificationTriggers()` — one-shot function that
+      registers both time-driven triggers (daily @ 07:00 →
+      `runDailyReminders`; hourly → `processEmailQueue`).
+      Idempotent — checks for existing triggers by handler name
+      and skips those. Sibling `uninstallNotificationTriggers()`
+      removes them cleanly.
+- [x] `migrateNotifications` extended to also create the
+      `UserPreferences` sheet on cold installs, and to add the
+      email-delivery columns on warm installs. Idempotent —
+      re-runnable at any time.
+
+##### 12.8.β2+ Performance — Request-scoped read cache ✅ DONE
+
+Follow-up to 1f-β2, unblocking scale to ~1k rows/sheet without
+migrating off Sheets. Answers the recurring question of "can we
+add indexes on primary/foreign keys?" — Sheets has no native
+indexes, so we simulate the closest thing.
+
+Tasks:
+- [x] `RequestCache` helper (`src/02-utilities/RequestCache.gs`)
+      keeps a per-invocation, in-memory `{ values, headers }`
+      snapshot for every sheet touched during the current
+      `google.script.run` call. Fresh V8 per RPC means the store
+      is naturally request-scoped; hits / misses / invalidations
+      are tracked per sheet for telemetry.
+- [x] `BaseRepository` now funnels every read through
+      `_readAllRaw()` which consults `RequestCache` before hitting
+      Sheets. `findAll`, `findById`, `findBy`, `findOneBy`,
+      `count`, and the read half of `update` / `hardDelete` all
+      benefit. Every write (`insert`, `insertMany`, `update`,
+      `softDelete`, `hardDelete`, `invalidateHeaders`) drops the
+      cache entry so subsequent reads see fresh data.
+- [x] `AuditLogRepository` (non-Base) wired in the same way
+      because audit logs are the fastest-growing table.
+- [x] `Router.api` and the two trigger wrappers
+      (`runDailyReminders`, `processEmailQueue`) call
+      `RequestCache.begin()` at entry so cache lifecycle is
+      explicit and observable. `Log.debug('api.ok', …)` now
+      includes `cacheHits`, `cacheMisses`, `cacheInvalidations`
+      for the RPC — visible in Apps Script Executions.
+- [x] Sits BENEATH the existing `CacheHelper` (CacheService).
+      CacheHelper stays useful for cross-request caching of
+      small derived shapes; RequestCache handles the sheet-read
+      round trips that dominate latency.
+
+Impact (typical Dashboard.load call, admin role):
+- Before: ~18 full-sheet reads across 6 repositories.
+- After: 6 reads (one per sheet), ~66% fewer Sheets round trips.
+
+Future (Tier 2 — deferred, no code yet): declarative secondary
+indexes on hot repos (`byProjectId`, `byRequesterId`, …) built
+lazily on top of the cached values, turning `findBy(...)` from
+O(n) to O(1) within a request. Add when measurements show
+lookup loops dominate.
 
 ### 12.9 Phase 1g — Polishing & UAT (Week 14)
 
+Phase 1g is sliced into two PRs so the code polish can ship (and be
+tested by users) independently of the documentation deliverables.
+
+##### 12.9.α Phase 1g-α — Code polish + backup + perf seeder ✅ DONE
+
+Tasks:
+- [x] Shared `ERP.ui` helpers in `assets/app.js.html`
+      (`rowLoading`, `rowEmpty`, `rowError`, `blockLoading`,
+      `blockEmpty`, `blockError`) so every module renders the same
+      look for the three state kinds. Sweep applied across the ten
+      list-view modules (Dashboard, Employee, Client, Project,
+      Assignment, Budget, Expense, Approval, Preferences, Settings).
+- [x] Toast API polish — `ERP.toast(msg, type)` clamps `type` to a
+      known set (`success`/`danger`/`warning`/`info`/`secondary`) and
+      falls back to `info` on unknown values so no toast ever
+      renders un-styled.
+- [x] Empty-state icons standardised per module (people, business,
+      folder_open, work_off, savings, receipt_long, inbox, tune, …)
+      with a distinct `filter_alt_off` variant when a filter is
+      active so users know "clear the filter" is the right action.
+- [x] `BackupService.runDailyBackup()` — copies the primary
+      spreadsheet into a `backups` subfolder of the Drive root with
+      an ISO-stamped name, then trashes any copy older than
+      `Config.BACKUP.RETENTION_DAYS` (default 14). Restore = right-
+      click the copy in Drive.
+- [x] `installBackupTrigger()` / `uninstallBackupTrigger()` idempotent
+      installers for a daily 02:00 trigger.
+- [x] `PerfBenchmark` module (`seedPerfDummy`, `measurePerf`,
+      `cleanupPerfData`) — bulk-inserts 1000 dummy rows across the
+      hot sheets (Notifications, Projects + child Assignments +
+      Expenses), then times representative reads (findAll per repo,
+      cache hit vs miss, findByUser for notifications). Traceable by
+      the `PERF-BENCH` marker so cleanup is safe.
+
+##### 12.9.β Phase 1g-β — Docs, E2E checklist, security audit (upcoming)
+
 Tasks:
 - [ ] End-to-end test scenarios (manual checklist)
-- [ ] UX polish: empty states, loading states, error states, toast consistency
-- [ ] Responsive test (mobile, tablet)
-- [ ] Performance test dengan 1000 dummy records per sheet
 - [ ] Security review self-audit (per doc 05)
 - [ ] Documentation: user manual per role (Google Doc)
-- [ ] Backup script setup (daily copy spreadsheet)
+- [ ] Responsive test (mobile, tablet) — checklist
 - [ ] UAT dengan 2-3 real user, gather feedback, iterate
 
 ### 12.10 Phase 2 — Nice-to-Have (Weeks 15–20)

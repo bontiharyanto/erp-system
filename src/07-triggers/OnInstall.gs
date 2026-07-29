@@ -73,22 +73,47 @@ const OnInstall = (function () {
     [SHEETS.BUDGETS]: [
       'id', 'projectId', 'fiscalYear',
       'totalPlanned', 'totalRealized',
-      'status', 'approvedBy', 'approvedAt', 'notes',
+      'status', 'approvalChain', 'approvedBy', 'approvedAt', 'notes',
     ],
     [SHEETS.BUDGET_DETAILS]: [
-      'id', 'budgetId', 'categoryId',
+      'id', 'budgetId', 'categoryId', 'maCode',
       'plannedAmount', 'realizedAmount', 'remainingAmount', 'notes',
     ],
     [SHEETS.EXPENSES]: [
-      'id', 'expenseNumber', 'projectId', 'budgetDetailId', 'categoryId',
-      'requesterId', 'amount', 'currency', 'description', 'vendor',
-      'receiptDriveId', 'status', 'approvalChain',
-      'paidAt', 'paidBy', 'paymentMethod',
+      'id', 'expenseNumber',
+      'projectId', 'budgetId', 'budgetDetailId', 'categoryId', 'maCode',
+      'requesterId',
+      'amount', 'currency', 'expenseDate',
+      'description', 'vendor', 'paymentMethod',
+      'status', 'approvalChain',
+      'submittedAt',
+      'approvedBy', 'approvedAt',
+      'rejectedBy', 'rejectedAt', 'rejectReason',
+      'paidBy', 'paidAt', 'paymentReference',
+      'notes',
+    ],
+    [SHEETS.EXPENSE_ATTACHMENTS]: [
+      'id', 'expenseId',
+      'driveFileId', 'filename', 'mimeType', 'sizeBytes', 'thumbnailUrl',
+      'uploadedBy', 'uploadedAt',
     ],
 
     [SHEETS.NOTIFICATIONS]: [
-      'id', 'userId', 'category', 'title', 'body', 'link',
-      'isRead', 'readAt', 'emailSent',
+      'id', 'userId', 'category', 'type',
+      'title', 'body', 'link',
+      'relatedType', 'relatedId',
+      'isRead', 'readAt',
+      // Email delivery columns written by Phase 1f-β2's EmailService.
+      // NotificationService sets emailStatus='pending' if the user opted
+      // in for the category; the hourly worker flips it to 'sent'/'failed'.
+      'emailStatus', 'emailAttempts', 'emailSentAt', 'emailError',
+    ],
+
+    // One row per (userId, category). Missing rows fall back to the
+    // hard-coded defaults in UserPreferencesService.
+    [SHEETS.USER_PREFERENCES]: [
+      'id', 'userId', 'category',
+      'inAppEnabled', 'emailEnabled',
     ],
 
     [SHEETS.AUDIT_LOGS]: [
@@ -267,6 +292,66 @@ const OnInstall = (function () {
     console.log('Permissions seeded: ' + rows.length + ' rows.');
   }
 
+  function seedDepartments() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName(SHEETS.DEPARTMENTS);
+    const departments = [
+      { code: 'EXEC', name: 'Executive', description: 'Directors and executive leadership' },
+      { code: 'FINANCE', name: 'Finance', description: 'Accounting, budgeting, and treasury' },
+      { code: 'ENG', name: 'Engineering', description: 'Software and systems engineering' },
+      { code: 'PM', name: 'Project Management', description: 'Project managers and coordinators' },
+      { code: 'OPS', name: 'Operations', description: 'Operational excellence and field ops' },
+      { code: 'HR', name: 'Human Resources', description: 'People operations, recruiting, training' },
+      { code: 'SALES', name: 'Sales & Marketing', description: 'Business development and marketing' },
+    ];
+    const now = DateUtil.nowIso();
+    const created = [];
+    departments.forEach(function (d) {
+      if (_findByCode(SHEETS.DEPARTMENTS, d.code)) return;
+      sheet.appendRow([
+        IdGenerator.generate(ID_PREFIX.DEPARTMENT),
+        d.code, d.name, '',
+        now, 'system', now, 'system', false,
+      ]);
+      created.push(d.code);
+    });
+    console.log('Departments seeded: ' + (created.join(', ') || '(no new departments)'));
+  }
+
+  function seedPositions() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName(SHEETS.POSITIONS);
+    const positions = [
+      { code: 'DIRECTOR', name: 'Director', level: 'Executive' },
+      { code: 'FIN_MGR', name: 'Finance Manager', level: 'Head' },
+      { code: 'FIN_STAFF', name: 'Finance Staff', level: 'Mid' },
+      { code: 'PM_LEAD', name: 'Lead Project Manager', level: 'Lead' },
+      { code: 'PM', name: 'Project Manager', level: 'Senior' },
+      { code: 'OM', name: 'Operation Manager', level: 'Senior' },
+      { code: 'SUPERVISOR', name: 'Site Supervisor', level: 'Mid' },
+      { code: 'SR_ENG', name: 'Senior Engineer', level: 'Senior' },
+      { code: 'ENG', name: 'Engineer', level: 'Mid' },
+      { code: 'JR_ENG', name: 'Junior Engineer', level: 'Junior' },
+      { code: 'DEVOPS', name: 'DevOps Engineer', level: 'Senior' },
+      { code: 'QA', name: 'QA Engineer', level: 'Mid' },
+      { code: 'DESIGNER', name: 'UI/UX Designer', level: 'Mid' },
+      { code: 'HR_MGR', name: 'HR Manager', level: 'Head' },
+      { code: 'ADMIN_STAFF', name: 'Admin Staff', level: 'Junior' },
+    ];
+    const now = DateUtil.nowIso();
+    const created = [];
+    positions.forEach(function (p) {
+      if (_findByCode(SHEETS.POSITIONS, p.code)) return;
+      sheet.appendRow([
+        IdGenerator.generate(ID_PREFIX.POSITION),
+        p.code, p.name, p.level,
+        now, 'system', now, 'system', false,
+      ]);
+      created.push(p.code);
+    });
+    console.log('Positions seeded: ' + (created.join(', ') || '(no new positions)'));
+  }
+
   function seedBudgetCategories() {
     const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
     const sheet = ss.getSheetByName(SHEETS.BUDGET_CATEGORIES);
@@ -367,11 +452,574 @@ const OnInstall = (function () {
     }
     seedRoles();
     seedPermissions();
+    seedDepartments();
+    seedPositions();
     seedBudgetCategories();
     seedDefaultAdmin();
     console.log('----------------------------------------------------------');
     console.log('SEED COMPLETE. Deploy the Web App and log in with the admin.');
     console.log('----------------------------------------------------------');
+  }
+
+  // -------------------------------------------------------------------------
+  // Migration: add `maCode` (Mata Anggaran) column to BudgetDetails and
+  // backfill any existing rows. Idempotent — safe to run multiple times.
+  //
+  // Assignment rule (matches BudgetService._assignMaCodes):
+  //   MA codes are stable per (project, category). Every distinct
+  //   category on a project gets its own MA-01 / MA-02 / … sequence.
+  //   The same category across multiple fiscal years shares the same MA.
+  // -------------------------------------------------------------------------
+
+  function migrateBudgetAddMaCode() {
+    // Guard against a live app session writing to BudgetDetails while we
+    // migrate. Wait up to 30 s for the script lock before giving up.
+    const lock = LockService.getScriptLock();
+    try {
+      lock.waitLock(30 * 1000);
+    } catch (e) {
+      throw new Error(
+        'Could not acquire script lock — another operation is holding it. ' +
+        'Close any open browser sessions of the app and try again.'
+      );
+    }
+
+    try {
+      return _migrateBudgetAddMaCodeLocked();
+    } finally {
+      try { lock.releaseLock(); } catch (_e) { /* best effort */ }
+    }
+  }
+
+  function _migrateBudgetAddMaCodeLocked() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName(SHEETS.BUDGET_DETAILS);
+    if (!sheet) {
+      console.log('BudgetDetails sheet missing — run setupSpreadsheet() first.');
+      return { addedColumn: false, backfilledRows: 0 };
+    }
+
+    let lastCol = sheet.getLastColumn();
+    let headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(String);
+    let maCol = headers.indexOf('maCode') + 1; // 1-based
+    let addedColumn = false;
+
+    if (maCol === 0) {
+      // Insert BEFORE the audit block ("createdAt" onwards) so the audit
+      // trail stays trailing. If audit columns don't exist yet, append.
+      let insertBefore = headers.indexOf('createdAt') + 1;
+      if (insertBefore === 0) insertBefore = lastCol + 1;
+      sheet.insertColumnBefore(insertBefore);
+      sheet.getRange(1, insertBefore).setValue('maCode');
+      maCol = insertBefore;
+      addedColumn = true;
+      // Refresh cached values after the structural change.
+      lastCol = sheet.getLastColumn();
+      headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(String);
+      console.log('BudgetDetails: added "maCode" column at position ' + maCol + '.');
+    }
+
+    const lastRow = sheet.getLastRow();
+    if (lastRow < 2) {
+      console.log('BudgetDetails empty — nothing to backfill.');
+      return { addedColumn: addedColumn, backfilledRows: 0 };
+    }
+
+    const idIdx = headers.indexOf('id');
+    const budgetIdIdx = headers.indexOf('budgetId');
+    const categoryIdIdx = headers.indexOf('categoryId');
+    const maIdx = headers.indexOf('maCode');
+    const deletedIdx = headers.indexOf('isDeleted');
+
+    if (idIdx < 0 || budgetIdIdx < 0 || categoryIdIdx < 0 || maIdx < 0) {
+      console.warn('BudgetDetails: missing expected columns; aborting backfill.');
+      return { addedColumn: addedColumn, backfilledRows: 0 };
+    }
+
+    // ONE batch read of every detail row.
+    const values = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+
+    // Build budget → project map so we can group detail rows by project.
+    const budgetSheet = ss.getSheetByName(SHEETS.BUDGETS);
+    const budgetToProject = {};
+    if (budgetSheet && budgetSheet.getLastRow() > 1) {
+      const bLastCol = budgetSheet.getLastColumn();
+      const bHeaders = budgetSheet.getRange(1, 1, 1, bLastCol).getValues()[0].map(String);
+      const bIdIdx = bHeaders.indexOf('id');
+      const bProjectIdx = bHeaders.indexOf('projectId');
+      if (bIdIdx >= 0 && bProjectIdx >= 0) {
+        const bVals = budgetSheet.getRange(2, 1, budgetSheet.getLastRow() - 1, bLastCol).getValues();
+        bVals.forEach(function (bRow) {
+          const bid = bRow[bIdIdx];
+          if (bid) budgetToProject[bid] = bRow[bProjectIdx];
+        });
+      }
+    }
+
+    // Group active detail rows by projectId → collect indices into `values`.
+    const byProject = {};
+    values.forEach(function (row, i) {
+      if (deletedIdx >= 0 && row[deletedIdx] === true) return;
+      const rid = row[idIdx];
+      if (!rid) return;
+      const bid = row[budgetIdIdx];
+      const projectId = budgetToProject[bid];
+      if (!projectId) return;
+      if (!byProject[projectId]) byProject[projectId] = [];
+      byProject[projectId].push({
+        arrayIndex: i, // index into `values`
+        categoryId: row[categoryIdIdx],
+        existingMa: row[maIdx],
+      });
+    });
+
+    const MA_RE = /^MA-(\d+)$/;
+
+    // Assign MA codes into `values` in-memory. We do NOT write to the sheet
+    // inside this loop — everything lands in a single setValues() batch
+    // below so we never trigger a Sheets service timeout.
+    Object.keys(byProject).forEach(function (projectId) {
+      const rows = byProject[projectId];
+      const byCategory = {};
+      let maxSeq = 0;
+
+      // First pass: reuse existing MA codes when already assigned.
+      rows.forEach(function (r) {
+        const m = MA_RE.exec(String(r.existingMa || ''));
+        if (m) {
+          const seq = Number(m[1]);
+          if (seq > maxSeq) maxSeq = seq;
+          if (!byCategory[r.categoryId]) byCategory[r.categoryId] = r.existingMa;
+        }
+      });
+
+      // Fresh assignments follow **sheet row order** — the order the user
+      // (or seed) actually added the categories. This matches how
+      // Indonesian budget reports are laid out (SALARY on top → MA-01,
+      // contingency near the bottom → higher MA) and stays stable across
+      // repeated migration runs because sheet order is stable.
+      rows.filter(function (r) {
+        return !byCategory[r.categoryId] && !MA_RE.exec(String(r.existingMa || ''));
+      }).sort(function (a, b) {
+        return a.arrayIndex - b.arrayIndex;
+      }).forEach(function (r) {
+        if (byCategory[r.categoryId]) return; // covered by a sibling row
+        maxSeq += 1;
+        byCategory[r.categoryId] = 'MA-' + (maxSeq < 10 ? '0' + maxSeq : String(maxSeq));
+      });
+
+      // Apply resolved codes back into `values`.
+      rows.forEach(function (r) {
+        const target = byCategory[r.categoryId];
+        if (target) values[r.arrayIndex][maIdx] = target;
+      });
+    });
+
+    // Count actual changes so the log tells the truth.
+    const originalMas = sheet.getRange(2, maIdx + 1, values.length, 1).getValues();
+    let changed = 0;
+    for (let i = 0; i < values.length; i++) {
+      if (String(originalMas[i][0] || '') !== String(values[i][maIdx] || '')) changed++;
+    }
+
+    // SINGLE batch write of the entire MA column. This is the whole point
+    // of the refactor — one setValues() call scales linearly with row count
+    // and never hits the per-cell timeout.
+    const maColumn = values.map(function (row) { return [row[maIdx] || '']; });
+    sheet.getRange(2, maIdx + 1, maColumn.length, 1).setValues(maColumn);
+
+    console.log('BudgetDetails: backfilled ' + changed + ' row(s) with MA codes (single batch write).');
+    return { addedColumn: addedColumn, backfilledRows: changed };
+  }
+
+  // -------------------------------------------------------------------------
+  // Migration: create the Phase 1e-β1 Expense sheets (Expenses +
+  // ExpenseAttachments) on an existing database. Idempotent.
+  //
+  // Handles three cases:
+  //   1. Neither sheet exists → creates both with the current schema headers
+  //   2. Expenses exists with an old (pre-β1) schema → appends any missing
+  //      columns to the end of the header row so BaseRepository can read/write
+  //      new fields. Existing rows keep their data intact.
+  //   3. Both sheets exist and up-to-date → no-op, safe to re-run
+  // -------------------------------------------------------------------------
+
+  function migrateExpenseSheets() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = { created: [], addedColumns: {} };
+
+    function ensureSheet(name) {
+      let sheet = ss.getSheetByName(name);
+      if (!sheet) {
+        sheet = ss.insertSheet(name);
+        const headers = columnsFor(name);
+        sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+        sheet.setFrozenRows(1);
+        sheet.getRange(1, 1, 1, headers.length)
+          .setFontWeight('bold')
+          .setBackground('#f1f3f5');
+        try { sheet.autoResizeColumns(1, headers.length); } catch (_e) { /* ignore */ }
+        result.created.push(name);
+        return sheet;
+      }
+      return sheet;
+    }
+
+    function reconcileColumns(sheet, name) {
+      const expected = columnsFor(name);
+      const lastCol = sheet.getLastColumn() || 1;
+      const existing = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(String);
+      const existingSet = {};
+      existing.forEach(function (h) { existingSet[h] = true; });
+
+      const missing = expected.filter(function (h) { return !existingSet[h]; });
+      if (!missing.length) return;
+
+      // Append missing columns at the far right so existing data isn't shifted.
+      const startCol = lastCol + 1;
+      sheet.getRange(1, startCol, 1, missing.length).setValues([missing]);
+      sheet.getRange(1, startCol, 1, missing.length)
+        .setFontWeight('bold')
+        .setBackground('#f1f3f5');
+      result.addedColumns[name] = missing;
+    }
+
+    const expenses = ensureSheet(SHEETS.EXPENSES);
+    reconcileColumns(expenses, SHEETS.EXPENSES);
+
+    const attachments = ensureSheet(SHEETS.EXPENSE_ATTACHMENTS);
+    reconcileColumns(attachments, SHEETS.EXPENSE_ATTACHMENTS);
+
+    console.log('Expense sheets migration:');
+    console.log('  created: ' + (result.created.join(', ') || '(none)'));
+    Object.keys(result.addedColumns).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.addedColumns[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // migrateApprovalChain — Phase 1e-β2 retrofit
+  //
+  // Populates the `approvalChain` column for in-flight rows on Budgets +
+  // Expenses so the multi-step engine has real data to walk. Idempotent:
+  // rows that already have a chain (β2-native) or that are terminal
+  // (Approved/Rejected/Paid, i.e. no longer in-chain) are left alone.
+  //
+  // Behavior:
+  //   Expenses:
+  //     status='Submitted', no chain →
+  //       build a chain matching the row's current amount (β1's
+  //       single-step Finance is captured as the whole chain by design;
+  //       β2's builder may add PM + Director if amount is above threshold).
+  //       Also normalize status to PendingPM/Finance/Director to match.
+  //   Budgets:
+  //     status='Submitted', no chain →
+  //       build a chain matching totalPlanned (Finance-only or
+  //       Finance+Director). Budget status stays 'Submitted' — the chain
+  //       carries which step is currently active.
+  //
+  // Existing Approved budgets/expenses are GRANDFATHERED — we don't
+  // re-approve them, we don't create backfilled chains, they remain
+  // exactly as they were.
+  // -------------------------------------------------------------------------
+
+  function migrateApprovalChain() {
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(60 * 1000)) {
+      throw ConflictError('migrateApprovalChain', 'Another migration is already running.');
+    }
+    try {
+      return _migrateApprovalChainLocked();
+    } finally {
+      try { lock.releaseLock(); } catch (_e) { /* ignore */ }
+    }
+  }
+
+  function _migrateApprovalChainLocked() {
+    const result = { expensesUpdated: 0, budgetsUpdated: 0, skipped: 0, columnsAdded: {} };
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+
+    // Reconcile missing columns first so both sheets have `approvalChain`
+    // available before we try to write to it. Idempotent — silently
+    // skips sheets that already have every expected column.
+    _ensureColumns(ss, SHEETS.BUDGETS, ['approvalChain'], result);
+    _ensureColumns(ss, SHEETS.EXPENSES, ['approvalChain'], result);
+
+    // --- Expenses -----------------------------------------------------------
+    const expSheet = ss.getSheetByName(SHEETS.EXPENSES);
+    if (expSheet && expSheet.getLastRow() > 1) {
+      const headers = expSheet.getRange(1, 1, 1, expSheet.getLastColumn()).getValues()[0];
+      const H = _headerIndex(headers);
+      const range = expSheet.getRange(2, 1, expSheet.getLastRow() - 1, headers.length);
+      const values = range.getValues();
+      let touched = false;
+
+      for (let i = 0; i < values.length; i++) {
+        const row = values[i];
+        const status = row[H.status];
+        const rawChain = H.approvalChain != null ? row[H.approvalChain] : '';
+        // Only in-chain, unmigrated rows.
+        if (status !== 'Submitted' || rawChain) { result.skipped++; continue; }
+
+        const rec = {
+          id: row[H.id],
+          amount: Number(row[H.amount]) || 0,
+          projectId: row[H.projectId],
+          requesterId: row[H.requesterId],
+        };
+        const chain = ApprovalService.buildExpenseChain(rec, rec.requesterId || 'system');
+        const newStatus = ApprovalService.statusFor(chain);
+
+        row[H.approvalChain] = ApprovalService.serialize(chain);
+        row[H.status] = newStatus;
+        // If the chain skipped straight to approved (self-approval), also
+        // stamp legacy approved-by so later markPaid still works.
+        if (chain.terminal && chain.terminalReason === 'approved') {
+          if (H.approvedBy != null) row[H.approvedBy] = rec.requesterId || '';
+          if (H.approvedAt != null) row[H.approvedAt] = DateUtil.nowIso();
+        }
+        touched = true;
+        result.expensesUpdated++;
+      }
+      if (touched) {
+        range.setValues(values);
+        // CacheService entries expire on their own; nothing else to
+        // invalidate here (repositories don't hold in-process caches
+        // across function invocations in Apps Script).
+      }
+    }
+
+    // --- Budgets ------------------------------------------------------------
+    const budSheet = ss.getSheetByName(SHEETS.BUDGETS);
+    if (budSheet && budSheet.getLastRow() > 1) {
+      const headers = budSheet.getRange(1, 1, 1, budSheet.getLastColumn()).getValues()[0];
+      const H = _headerIndex(headers);
+      const range = budSheet.getRange(2, 1, budSheet.getLastRow() - 1, headers.length);
+      const values = range.getValues();
+      let touched = false;
+
+      for (let i = 0; i < values.length; i++) {
+        const row = values[i];
+        const status = row[H.status];
+        const rawChain = H.approvalChain != null ? row[H.approvalChain] : '';
+        if (status !== 'Submitted' || rawChain) { result.skipped++; continue; }
+
+        const rec = {
+          id: row[H.id],
+          totalPlanned: Number(row[H.totalPlanned]) || 0,
+          createdBy: H.createdBy != null ? row[H.createdBy] : '',
+        };
+        const chain = ApprovalService.buildBudgetChain(rec, rec.createdBy || 'system');
+        // Budget status stays 'Submitted'; the chain carries the active step.
+        row[H.approvalChain] = ApprovalService.serialize(chain);
+        touched = true;
+        result.budgetsUpdated++;
+      }
+      if (touched) {
+        range.setValues(values);
+      }
+    }
+
+    console.log('Approval-chain migration: expenses updated=' + result.expensesUpdated +
+      ', budgets updated=' + result.budgetsUpdated + ', skipped=' + result.skipped);
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase 1f-β2 — Notification triggers installer
+  //
+  // Registers two time-driven triggers on the current script:
+  //   - Daily @ 07:00 → `runDailyReminders` (milestones + assignments)
+  //   - Hourly       → `processEmailQueue` (send pending notif emails)
+  //
+  // Idempotent — checks for existing triggers targeting the same
+  // handler function and skips those. Safe to re-run after
+  // deployments so triggers survive script republish (Apps Script
+  // preserves triggers by handler name across redeploys, but this
+  // still lets us fix trigger drift without editing by hand).
+  //
+  // Deployment tip: whoever runs this function becomes the trigger
+  // owner. Run as the same account you want appearing in the "From"
+  // field of outbound emails.
+  // -------------------------------------------------------------------------
+
+  function installNotificationTriggers() {
+    const installed = { created: [], skipped: [] };
+    const existing = ScriptApp.getProjectTriggers();
+    const byHandler = {};
+    existing.forEach(function (t) {
+      byHandler[t.getHandlerFunction()] = true;
+    });
+
+    if (!byHandler['runDailyReminders']) {
+      ScriptApp.newTrigger('runDailyReminders')
+        .timeBased()
+        .atHour(7)
+        .everyDays(1)
+        .create();
+      installed.created.push('runDailyReminders (daily @ 07:00)');
+    } else {
+      installed.skipped.push('runDailyReminders (already installed)');
+    }
+
+    if (!byHandler['processEmailQueue']) {
+      ScriptApp.newTrigger('processEmailQueue')
+        .timeBased()
+        .everyHours(1)
+        .create();
+      installed.created.push('processEmailQueue (hourly)');
+    } else {
+      installed.skipped.push('processEmailQueue (already installed)');
+    }
+
+    console.log('installNotificationTriggers: ' + JSON.stringify(installed));
+    return installed;
+  }
+
+  /**
+   * Sibling of the installer: removes both notification triggers.
+   * Useful when moving a deployment between accounts or when
+   * dropping the whole notification subsystem for a test run.
+   */
+  function uninstallNotificationTriggers() {
+    const targets = { runDailyReminders: true, processEmailQueue: true };
+    const removed = [];
+    ScriptApp.getProjectTriggers().forEach(function (t) {
+      const fn = t.getHandlerFunction();
+      if (targets[fn]) {
+        ScriptApp.deleteTrigger(t);
+        removed.push(fn);
+      }
+    });
+    console.log('uninstallNotificationTriggers: ' + JSON.stringify(removed));
+    return { removed: removed };
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase 1g-α — Backup trigger installer
+  //
+  // Registers a daily @ 02:00 trigger for runDailyBackup(). Idempotent —
+  // checks for existing triggers by handler name. Run as the account
+  // that OWNS the spreadsheet (or has Editor access to the Drive root).
+  // -------------------------------------------------------------------------
+
+  function installBackupTrigger() {
+    const installed = { created: [], skipped: [] };
+    const existing = ScriptApp.getProjectTriggers();
+    const already = existing.some(function (t) {
+      return t.getHandlerFunction() === 'runDailyBackup';
+    });
+    if (already) {
+      installed.skipped.push('runDailyBackup (already installed)');
+    } else {
+      ScriptApp.newTrigger('runDailyBackup')
+        .timeBased()
+        .atHour(2)
+        .everyDays(1)
+        .create();
+      installed.created.push('runDailyBackup (daily @ 02:00)');
+    }
+    console.log('installBackupTrigger: ' + JSON.stringify(installed));
+    return installed;
+  }
+
+  function uninstallBackupTrigger() {
+    const removed = [];
+    ScriptApp.getProjectTriggers().forEach(function (t) {
+      if (t.getHandlerFunction() === 'runDailyBackup') {
+        ScriptApp.deleteTrigger(t);
+        removed.push('runDailyBackup');
+      }
+    });
+    console.log('uninstallBackupTrigger: ' + JSON.stringify(removed));
+    return { removed: removed };
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase 1f-β1 migration
+  //
+  // Ensures the Notifications sheet exists (older installs stubbed it with
+  // 9 columns; β1 uses 15) and adds any missing columns. Idempotent —
+  // safe to re-run any number of times.
+  //
+  // Note: existing rows in an older schema keep their values; the newly
+  // added columns are simply left blank, which the Bell renders as
+  // "unknown type / no link" gracefully.
+  // -------------------------------------------------------------------------
+
+  function migrateNotifications() {
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(30 * 1000)) {
+      throw ConflictError('migrateNotifications', 'Another migration is already running.');
+    }
+    try {
+      const result = { columnsAdded: {}, sheetsCreated: [] };
+      const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+
+      _ensureSheet(ss, SHEETS.NOTIFICATIONS, [
+        'type', 'relatedType', 'relatedId',
+        'emailStatus', 'emailAttempts', 'emailSentAt', 'emailError',
+      ], result);
+      _ensureSheet(ss, SHEETS.USER_PREFERENCES, [], result);
+
+      console.log('Notifications migration: sheets created=' +
+        JSON.stringify(result.sheetsCreated) +
+        ', columns added=' + JSON.stringify(result.columnsAdded));
+      return result;
+    } finally {
+      try { lock.releaseLock(); } catch (_e) { /* ignore */ }
+    }
+  }
+
+  /**
+   * Ensures a sheet exists with its full schema. If the sheet is
+   * missing it's built from the SCHEMA + AUDIT_COLUMNS. If it exists
+   * but is missing new columns, those are appended in place.
+   */
+  function _ensureSheet(ss, sheetName, columnsToEnsure, result) {
+    const sheet = ss.getSheetByName(sheetName);
+    if (!sheet) {
+      const created = ss.insertSheet(sheetName);
+      const cols = columnsFor(sheetName);
+      created.getRange(1, 1, 1, cols.length).setValues([cols]);
+      created.getRange(1, 1, 1, cols.length)
+        .setFontWeight('bold')
+        .setBackground('#f1f3f5');
+      created.setFrozenRows(1);
+      if (result && result.sheetsCreated) result.sheetsCreated.push(sheetName);
+      return;
+    }
+    if (columnsToEnsure && columnsToEnsure.length) {
+      _ensureColumns(ss, sheetName, columnsToEnsure, result);
+    }
+  }
+
+  function _headerIndex(headers) {
+    const idx = {};
+    for (let i = 0; i < headers.length; i++) {
+      idx[String(headers[i])] = i;
+    }
+    return idx;
+  }
+
+  function _ensureColumns(ss, sheetName, wantedColumns, result) {
+    const sheet = ss.getSheetByName(sheetName);
+    if (!sheet) return;
+    const lastCol = sheet.getLastColumn() || 1;
+    const existing = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(String);
+    const seen = {};
+    existing.forEach(function (h) { seen[h] = true; });
+    const missing = wantedColumns.filter(function (h) { return !seen[h]; });
+    if (!missing.length) return;
+    const startCol = lastCol + 1;
+    sheet.getRange(1, startCol, 1, missing.length).setValues([missing]);
+    sheet.getRange(1, startCol, 1, missing.length)
+      .setFontWeight('bold')
+      .setBackground('#f1f3f5');
+    if (result && result.columnsAdded) {
+      result.columnsAdded[sheetName] = missing;
+    }
   }
 
   return {
@@ -380,9 +1028,19 @@ const OnInstall = (function () {
     setupScriptProperties: setupScriptProperties,
     seedRoles: seedRoles,
     seedPermissions: seedPermissions,
+    seedDepartments: seedDepartments,
+    seedPositions: seedPositions,
     seedBudgetCategories: seedBudgetCategories,
     seedDefaultAdmin: seedDefaultAdmin,
     seedAll: seedAll,
+    migrateBudgetAddMaCode: migrateBudgetAddMaCode,
+    migrateExpenseSheets: migrateExpenseSheets,
+    migrateApprovalChain: migrateApprovalChain,
+    migrateNotifications: migrateNotifications,
+    installNotificationTriggers: installNotificationTriggers,
+    uninstallNotificationTriggers: uninstallNotificationTriggers,
+    installBackupTrigger: installBackupTrigger,
+    uninstallBackupTrigger: uninstallBackupTrigger,
     _SCHEMA: SCHEMA,
   };
 })();
@@ -416,6 +1074,14 @@ function seedPermissions() {
   return OnInstall.seedPermissions();
 }
 
+function seedDepartments() {
+  return OnInstall.seedDepartments();
+}
+
+function seedPositions() {
+  return OnInstall.seedPositions();
+}
+
 function seedBudgetCategories() {
   return OnInstall.seedBudgetCategories();
 }
@@ -426,4 +1092,36 @@ function seedDefaultAdmin() {
 
 function seedAll() {
   return OnInstall.seedAll();
+}
+
+function migrateBudgetAddMaCode() {
+  return OnInstall.migrateBudgetAddMaCode();
+}
+
+function migrateExpenseSheets() {
+  return OnInstall.migrateExpenseSheets();
+}
+
+function migrateNotifications() {
+  return OnInstall.migrateNotifications();
+}
+
+function installNotificationTriggers() {
+  return OnInstall.installNotificationTriggers();
+}
+
+function uninstallNotificationTriggers() {
+  return OnInstall.uninstallNotificationTriggers();
+}
+
+function migrateApprovalChain() {
+  return OnInstall.migrateApprovalChain();
+}
+
+function installBackupTrigger() {
+  return OnInstall.installBackupTrigger();
+}
+
+function uninstallBackupTrigger() {
+  return OnInstall.uninstallBackupTrigger();
 }

@@ -8,10 +8,10 @@
  */
 const Config = Object.freeze({
   /** Human-readable company name, used in emails and UI. */
-  COMPANY_NAME: 'ACME Corp',
+  COMPANY_NAME: 'LA ITPS',
 
   /** Support/admin email shown to users. */
-  SUPPORT_EMAIL: 'admin@example.com',
+  SUPPORT_EMAIL: 'bontih.haryanto@gmail.com',
 
   /**
    * Spreadsheet acting as the primary database.
@@ -40,19 +40,23 @@ const Config = Object.freeze({
   LOGIN_ATTEMPT_WINDOW_MINUTES: 15,
 
   /**
-   * Approval thresholds for expense routing (in IDR).
-   *  amount < PM_THRESHOLD                     → skip PM, straight to Finance
-   *  PM_THRESHOLD ≤ amount < FINANCE_THRESHOLD → PM approves
-   *  FINANCE_THRESHOLD ≤ amount < DIRECTOR_THRESHOLD → PM + Finance
-   *  amount ≥ DIRECTOR_THRESHOLD               → PM + Finance + Director
+   * Approval thresholds for expense routing (in IDR). Finance is always in
+   * the chain; PM and Director are added based on amount.
+   *
+   *  amount < EXPENSE_PM_THRESHOLD                 → Finance only
+   *  EXPENSE_PM_THRESHOLD ≤ amount < EXPENSE_DIRECTOR_THRESHOLD
+   *                                                → PM → Finance
+   *  amount ≥ EXPENSE_DIRECTOR_THRESHOLD           → PM → Finance → Director
+   *
+   * Budget chain: single-step Finance; when totalPlanned exceeds
+   * BUDGET_DIRECTOR_THRESHOLD it becomes Finance → Director.
    *
    * Chosen profile: CONSERVATIVE.
    */
   APPROVAL: {
-    EXPENSE_PM_THRESHOLD: 500000,
-    EXPENSE_FINANCE_THRESHOLD: 3000000,
-    EXPENSE_DIRECTOR_THRESHOLD: 10000000,
-    BUDGET_DIRECTOR_THRESHOLD: 50000000,
+    EXPENSE_PM_THRESHOLD: 5000000,       // IDR 5,000,000
+    EXPENSE_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
+    BUDGET_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
   },
 
   /** Password hashing parameters. */
@@ -65,8 +69,66 @@ const Config = Object.freeze({
     REQUIRE_SYMBOL: true,
   },
 
+  /**
+   * Staffing policy — which assignment roles are allowed to be on more
+   * than one active project at the same time. Everyone else triggers a
+   * soft warning (SINGLE_PROJECT_VIOLATION) when they're double-booked,
+   * so the user can either back out or knowingly override.
+   *
+   * Kept in sync with ASSIGNMENT_ROLE (Enums.gs). Values must match
+   * enum values verbatim.
+   */
+  MULTI_PROJECT_ROLES: ['ProjectManager', 'OperationManager'],
+
   /** Notification retention (days). */
   NOTIFICATION_RETENTION_DAYS: 90,
+
+  /**
+   * Email delivery — Gmail quotas apply.
+   *   - Consumer Gmail: 100 recipients/day
+   *   - Google Workspace: 1500 recipients/day
+   *
+   * The retry worker respects MAX_ATTEMPTS to avoid burning quota
+   * on permanently-broken addresses.
+   */
+  EMAIL: {
+    MAX_ATTEMPTS: 5,
+    // Rows in Notifications with emailStatus='pending' become eligible
+    // for delivery after this delay (min). Gives the emitter's parent
+    // transaction time to commit before we fetch the row.
+    QUEUE_MIN_AGE_MINUTES: 0,
+    // How many rows to send per worker invocation. Keep well under
+    // the Gmail quota so ad-hoc emails (password resets) still work.
+    MAX_PER_RUN: 40,
+  },
+
+  /**
+   * Reminder cadence. Each entry is a number of days relative to the
+   * subject's due-date/end-date. Positive = before, 0 = day-of,
+   * negative = overdue.
+   *
+   * Idempotency window: the reminder worker only emits one row per
+   * (recipient × subject × day-bucket) so re-running the same day is
+   * a no-op.
+   */
+  REMINDERS: {
+    MILESTONE_OFFSETS_DAYS: [3, 1, 0, -1],
+    ASSIGNMENT_OFFSETS_DAYS: [7, 0],
+  },
+
+  /**
+   * Daily backup policy — Phase 1g-α.
+   *
+   * `runDailyBackup()` copies the primary spreadsheet into a "Backups"
+   * subfolder of DRIVE_ROOT_FOLDER_ID and prunes any copy older than
+   * RETENTION_DAYS. The copy name embeds the ISO timestamp so historical
+   * versions are trivially sortable by name in Drive.
+   */
+  BACKUP: {
+    FOLDER_NAME: 'backups',
+    RETENTION_DAYS: 14,
+    NAME_PREFIX: 'ERP DB backup',
+  },
 
   /** Audit log retention (days). Set to 0 for indefinite. */
   AUDIT_LOG_RETENTION_DAYS: 0,

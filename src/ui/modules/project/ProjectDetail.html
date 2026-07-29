@@ -1,0 +1,229 @@
+<!--
+  Project detail template. Rendered into #erp-prj-detail-view by Project.js
+  when the route contains a project id (#/projects/:id). Placeholder tabs for
+  Team / Budget / Expenses will light up in later phases.
+-->
+<div class="d-flex align-items-center justify-content-between mb-3">
+  <div>
+    <a href="#/projects" class="text-decoration-none small">
+      <span class="material-icons align-middle" style="font-size:16px;">arrow_back</span>
+      Back to projects
+    </a>
+    <h4 class="mb-0 mt-1" id="erp-prj-detail-name">Loading…</h4>
+    <div class="text-muted small" id="erp-prj-detail-sub"></div>
+  </div>
+  <div class="d-flex gap-2 align-items-center">
+    <div class="dropdown">
+      <button class="btn btn-outline-secondary btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown">
+        <span id="erp-prj-detail-status-label">—</span>
+      </button>
+      <ul class="dropdown-menu dropdown-menu-end" id="erp-prj-detail-status-menu">
+        <li><button class="dropdown-item" data-status="Draft">Draft</button></li>
+        <li><button class="dropdown-item" data-status="Active">Active</button></li>
+        <li><button class="dropdown-item" data-status="OnHold">On hold</button></li>
+        <li><button class="dropdown-item" data-status="Completed">Completed</button></li>
+        <li><hr class="dropdown-divider" /></li>
+        <li><button class="dropdown-item text-danger" data-status="Cancelled">Cancel project</button></li>
+      </ul>
+    </div>
+    <button class="btn btn-outline-primary btn-sm" id="erp-prj-detail-edit">
+      <span class="material-icons align-middle me-1" style="font-size:16px;">edit</span>Edit
+    </button>
+  </div>
+</div>
+
+<div class="row g-3 mb-3">
+  <div class="col-md-4">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Progress</div>
+        <div class="d-flex align-items-center mt-1">
+          <div class="display-6 me-2" id="erp-prj-detail-progress">0%</div>
+          <div class="flex-grow-1">
+            <div class="progress" style="height:8px;">
+              <div class="progress-bar" id="erp-prj-detail-progress-bar" role="progressbar" style="width:0%"></div>
+            </div>
+            <div class="text-muted small mt-1" id="erp-prj-detail-progress-detail">— of — milestones complete</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Timeline</div>
+        <div class="fw-semibold mt-1" id="erp-prj-detail-timeline">—</div>
+        <div class="text-muted small" id="erp-prj-detail-timeline-detail">—</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Contract value</div>
+        <div class="fw-semibold mt-1" id="erp-prj-detail-value">—</div>
+        <div class="text-muted small" id="erp-prj-detail-manager">—</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<ul class="nav nav-tabs" id="erp-prj-detail-tabs" role="tablist">
+  <li class="nav-item" role="presentation">
+    <button class="nav-link active" data-tab="overview" type="button">Overview</button>
+  </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link" data-tab="milestones" type="button">
+      Milestones <span class="badge text-bg-secondary" id="erp-prj-detail-ms-count">0</span>
+    </button>
+  </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link" data-tab="team" type="button">
+      Team <span class="badge text-bg-secondary" id="erp-prj-detail-team-count">0</span>
+    </button>
+  </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link" data-tab="budget" type="button">Budget</button>
+  </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link disabled" type="button" title="Available in Phase 1e-\u03b2">Expenses</button>
+  </li>
+</ul>
+
+<div class="card border-top-0 rounded-0 rounded-bottom">
+  <div class="card-body">
+    <div data-tab-panel="overview">
+      <div class="row g-3">
+        <div class="col-md-8">
+          <div class="text-muted small">Description</div>
+          <div id="erp-prj-detail-description" class="mt-1">—</div>
+          <div class="text-muted small mt-3">Notes</div>
+          <div id="erp-prj-detail-notes" class="mt-1">—</div>
+        </div>
+        <div class="col-md-4">
+          <dl class="row mb-0 small">
+            <dt class="col-5 text-muted">Number</dt>
+            <dd class="col-7" id="erp-prj-detail-number">—</dd>
+            <dt class="col-5 text-muted">Type</dt>
+            <dd class="col-7" id="erp-prj-detail-type">—</dd>
+            <dt class="col-5 text-muted">Location</dt>
+            <dd class="col-7" id="erp-prj-detail-location">—</dd>
+            <dt class="col-5 text-muted">Drive folder</dt>
+            <dd class="col-7"><a href="#" target="_blank" id="erp-prj-detail-drive" class="d-none">Open Drive folder</a><span id="erp-prj-detail-drive-none" class="text-muted">—</span></dd>
+          </dl>
+        </div>
+      </div>
+    </div>
+
+    <div data-tab-panel="milestones" hidden>
+      <div class="d-flex align-items-center justify-content-between mb-2">
+        <div class="text-muted small">Marking milestones Completed recomputes project progress automatically.</div>
+        <button class="btn btn-outline-primary btn-sm" id="erp-prj-detail-ms-new">
+          <span class="material-icons align-middle me-1" style="font-size:16px;">add</span>Add milestone
+        </button>
+      </div>
+      <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0">
+          <thead class="table-light">
+            <tr>
+              <th style="width:50px;">#</th>
+              <th>Name</th>
+              <th style="width:130px;">Due date</th>
+              <th style="width:110px;">Weight</th>
+              <th style="width:130px;">Status</th>
+              <th style="width:200px;" class="text-end">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="erp-prj-detail-ms-tbody">
+            <tr><td colspan="6" class="text-center text-muted py-4">Loading…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div data-tab-panel="team" hidden>
+      <div class="d-flex align-items-center justify-content-between mb-3">
+        <div class="text-muted small">Team members grouped by role. Cancelled assignments stay in the audit trail.</div>
+        <div class="d-flex gap-2">
+          <a class="btn btn-outline-secondary btn-sm" id="erp-prj-detail-team-manage-link" href="#">
+            <span class="material-icons align-middle me-1" style="font-size:16px;">open_in_new</span>Manage
+          </a>
+          <button class="btn btn-outline-primary btn-sm" id="erp-prj-detail-team-add">
+            <span class="material-icons align-middle me-1" style="font-size:16px;">group_add</span>Add team
+          </button>
+        </div>
+      </div>
+      <div id="erp-prj-detail-team-container">
+        <div class="text-center text-muted py-4">Loading team…</div>
+      </div>
+    </div>
+
+    <div data-tab-panel="budget" hidden>
+      <div class="d-flex align-items-center justify-content-between mb-3">
+        <div class="text-muted small">Latest budgets for this project. Expense drawdown is coming in Phase 1e-&beta;.</div>
+        <button class="btn btn-outline-primary btn-sm" id="erp-prj-detail-budget-new">
+          <span class="material-icons align-middle me-1" style="font-size:16px;">savings</span>New budget
+        </button>
+      </div>
+      <div id="erp-prj-detail-budget-container">
+        <div class="text-center text-muted py-4">Loading budgets&hellip;</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Inline milestone add/edit modal for the detail view. -->
+<div class="modal fade" tabindex="-1" id="erp-ms-modal" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="erp-ms-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title" id="erp-ms-modal-title">New milestone</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" name="id" />
+        <input type="hidden" name="projectId" />
+        <div class="alert alert-danger d-none" id="erp-ms-alert" role="alert"></div>
+
+        <div class="mb-3">
+          <label class="form-label">Name <span class="text-danger">*</span></label>
+          <input type="text" class="form-control" name="name" required maxlength="200" />
+          <div class="invalid-feedback d-block" data-field-error="name"></div>
+        </div>
+        <div class="row g-3">
+          <div class="col-md-6">
+            <label class="form-label">Due date <span class="text-danger">*</span></label>
+            <input type="date" class="form-control" name="dueDate" required />
+            <div class="invalid-feedback d-block" data-field-error="dueDate"></div>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">Weight %</label>
+            <input type="number" min="0" max="100" step="1" class="form-control" name="weight" value="0" />
+          </div>
+          <div class="col-md-3">
+            <label class="form-label">Order</label>
+            <input type="number" min="0" max="999" step="1" class="form-control" name="order" value="0" />
+          </div>
+          <div class="col-md-12">
+            <label class="form-label">Status</label>
+            <select class="form-select" name="status">
+              <option value="Pending">Pending</option>
+              <option value="InProgress">In progress</option>
+              <option value="Completed">Completed</option>
+              <option value="Overdue">Overdue</option>
+            </select>
+          </div>
+          <div class="col-md-12">
+            <label class="form-label">Description</label>
+            <textarea class="form-control" name="description" rows="2" maxlength="1000"></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="erp-ms-save">Save</button>
+      </div>
+    </form>
+  </div>
+</div>

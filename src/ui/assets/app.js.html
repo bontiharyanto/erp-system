@@ -113,6 +113,17 @@
     }
     ERP.escapeHtml = escapeHtml;
 
+    /**
+     * Show a floating toast in the bottom-right corner.
+     *
+     * `type` maps to a Bootstrap 5 background utility:
+     *   - 'success' — green, for completed actions ("Saved", "Signed in")
+     *   - 'danger'  — red, for errors and destructive confirmations
+     *   - 'warning' — amber, for soft warnings that don't block
+     *   - 'info'    — blue, for neutral notices
+     *   - 'secondary' — grey, for low-priority messages
+     * Anything else falls back to 'info' so we never render an un-styled toast.
+     */
     ERP.toast = function (message, type) {
       var container = document.querySelector('.erp-toast-container');
       if (!container) {
@@ -120,9 +131,10 @@
         container.className = 'erp-toast-container';
         document.body.appendChild(container);
       }
+      var t = ({ success: 1, danger: 1, warning: 1, info: 1, secondary: 1 }[type]) ? type : 'info';
       var el = document.createElement('div');
       el.className =
-        'toast align-items-center text-bg-' + (type || 'primary') + ' border-0 mb-2 show';
+        'toast align-items-center text-bg-' + t + ' border-0 mb-2 show';
       el.setAttribute('role', 'alert');
       el.innerHTML =
         '<div class="d-flex"><div class="toast-body">' +
@@ -136,6 +148,118 @@
       setTimeout(function () {
         el.remove();
       }, 4500);
+    };
+
+    // ---------- Shared UI states (Phase 1g-α) ----------
+    //
+    // Every list view used to roll its own "Loading…", "No records", and
+    // "Failed to load" inline HTML. That worked but drifted per module —
+    // different spinners, different colspans, different phrasing. These
+    // helpers give every module the same look with one call.
+    //
+    // Two shapes:
+    //   ERP.ui.rowLoading / rowEmpty / rowError → returns a <tr> string for
+    //     <tbody>-typed containers (data tables).
+    //   ERP.ui.blockLoading / blockEmpty / blockError → returns a self-
+    //     contained <div> for non-table containers (dashboards, sidebars,
+    //     detail cards).
+
+    ERP.ui = {
+      /**
+       * Row-level loading spinner. Use inside a <tbody> during initial
+       * fetch and every refresh — never leave the table blank while
+       * waiting on the network.
+       */
+      rowLoading: function (colspan, text) {
+        return (
+          '<tr><td colspan="' + (colspan || 1) + '" class="text-center text-muted py-4">' +
+          '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>' +
+          escapeHtml(text || 'Loading…') +
+          '</td></tr>'
+        );
+      },
+
+      /**
+       * Row-level empty state. `opts.message` supports raw HTML
+       * (e.g. CTA anchors) since we can't wrap a CTA in escapeHtml.
+       * `opts.icon` is a Material Icon ligature; defaults to inbox.
+       */
+      rowEmpty: function (colspan, opts) {
+        opts = opts || {};
+        var icon = opts.icon || 'inbox';
+        var message = opts.message || 'No records to show.';
+        return (
+          '<tr><td colspan="' + (colspan || 1) + '" class="text-center text-muted py-5">' +
+          '<span class="material-icons align-middle text-muted-2 me-2" style="font-size:20px;vertical-align:-4px;">' +
+          escapeHtml(icon) +
+          '</span>' +
+          message +
+          '</td></tr>'
+        );
+      },
+
+      /**
+       * Row-level error state. Displays the server-provided message
+       * (falls back to a generic string) and — when `opts.onRetry` is
+       * given — a Retry link. `opts.onRetry` must be a JS function name
+       * or a `data-*` selector already bound by the caller; we can't
+       * pass closures through innerHTML.
+       */
+      rowError: function (colspan, err, opts) {
+        opts = opts || {};
+        var msg = (err && err.message) || 'Failed to load.';
+        var retry = opts.retrySelector
+          ? ' <a href="#" class="link-danger ms-2" data-role="' + escapeHtml(opts.retrySelector) + '">Retry</a>'
+          : '';
+        return (
+          '<tr><td colspan="' + (colspan || 1) + '" class="text-center text-danger py-4">' +
+          '<span class="material-icons align-middle me-2" style="font-size:20px;vertical-align:-4px;">error_outline</span>' +
+          escapeHtml(msg) + retry +
+          '</td></tr>'
+        );
+      },
+
+      /** Block-level loading spinner, centered. */
+      blockLoading: function (text) {
+        return (
+          '<div class="text-center text-muted py-5">' +
+          '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>' +
+          escapeHtml(text || 'Loading…') +
+          '</div>'
+        );
+      },
+
+      /** Block-level empty state matching the .erp-empty-state CSS. */
+      blockEmpty: function (opts) {
+        opts = opts || {};
+        var icon = opts.icon || 'inbox';
+        var title = opts.title || 'Nothing to show';
+        var subtitle = opts.subtitle || '';
+        var cta = opts.cta || '';
+        return (
+          '<div class="erp-empty-state">' +
+          '<span class="material-icons">' + escapeHtml(icon) + '</span>' +
+          '<h5 class="mt-3">' + escapeHtml(title) + '</h5>' +
+          (subtitle ? '<p class="mb-0">' + subtitle + '</p>' : '') +
+          (cta ? '<div class="mt-3">' + cta + '</div>' : '') +
+          '</div>'
+        );
+      },
+
+      /** Block-level error state with the server message. */
+      blockError: function (err, opts) {
+        opts = opts || {};
+        var msg = (err && err.message) || 'Failed to load.';
+        var retry = opts.retrySelector
+          ? ' <a href="#" class="link-danger ms-2" data-role="' + escapeHtml(opts.retrySelector) + '">Retry</a>'
+          : '';
+        return (
+          '<div class="alert alert-danger d-flex align-items-center mb-0" role="alert">' +
+          '<span class="material-icons me-2">error_outline</span>' +
+          '<div>' + escapeHtml(msg) + retry + '</div>' +
+          '</div>'
+        );
+      },
     };
 
     function showFieldErrors(errors, formEl) {

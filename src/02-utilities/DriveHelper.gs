@@ -7,6 +7,9 @@
  *       <PRJ-2026-0001> - Client Name/
  *         contracts/
  *         receipts/
+ *           <EXP-2026-0001>/   ← per-expense receipt bundle (Phase 1e-β1)
+ *             receipt.pdf
+ *             photo.jpg
  *         photos/
  *         reports/
  *     clients/
@@ -53,6 +56,63 @@ const DriveHelper = (function () {
     return parents.employees.createFolder(employeeNumber);
   }
 
+  /**
+   * Resolve (or lazily create) the per-expense receipt folder inside a
+   * project's `receipts/` subfolder. Falls back to a top-level "receipts"
+   * folder off the root if the project folder can't be resolved.
+   *
+   * @param {GoogleAppsScript.Drive.Folder|null} projectFolder
+   * @param {string} expenseNumber e.g. "EXP-2026-0001"
+   * @returns {GoogleAppsScript.Drive.Folder}
+   */
+  function ensureExpenseFolder(projectFolder, expenseNumber) {
+    let receipts;
+    if (projectFolder) {
+      receipts = getOrCreateChild(projectFolder, 'receipts');
+    } else {
+      const root = getDriveRoot();
+      const orphans = getOrCreateChild(root, 'orphan-receipts');
+      receipts = orphans;
+    }
+    return getOrCreateChild(receipts, expenseNumber);
+  }
+
+  /**
+   * Upload a receipt file from a base64-encoded payload. Meant to be
+   * called from an RPC handler; the browser encodes File objects with
+   * FileReader before shipping them over `google.script.run`.
+   *
+   * @param {GoogleAppsScript.Drive.Folder} folder
+   * @param {{filename:string,mimeType:string,dataBase64:string}} spec
+   * @returns {{fileId:string,url:string,filename:string,mimeType:string,size:number}}
+   */
+  function uploadBase64(folder, spec) {
+    if (!folder) throw new Error('Drive folder is required for uploadBase64.');
+    if (!spec || !spec.dataBase64) throw new Error('Base64 payload is required.');
+    const bytes = Utilities.base64Decode(spec.dataBase64);
+    const blob = Utilities.newBlob(bytes, spec.mimeType || 'application/octet-stream', spec.filename || 'file');
+    const file = folder.createFile(blob);
+    // Make the file viewable by anyone with the link — matches how the
+    // existing project attachments behave. Adjust if you tighten policy later.
+    try {
+      file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    } catch (_e) { /* domain policy might forbid; ignore */ }
+    return {
+      fileId: file.getId(),
+      url: file.getUrl(),
+      filename: file.getName(),
+      mimeType: file.getMimeType(),
+      size: file.getSize(),
+    };
+  }
+
+  function trashFile(fileId) {
+    const f = getFile(fileId);
+    if (!f) return false;
+    try { f.setTrashed(true); } catch (_e) { return false; }
+    return true;
+  }
+
   function getFile(fileId) {
     try {
       return DriveApp.getFileById(fileId);
@@ -75,6 +135,9 @@ const DriveHelper = (function () {
     createProjectFolder: createProjectFolder,
     createClientFolder: createClientFolder,
     createEmployeeFolder: createEmployeeFolder,
+    ensureExpenseFolder: ensureExpenseFolder,
+    uploadBase64: uploadBase64,
+    trashFile: trashFile,
     getFile: getFile,
     fileExists: fileExists,
     fileUrl: fileUrl,

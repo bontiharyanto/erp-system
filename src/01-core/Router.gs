@@ -106,6 +106,10 @@ function include(path) {
  */
 function api(action, payload, sessionToken) {
   const started = Date.now();
+  // Start a fresh request-scoped read cache. Every RPC gets its own
+  // in-memory index of the sheets touched during handling; see
+  // RequestCache.gs for the full rationale.
+  RequestCache.begin();
   try {
     if (!action || typeof action !== 'string') {
       throw ValidationError('Missing action.');
@@ -142,18 +146,25 @@ function api(action, payload, sessionToken) {
     const isEnvelope = result && (result.ok === true || result.ok === false);
     const response = isEnvelope ? result : Response.ok(result);
 
+    const cacheStats = RequestCache.stats();
     Log.debug('api.ok', {
       action: action,
       ms: Date.now() - started,
       user: ctx.userId,
+      cacheHits: cacheStats.hits,
+      cacheMisses: cacheStats.misses,
+      cacheInvalidations: cacheStats.invalidations,
     });
     return response;
   } catch (err) {
+    const cacheStats = RequestCache.stats();
     Log.warn('api.err', {
       action: action,
       code: err && err.code,
       message: err && err.message,
       ms: Date.now() - started,
+      cacheHits: cacheStats.hits,
+      cacheMisses: cacheStats.misses,
     });
     return Response.error(err);
   }

@@ -1,0 +1,541 @@
+/**
+ * DashboardService — role-aware aggregations for the Home / Dashboard
+ * landing page. Every role gets a tailored view assembled from the same
+ * underlying repositories.
+ *
+ * Public surface:
+ *   load(payload, ctx)  → { role, cards[], charts, tables }
+ *
+ * The response envelope is deliberately generic so the client can render
+ * any card / chart / table without special-casing per role — new
+ * dashboards just add new card entries here.
+ *
+ * Design notes:
+ *   - Reads only. Never mutates anything.
+ *   - Uses the existing repositories' `findAll` (which itself is cached
+ *     via CacheHelper); we add short in-request memoization on top so
+ *     the same list isn't fetched twice while building four widgets.
+ *   - Currency amounts are surfaced as raw numbers; the client formats.
+ *   - Every card carries an optional `linkTo` hash so the tile can be
+ *     click-through-able ("Pending approvals · 4" → `#/approvals`).
+ */
+
+const DashboardService = (function () {
+
+  // -----------------------------------------------------------------
+  // Public
+  // -----------------------------------------------------------------
+
+  function load(payload, ctx) {
+    if (!ctx || !ctx.userId) throw PermissionError('dashboard', 'read');
+    PermissionService.require(ctx, 'dashboard', 'read', 'own');
+    const role = String(ctx.roleCode || '').toUpperCase();
+    const scope = _fetchOnce();
+    const view = { role: role, cards: [], charts: {}, tables: {}, meta: {} };
+
+    // Director gets the widest surface: whole-company KPIs + late
+    // projects + expense-by-month chart. ADMIN follows the same view
+    // so admins can eyeball the whole system.
+    if (role === 'DIRECTOR' || role === 'ADMIN') {
+      _buildDirector(view, scope, ctx);
+    } else if (role === 'FINANCE') {
+      _buildFinance(view, scope, ctx);
+    } else if (role === 'PM') {
+      _buildPm(view, scope, ctx);
+    } else if (role === 'SUPERVISOR' || role === 'EMPLOYEE') {
+      _buildEmployee(view, scope, ctx);
+    } else if (role === 'OM') {
+      // Operation Manager sees a PM-flavored view (they oversee delivery)
+      // but scoped to every project they're actively assigned to.
+      _buildPm(view, scope, ctx);
+    } else {
+      _buildEmployee(view, scope, ctx);
+    }
+
+    return Response.ok(view);
+  }
+
+  // -----------------------------------------------------------------
+  // Shared bulk fetch — one repo read per entity per request. Every
+  // dashboard uses at least 3 of these, so pre-loading pays off.
+  // -----------------------------------------------------------------
+
+  function _fetchOnce() {
+    return {
+      projects: ProjectRepository.findAll(),
+      clients: ClientRepository.findAll(),
+      milestones: MilestoneRepository.findAll(),
+      assignments: AssignmentRepository.findAll(),
+      budgets: BudgetRepository.findAll(),
+      expenses: ExpenseRepository.findAll(),
+      employees: EmployeeRepository.findAll(),
+    };
+  }
+
+  // -----------------------------------------------------------------
+  // Director — organisational view
+  // -----------------------------------------------------------------
+
+  function _buildDirector(view, s /*, ctx */) {
+    const activeProjects = s.projects.filter(function (p) {
+      return p.status === PROJECT_STATUS.ACTIVE;
+    });
+    const activeValue = activeProjects.reduce(function (a, p) {
+      return a + (Number(p.contractValue) || 0);
+    }, 0);
+
+    const pendingBudgets = s.budgets.filter(function (b) {
+      return b.status === BUDGET_STATUS.SUBMITTED && !b.isDeleted;
+    }).length;
+    const inChainExpenses = s.expenses.filter(function (e) {
+      return _inChain(e.status) && !e.isDeleted;
+    }).length;
+    const totalPending = pendingBudgets + inChainExpenses;
+
+    // Company-wide utilisation across every active/approved budget.
+    const utilisation = _utilisation(s.budgets, function (b) {
+      return b.status === BUDGET_STATUS.APPROVED;
+    });
+
+    const overdueMilestones = _overdueMilestones(s.milestones);
+
+    view.cards = [
+      _card('active_projects', 'Active projects', activeProjects.length, 'folder_special',
+        activeProjects.length + ' running', '#/projects'),
+      _card('active_value', 'Active contract value', activeValue, 'monetization_on',
+        'Sum of active-status projects', null, 'currency'),
+      _card('pending_approvals', 'Pending approvals', totalPending, 'rule_folder',
+        pendingBudgets + ' budgets · ' + inChainExpenses + ' expenses', '#/approvals'),
+      _card('budget_utilisation', 'Budget utilisation', utilisation.pct, 'trending_up',
+        _fmtCurrency(utilisation.realized) + ' of ' + _fmtCurrency(utilisation.planned), '#/budgets', 'percent'),
+    ];
+
+    view.charts.expenseByMonth = _expenseByMonth(s.expenses, 6);
+    view.charts.projectStatus = _projectStatusBreakdown(s.projects);
+
+    view.tables.overdueMilestones = overdueMilestones.slice(0, 8).map(function (m) {
+      return {
+        id: m.id,
+        name: m.name,
+        projectId: m.projectId,
+        projectName: _lookupName(s.projects, m.projectId),
+        dueDate: m.dueDate,
+        daysLate: _daysBetween(m.dueDate, _todayIso()),
+        status: m.status,
+      };
+    });
+    view.meta.totals = {
+      projects: s.projects.length,
+      clients: s.clients.length,
+      milestones: s.milestones.length,
+      overdue: overdueMilestones.length,
+    };
+  }
+
+  // -----------------------------------------------------------------
+  // Finance — money view
+  // -----------------------------------------------------------------
+
+  function _buildFinance(view, s, ctx) {
+    // Only the items Finance can act on RIGHT NOW.
+    const financeInbox = s.expenses.filter(function (e) {
+      if (!_inChain(e.status)) return false;
+      const chain = ApprovalService.parse(e.approvalChain);
+      const step = chain ? _currentStep(chain) : null;
+      // Legacy Submitted rows with no chain are effectively Finance.
+      const role = step ? step.role : 'FINANCE';
+      return role === 'FINANCE';
+    });
+    const financeBudgetInbox = s.budgets.filter(function (b) {
+      if (b.status !== BUDGET_STATUS.SUBMITTED) return false;
+      const chain = ApprovalService.parse(b.approvalChain);
+      const step = chain ? _currentStep(chain) : null;
+      return !step || step.role === 'FINANCE';
+    });
+
+    // Approved-but-not-Paid → the cash still to disburse.
+    const approvedUnpaid = s.expenses.filter(function (e) {
+      return e.status === EXPENSE_STATUS.APPROVED && !e.isDeleted;
+    });
+    const approvedUnpaidTotal = approvedUnpaid.reduce(function (a, e) {
+      return a + (Number(e.amount) || 0);
+    }, 0);
+
+    // YTD paid vs budgeted (whole company).
+    const yearStart = _yearStart();
+    const paidYtd = s.expenses.reduce(function (a, e) {
+      if (e.status !== EXPENSE_STATUS.PAID) return a;
+      const t = Date.parse(e.paidAt || e.expenseDate);
+      if (isNaN(t) || t < yearStart) return a;
+      return a + (Number(e.amount) || 0);
+    }, 0);
+    const plannedYtd = s.budgets.reduce(function (a, b) {
+      if (b.status !== BUDGET_STATUS.APPROVED) return a;
+      if (Number(b.fiscalYear) !== new Date().getFullYear()) return a;
+      return a + (Number(b.totalPlanned) || 0);
+    }, 0);
+    const pctYtd = plannedYtd > 0 ? Math.min(100, Math.round((paidYtd / plannedYtd) * 100)) : 0;
+
+    view.cards = [
+      _card('finance_inbox', 'My approval inbox',
+        financeInbox.length + financeBudgetInbox.length, 'rule_folder',
+        financeInbox.length + ' expenses · ' + financeBudgetInbox.length + ' budgets', '#/approvals'),
+      _card('approved_unpaid', 'Approved · not yet paid', approvedUnpaid.length, 'schedule',
+        _fmtCurrency(approvedUnpaidTotal) + ' pending disbursement', '#/expenses'),
+      _card('paid_ytd', 'Paid YTD', paidYtd, 'payments',
+        'FY ' + new Date().getFullYear() + ' cash-out', null, 'currency'),
+      _card('utilisation_ytd', 'Utilisation YTD', pctYtd, 'trending_up',
+        _fmtCurrency(paidYtd) + ' of ' + _fmtCurrency(plannedYtd), null, 'percent'),
+    ];
+
+    view.charts.cashflow = _expenseByMonth(s.expenses, 6);
+    view.charts.expenseByCategory = _expenseByCategory(s.expenses);
+
+    view.tables.approvedUnpaid = approvedUnpaid
+      .sort(function (a, b) { return String(b.approvedAt || '').localeCompare(String(a.approvedAt || '')); })
+      .slice(0, 8)
+      .map(function (e) {
+        return {
+          id: e.id,
+          number: e.expenseNumber,
+          projectName: _lookupName(s.projects, e.projectId),
+          amount: Number(e.amount) || 0,
+          approvedAt: e.approvedAt,
+          maCode: e.maCode,
+        };
+      });
+  }
+
+  // -----------------------------------------------------------------
+  // Project Manager — my delivery view
+  // -----------------------------------------------------------------
+
+  function _buildPm(view, s, ctx) {
+    const employee = _employeeForUser(ctx.userId, s.employees);
+    if (!employee) {
+      view.cards = [_card('no_link', 'No employee profile linked', 0, 'error',
+        'Ask an admin to link your user to an employee record.')];
+      return;
+    }
+
+    // Projects this user is actively assigned to as PM (or OM — same view).
+    const myAssignments = s.assignments.filter(function (a) {
+      if (a.assignmentStatus !== ASSIGNMENT_STATUS.ACTIVE) return false;
+      if (a.employeeId !== employee.id) return false;
+      return a.role === ASSIGNMENT_ROLE.PROJECT_MANAGER
+          || a.role === ASSIGNMENT_ROLE.OPERATION_MANAGER;
+    });
+    const myProjectIds = _uniq(myAssignments.map(function (a) { return a.projectId; }));
+    const myProjects = s.projects.filter(function (p) {
+      return myProjectIds.indexOf(p.id) !== -1;
+    });
+    const activeMyProjects = myProjects.filter(function (p) {
+      return p.status === PROJECT_STATUS.ACTIVE;
+    });
+
+    // Everyone assigned to any of my projects → team roster.
+    const teamAssignments = s.assignments.filter(function (a) {
+      return a.assignmentStatus === ASSIGNMENT_STATUS.ACTIVE
+        && myProjectIds.indexOf(a.projectId) !== -1;
+    });
+    const teamHeadcount = _uniq(teamAssignments.map(function (a) { return a.employeeId; })).length;
+
+    // Approval inbox for the PM step where I'm the PM.
+    const pmInbox = s.expenses.filter(function (e) {
+      if (!_inChain(e.status)) return false;
+      const chain = ApprovalService.parse(e.approvalChain);
+      const step = chain ? _currentStep(chain) : null;
+      return step && step.role === 'PM' && myProjectIds.indexOf(e.projectId) !== -1;
+    });
+
+    // Overdue milestones on my projects.
+    const myOverdue = _overdueMilestones(s.milestones).filter(function (m) {
+      return myProjectIds.indexOf(m.projectId) !== -1;
+    });
+
+    view.cards = [
+      _card('my_projects', 'My active projects', activeMyProjects.length, 'folder_special',
+        myProjects.length + ' total across all statuses', '#/projects'),
+      _card('team_size', 'Team headcount', teamHeadcount, 'group',
+        'Unique employees across my projects'),
+      _card('pm_inbox', 'Awaiting my approval', pmInbox.length, 'rule_folder',
+        'Expenses on my projects at the PM step', '#/approvals'),
+      _card('my_overdue', 'Overdue milestones', myOverdue.length, 'schedule',
+        myOverdue.length ? 'Attention needed' : 'On track'),
+    ];
+
+    view.charts.teamAllocation = _teamAllocation(teamAssignments, myProjects, s.employees);
+
+    view.tables.myProjects = activeMyProjects
+      .slice(0, 8)
+      .map(function (p) {
+        const projMilestones = s.milestones.filter(function (m) { return m.projectId === p.id; });
+        const done = projMilestones.filter(function (m) { return m.status === MILESTONE_STATUS.COMPLETED; }).length;
+        return {
+          id: p.id,
+          number: p.projectNumber,
+          name: p.name,
+          progress: Number(p.progress) || 0,
+          milestonesDone: done,
+          milestonesTotal: projMilestones.length,
+          endDate: p.endDate,
+        };
+      });
+  }
+
+  // -----------------------------------------------------------------
+  // Employee / Supervisor — my day view
+  // -----------------------------------------------------------------
+
+  function _buildEmployee(view, s, ctx) {
+    const employee = _employeeForUser(ctx.userId, s.employees);
+    if (!employee) {
+      view.cards = [_card('no_link', 'No employee profile linked', 0, 'error',
+        'Ask an admin to link your user to an employee record.')];
+      return;
+    }
+    const myAssignments = s.assignments.filter(function (a) {
+      return a.employeeId === employee.id
+        && a.assignmentStatus === ASSIGNMENT_STATUS.ACTIVE;
+    });
+    const myProjectIds = _uniq(myAssignments.map(function (a) { return a.projectId; }));
+
+    const myExpenses = s.expenses.filter(function (e) { return e.requesterId === ctx.userId; });
+    const inFlight = myExpenses.filter(function (e) { return _inChain(e.status); });
+    const drafts = myExpenses.filter(function (e) { return e.status === EXPENSE_STATUS.DRAFT; });
+    const reimbursed = myExpenses.filter(function (e) { return e.status === EXPENSE_STATUS.PAID; });
+
+    // Milestones on my projects due in the next 30 days (or already overdue).
+    const horizon = Date.now() + 30 * 86400 * 1000;
+    const upcoming = s.milestones.filter(function (m) {
+      if (myProjectIds.indexOf(m.projectId) === -1) return false;
+      if (m.status === MILESTONE_STATUS.COMPLETED) return false;
+      const t = Date.parse(m.dueDate);
+      return !isNaN(t) && t <= horizon;
+    }).sort(function (a, b) {
+      return String(a.dueDate || '').localeCompare(String(b.dueDate || ''));
+    });
+
+    view.cards = [
+      _card('my_assignments', 'Active assignments', myAssignments.length, 'group_work',
+        myProjectIds.length + ' project' + (myProjectIds.length === 1 ? '' : 's'), '#/assignments'),
+      _card('my_in_flight', 'Expenses in flight', inFlight.length, 'receipt_long',
+        drafts.length + ' still in Draft', '#/expenses'),
+      _card('my_upcoming', 'Milestones · next 30d', upcoming.length, 'flag',
+        'Includes anything overdue', '#/projects'),
+      _card('my_paid', 'Reimbursed to date', reimbursed.length, 'payments',
+        _fmtCurrency(reimbursed.reduce(function (a, e) { return a + (Number(e.amount) || 0); }, 0)) + ' paid'),
+    ];
+
+    view.tables.myAssignments = myAssignments.slice(0, 8).map(function (a) {
+      const p = _findById(s.projects, a.projectId);
+      return {
+        id: a.id,
+        role: a.role,
+        allocationPercentage: Number(a.allocationPercentage) || 0,
+        projectId: a.projectId,
+        projectName: p ? p.name : '—',
+        projectNumber: p ? p.projectNumber : null,
+        startDate: a.startDate,
+        endDate: a.endDate,
+      };
+    });
+    view.tables.myUpcoming = upcoming.slice(0, 8).map(function (m) {
+      return {
+        id: m.id,
+        name: m.name,
+        dueDate: m.dueDate,
+        status: m.status,
+        projectName: _lookupName(s.projects, m.projectId),
+      };
+    });
+    view.tables.myExpenses = inFlight
+      .sort(function (a, b) { return String(b.expenseDate || '').localeCompare(String(a.expenseDate || '')); })
+      .slice(0, 6)
+      .map(function (e) {
+        return {
+          id: e.id,
+          number: e.expenseNumber,
+          amount: Number(e.amount) || 0,
+          status: e.status,
+          expenseDate: e.expenseDate,
+          projectName: _lookupName(s.projects, e.projectId),
+        };
+      });
+  }
+
+  // -----------------------------------------------------------------
+  // Helpers — cards, charts, lookups
+  // -----------------------------------------------------------------
+
+  function _card(id, label, value, icon, subtitle, linkTo, format) {
+    return {
+      id: id,
+      label: label,
+      value: value,
+      icon: icon || 'info',
+      subtitle: subtitle || null,
+      linkTo: linkTo || null,
+      format: format || 'number', // 'number' | 'currency' | 'percent'
+    };
+  }
+
+  function _inChain(status) {
+    return status === EXPENSE_STATUS.SUBMITTED
+        || status === EXPENSE_STATUS.PENDING_PM
+        || status === EXPENSE_STATUS.PENDING_FINANCE
+        || status === EXPENSE_STATUS.PENDING_DIRECTOR;
+  }
+
+  function _currentStep(chain) {
+    if (!chain || chain.terminal || !chain.steps) return null;
+    return chain.steps[chain.currentIndex] || null;
+  }
+
+  function _utilisation(budgets, predicate) {
+    let planned = 0, realized = 0;
+    budgets.forEach(function (b) {
+      if (predicate && !predicate(b)) return;
+      planned += Number(b.totalPlanned) || 0;
+      realized += Number(b.totalRealized) || 0;
+    });
+    const pct = planned > 0 ? Math.min(100, Math.round((realized / planned) * 100)) : 0;
+    return { planned: planned, realized: realized, pct: pct };
+  }
+
+  function _overdueMilestones(all) {
+    const today = _todayIso();
+    return all.filter(function (m) {
+      if (m.status === MILESTONE_STATUS.COMPLETED) return false;
+      if (!m.dueDate) return false;
+      return String(m.dueDate) < today;
+    }).sort(function (a, b) {
+      return String(a.dueDate || '').localeCompare(String(b.dueDate || ''));
+    });
+  }
+
+  function _expenseByMonth(expenses, monthsBack) {
+    const now = new Date();
+    const buckets = [];
+    for (let i = monthsBack - 1; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      buckets.push({
+        key: d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'),
+        label: d.toLocaleString('en-US', { month: 'short' }) + ' ' + String(d.getFullYear()).slice(2),
+        total: 0,
+      });
+    }
+    const map = {};
+    buckets.forEach(function (b) { map[b.key] = b; });
+    expenses.forEach(function (e) {
+      if (e.status !== EXPENSE_STATUS.PAID) return;
+      const t = Date.parse(e.paidAt || e.expenseDate);
+      if (isNaN(t)) return;
+      const dt = new Date(t);
+      const key = dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0');
+      if (map[key]) map[key].total += Number(e.amount) || 0;
+    });
+    return {
+      labels: buckets.map(function (b) { return b.label; }),
+      values: buckets.map(function (b) { return Math.round(b.total); }),
+    };
+  }
+
+  function _expenseByCategory(expenses) {
+    const totals = {};
+    expenses.forEach(function (e) {
+      if (e.status !== EXPENSE_STATUS.PAID) return;
+      const key = e.categoryId || 'unknown';
+      totals[key] = (totals[key] || 0) + (Number(e.amount) || 0);
+    });
+    const cats = BudgetCategoryRepository.findAll();
+    const catByeId = {};
+    cats.forEach(function (c) { catByeId[c.id] = c; });
+    const entries = Object.keys(totals).map(function (k) {
+      const c = catByeId[k];
+      return {
+        label: c ? c.name : k,
+        code: c ? c.code : k,
+        value: Math.round(totals[k]),
+      };
+    }).sort(function (a, b) { return b.value - a.value; });
+    return {
+      labels: entries.map(function (e) { return e.label; }),
+      values: entries.map(function (e) { return e.value; }),
+      codes: entries.map(function (e) { return e.code; }),
+    };
+  }
+
+  function _projectStatusBreakdown(projects) {
+    const buckets = {};
+    projects.forEach(function (p) {
+      const k = p.status || 'Unknown';
+      buckets[k] = (buckets[k] || 0) + 1;
+    });
+    const labels = Object.keys(buckets);
+    return { labels: labels, values: labels.map(function (k) { return buckets[k]; }) };
+  }
+
+  function _teamAllocation(assignments, projects, employees) {
+    // Sum allocation% per project so the PM can see where the team is loaded.
+    const byProject = {};
+    assignments.forEach(function (a) {
+      byProject[a.projectId] = (byProject[a.projectId] || 0) + (Number(a.allocationPercentage) || 0);
+    });
+    const entries = projects.map(function (p) {
+      return { label: p.name, value: Math.round(byProject[p.id] || 0) };
+    }).sort(function (a, b) { return b.value - a.value; });
+    return {
+      labels: entries.map(function (e) { return e.label; }),
+      values: entries.map(function (e) { return e.value; }),
+    };
+  }
+
+  function _employeeForUser(userId, employees) {
+    const user = UserRepository.findById(userId);
+    if (!user || !user.employeeId) return null;
+    return _findById(employees, user.employeeId);
+  }
+
+  function _lookupName(collection, id) {
+    const rec = _findById(collection, id);
+    return rec ? (rec.name || rec.title || '—') : '—';
+  }
+
+  function _findById(arr, id) {
+    if (!id) return null;
+    for (let i = 0; i < arr.length; i++) { if (arr[i].id === id) return arr[i]; }
+    return null;
+  }
+
+  function _uniq(arr) {
+    const seen = {};
+    const out = [];
+    arr.forEach(function (v) { if (!seen[v]) { seen[v] = true; out.push(v); } });
+    return out;
+  }
+
+  function _todayIso() {
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') +
+      '-' + String(d.getDate()).padStart(2, '0');
+  }
+
+  function _yearStart() {
+    return new Date(new Date().getFullYear(), 0, 1).getTime();
+  }
+
+  function _daysBetween(a, b) {
+    const ta = Date.parse(a), tb = Date.parse(b);
+    if (isNaN(ta) || isNaN(tb)) return 0;
+    return Math.round((tb - ta) / 86400000);
+  }
+
+  function _fmtCurrency(n) {
+    return (Config.DEFAULT_CURRENCY || 'IDR') + ' ' + (Number(n) || 0).toLocaleString();
+  }
+
+  return {
+    load: load,
+  };
+})();

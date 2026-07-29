@@ -1,0 +1,174 @@
+<script>
+  /**
+   * Preferences module — currently just the "Notification preferences"
+   * table. Two checkboxes per category (in-app + email), save/reset,
+   * and gentle dirty-tracking so "Save" only enables when something
+   * actually changed.
+   */
+  (function () {
+    'use strict';
+    if (!window.ERP) return;
+
+    var STATE = {
+      original: [],   // last-loaded rows straight from the server
+      current: [],    // live rows, mutated as the user checks boxes
+    };
+
+    // -----------------------------------------------------------------
+    // Data
+    // -----------------------------------------------------------------
+
+    function loadPrefs() {
+      return ERP.api('preferences.list', {}).then(function (res) {
+        STATE.original = (res && res.rows) || [];
+        STATE.current = clone(STATE.original);
+        render();
+        setStatus('Loaded ' + STATE.current.length + ' categories.');
+      }).catch(function (err) {
+        setStatus('Failed to load preferences: ' + ((err && err.message) || 'unknown'));
+      });
+    }
+
+    function savePrefs() {
+      var payload = {
+        rows: STATE.current.map(function (r) {
+          return {
+            category: r.category,
+            inAppEnabled: !!r.inAppEnabled,
+            emailEnabled: !!r.emailEnabled,
+          };
+        }),
+      };
+      var btn = document.getElementById('erp-pref-save');
+      if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+      return ERP.api('preferences.update', payload).then(function (res) {
+        STATE.original = (res && res.rows) || STATE.current;
+        STATE.current = clone(STATE.original);
+        render();
+        ERP.toast('Notification preferences saved.', 'success');
+        setStatus('Saved. All categories up to date.');
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Save failed.', 'danger');
+        setStatus('Save failed. Your local changes are still there.');
+        setSaveEnabled(true);
+      }).then(function () {
+        if (btn) {
+          btn.innerHTML = '<span class="material-icons align-middle me-1" style="font-size:16px;">save</span>Save changes';
+        }
+      });
+    }
+
+    function resetPrefs() {
+      if (!window.confirm('Restore every category to its default? This clears any custom settings.')) return;
+      return ERP.api('preferences.reset', {}).then(function (res) {
+        STATE.original = (res && res.rows) || [];
+        STATE.current = clone(STATE.original);
+        render();
+        ERP.toast('Notification defaults restored.', 'success');
+        setStatus('Defaults restored.');
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Reset failed.', 'danger');
+      });
+    }
+
+    // -----------------------------------------------------------------
+    // Render
+    // -----------------------------------------------------------------
+
+    function render() {
+      var tbody = document.getElementById('erp-pref-tbody');
+      if (!tbody) return;
+      if (!STATE.current.length) {
+        tbody.innerHTML = ERP.ui.rowEmpty(3, {
+          icon: 'tune',
+          message: 'No notification categories configured.',
+        });
+        return;
+      }
+      tbody.innerHTML = STATE.current.map(function (r, idx) {
+        return '' +
+          '<tr>' +
+            '<td>' +
+              '<div class="fw-semibold">' + ERP.escapeHtml(r.title || r.category) +
+                (r.isDefault ? ' <span class="badge text-bg-secondary" style="font-size:0.65em;">default</span>' : '') +
+              '</div>' +
+              '<div class="text-muted small">' + ERP.escapeHtml(r.subtitle || '') + '</div>' +
+            '</td>' +
+            '<td class="text-center">' +
+              '<div class="form-check form-switch d-inline-block">' +
+                '<input type="checkbox" role="switch" class="form-check-input" ' +
+                  'data-pref-idx="' + idx + '" data-pref-field="inAppEnabled" ' +
+                  (r.inAppEnabled ? 'checked' : '') + ' />' +
+              '</div>' +
+            '</td>' +
+            '<td class="text-center">' +
+              '<div class="form-check form-switch d-inline-block">' +
+                '<input type="checkbox" role="switch" class="form-check-input" ' +
+                  'data-pref-idx="' + idx + '" data-pref-field="emailEnabled" ' +
+                  (r.emailEnabled ? 'checked' : '') + ' />' +
+              '</div>' +
+            '</td>' +
+          '</tr>';
+      }).join('');
+
+      tbody.querySelectorAll('input[type="checkbox"]').forEach(function (cb) {
+        cb.addEventListener('change', function () {
+          var idx = Number(cb.getAttribute('data-pref-idx'));
+          var field = cb.getAttribute('data-pref-field');
+          if (isNaN(idx) || !field) return;
+          STATE.current[idx][field] = cb.checked;
+          setSaveEnabled(isDirty());
+          setStatus(isDirty()
+            ? 'Unsaved changes.'
+            : 'No changes since last save.');
+        });
+      });
+
+      setSaveEnabled(false);
+    }
+
+    function setSaveEnabled(on) {
+      var btn = document.getElementById('erp-pref-save');
+      if (btn) btn.disabled = !on;
+    }
+
+    function setStatus(msg) {
+      var host = document.getElementById('erp-pref-status');
+      if (host) host.textContent = msg;
+    }
+
+    function isDirty() {
+      if (STATE.original.length !== STATE.current.length) return true;
+      for (var i = 0; i < STATE.current.length; i++) {
+        var o = STATE.original[i], c = STATE.current[i];
+        if (!o || o.category !== c.category) return true;
+        if (!!o.inAppEnabled !== !!c.inAppEnabled) return true;
+        if (!!o.emailEnabled !== !!c.emailEnabled) return true;
+      }
+      return false;
+    }
+
+    function clone(arr) {
+      return (arr || []).map(function (r) {
+        return {
+          category: r.category, title: r.title, subtitle: r.subtitle,
+          inAppEnabled: !!r.inAppEnabled, emailEnabled: !!r.emailEnabled,
+          isDefault: !!r.isDefault,
+        };
+      });
+    }
+
+    // -----------------------------------------------------------------
+    // Routing
+    // -----------------------------------------------------------------
+
+    ERP.registerRoute('preferences', function (content /*, route */) {
+      content.innerHTML = document.getElementById('erp-tpl-preferences').innerHTML;
+      var save = document.getElementById('erp-pref-save');
+      if (save) save.addEventListener('click', savePrefs);
+      var reset = document.getElementById('erp-pref-reset');
+      if (reset) reset.addEventListener('click', resetPrefs);
+      loadPrefs();
+    });
+  })();
+</script>

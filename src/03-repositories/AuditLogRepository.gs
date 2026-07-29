@@ -4,6 +4,11 @@
  * We deliberately do NOT extend BaseRepository here because audit log rows
  * must never be updated or soft-deleted. Exposing update/softDelete on this
  * table would violate the invariant, so we keep this repository minimal.
+ *
+ * Reads are routed through RequestCache — audit logs are the fastest-growing
+ * table (one row per user action), so skipping the Sheets round trip on
+ * repeated findRecent() calls in a single request is the biggest single win.
+ * append() invalidates the cached entry so subsequent reads see the new row.
  */
 
 const AuditLogRepository = (function () {
@@ -11,10 +16,23 @@ const AuditLogRepository = (function () {
     return getSpreadsheet().getSheetByName(SHEETS.AUDIT_LOGS);
   }
 
-  function _headers() {
+  function _readRaw() {
+    const cached = RequestCache.get(SHEETS.AUDIT_LOGS);
+    if (cached) return cached;
     const sheet = _sheet();
     const lastCol = sheet.getLastColumn();
-    return sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(String);
+    const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(String);
+    const lastRow = sheet.getLastRow();
+    const values = lastRow < 2
+      ? []
+      : sheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
+    const entry = { values: values, headers: headers };
+    RequestCache.set(SHEETS.AUDIT_LOGS, entry);
+    return entry;
+  }
+
+  function _headers() {
+    return _readRaw().headers;
   }
 
   /**
@@ -48,6 +66,7 @@ const AuditLogRepository = (function () {
       return v;
     });
     sheet.appendRow(row);
+    RequestCache.invalidate(SHEETS.AUDIT_LOGS);
     return record;
   }
 
@@ -57,18 +76,14 @@ const AuditLogRepository = (function () {
    * @param {{module?:string, userId?:string, action?:string}} filters
    */
   function findRecent(limit, filters) {
-    const sheet = _sheet();
-    const lastRow = sheet.getLastRow();
-    if (lastRow < 2) return [];
-    const headers = _headers();
-    const rows = sheet
-      .getRange(2, 1, lastRow - 1, headers.length)
-      .getValues()
-      .map(function (row) {
-        const obj = {};
-        for (let i = 0; i < headers.length; i++) obj[headers[i]] = row[i];
-        return obj;
-      });
+    const raw = _readRaw();
+    if (!raw.values.length) return [];
+    const headers = raw.headers;
+    const rows = raw.values.map(function (row) {
+      const obj = {};
+      for (let i = 0; i < headers.length; i++) obj[headers[i]] = row[i];
+      return obj;
+    });
 
     const filtered = rows.filter(function (r) {
       if (!r.id) return false;

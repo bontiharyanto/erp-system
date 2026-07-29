@@ -9,17 +9,46 @@
 
   <div class="flex-grow-1"></div>
 
-  <button
-    class="btn btn-link position-relative p-0 me-3"
-    id="erp-notifications-btn"
-    aria-label="Notifications"
-  >
-    <span class="material-icons">notifications</span>
-    <span
-      class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger d-none"
-      id="erp-notifications-count"
-    >0</span>
-  </button>
+  <!--
+    Notification bell — Bootstrap dropdown. The dropdown menu contents
+    are rendered by Notification.js on open + on hashchange, and the
+    unread badge is refreshed every 60s via polling.
+  -->
+  <div class="dropdown me-3">
+    <button
+      class="btn btn-link position-relative p-0"
+      id="erp-notifications-btn"
+      data-bs-toggle="dropdown"
+      data-bs-auto-close="outside"
+      aria-expanded="false"
+      aria-label="Notifications"
+    >
+      <span class="material-icons">notifications</span>
+      <span
+        class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger d-none"
+        id="erp-notifications-count"
+      >0</span>
+    </button>
+    <div
+      class="dropdown-menu dropdown-menu-end p-0 shadow"
+      id="erp-notifications-menu"
+      style="width: 380px; max-height: 480px; overflow: hidden;"
+      aria-labelledby="erp-notifications-btn"
+    >
+      <div class="d-flex align-items-center justify-content-between px-3 py-2 border-bottom">
+        <strong class="small text-uppercase text-muted">Notifications</strong>
+        <button type="button" class="btn btn-link btn-sm p-0" id="erp-notifications-mark-all">
+          Mark all read
+        </button>
+      </div>
+      <div id="erp-notifications-list" style="max-height: 380px; overflow-y: auto;">
+        <div class="text-muted text-center py-4 small">Loading…</div>
+      </div>
+      <div class="border-top text-center py-2">
+        <a href="#/approvals" class="small text-decoration-none">Open Approval Inbox</a>
+      </div>
+    </div>
+  </div>
 
   <div class="dropdown">
     <button
@@ -34,6 +63,11 @@
       <li>
         <a class="dropdown-item" href="#/profile">
           <span class="material-icons align-middle me-2">person</span>Profile
+        </a>
+      </li>
+      <li>
+        <a class="dropdown-item" href="#/preferences">
+          <span class="material-icons align-middle me-2">tune</span>Notification preferences
         </a>
       </li>
       <li>

@@ -1,0 +1,253 @@
+/**
+ * ReminderService — the daily "look at what's due soon" worker.
+ *
+ * Two responsibilities:
+ *   1. Milestone reminders — for every non-completed milestone whose
+ *      dueDate is at an offset in `Config.REMINDERS.MILESTONE_OFFSETS_DAYS`
+ *      (default: H-3, H-1, day-of, +1d overdue) fire a notification
+ *      to every active PM on the project.
+ *   2. Assignment-ending reminders — for every active assignment
+ *      whose endDate is at an offset in
+ *      `Config.REMINDERS.ASSIGNMENT_OFFSETS_DAYS` (default: 7d before
+ *      and day-of endDate) fire a notification to the assignee's
+ *      user (if they have a login) and to every project PM.
+ *
+ * Idempotency
+ *   The worker MUST be safe to re-run any number of times per day
+ *   (Apps Script sometimes fires the same trigger twice in a row).
+ *   For each (recipient × subject × dayBucket) we skip emit if a
+ *   matching notification row already exists.
+ *
+ * Every emit path is via NotificationService, so user preferences
+ * automatically gate whether the reminder lands in-app / email.
+ */
+
+const ReminderService = (function () {
+
+  // -----------------------------------------------------------------
+  // Public entry
+  // -----------------------------------------------------------------
+
+  /**
+   * Runs both sweeps back-to-back and returns a summary object suitable
+   * for logging. Never throws — one broken subject shouldn't stop the
+   * others.
+   */
+  function runDailyReminders() {
+    const summary = {
+      startedAt: DateUtil.nowIso(),
+      milestones: { checked: 0, notified: 0, skipped: 0, errors: 0 },
+      assignments: { checked: 0, notified: 0, skipped: 0, errors: 0 },
+    };
+    try {
+      _runMilestoneSweep(summary.milestones);
+    } catch (e) {
+      summary.milestones.errors++;
+      console.warn('Milestone reminder sweep failed: ' + e.message);
+    }
+    try {
+      _runAssignmentSweep(summary.assignments);
+    } catch (e) {
+      summary.assignments.errors++;
+      console.warn('Assignment reminder sweep failed: ' + e.message);
+    }
+    summary.finishedAt = DateUtil.nowIso();
+    console.log('ReminderService: ' + JSON.stringify(summary));
+    return summary;
+  }
+
+  // -----------------------------------------------------------------
+  // Milestone sweep
+  // -----------------------------------------------------------------
+
+  function _runMilestoneSweep(stats) {
+    const offsets = (Config.REMINDERS && Config.REMINDERS.MILESTONE_OFFSETS_DAYS) || [3, 1, 0, -1];
+    const today = _today();
+    const milestones = MilestoneRepository.findAll().filter(function (m) {
+      return m.status !== MILESTONE_STATUS.COMPLETED && !m.isDeleted && m.dueDate;
+    });
+
+    // Pre-index projects and assignments so we don't refetch per row.
+    const projectsById = {};
+    ProjectRepository.findAll().forEach(function (p) { projectsById[p.id] = p; });
+    const assignmentsByProject = {};
+    AssignmentRepository.findAll().forEach(function (a) {
+      (assignmentsByProject[a.projectId] = assignmentsByProject[a.projectId] || []).push(a);
+    });
+    const usersByEmployee = _usersByEmployee();
+
+    milestones.forEach(function (m) {
+      stats.checked++;
+      const daysUntil = _daysBetween(today, _asDate(m.dueDate));
+      if (offsets.indexOf(daysUntil) === -1) return;
+
+      const project = projectsById[m.projectId];
+      // Recipients: every active PM on the project.
+      const pmUserIds = _pmUserIdsForProject(m.projectId,
+        assignmentsByProject[m.projectId] || [], usersByEmployee);
+      if (!pmUserIds.length) { stats.skipped++; return; }
+
+      const kind = daysUntil < 0 ? 'overdue' : 'upcoming';
+      const type = daysUntil < 0
+        ? NOTIFICATION_TYPE.MILESTONE_OVERDUE
+        : NOTIFICATION_TYPE.MILESTONE_UPCOMING;
+
+      const fresh = _filterFreshRecipients(pmUserIds, type, m.id, today);
+      if (!fresh.length) { stats.skipped++; return; }
+
+      NotificationService.emitMilestoneReminder(m, project, fresh, kind, _systemCtx());
+      stats.notified += fresh.length;
+    });
+  }
+
+  // -----------------------------------------------------------------
+  // Assignment sweep
+  // -----------------------------------------------------------------
+
+  function _runAssignmentSweep(stats) {
+    const offsets = (Config.REMINDERS && Config.REMINDERS.ASSIGNMENT_OFFSETS_DAYS) || [7, 0];
+    const today = _today();
+
+    const assignments = AssignmentRepository.findAll().filter(function (a) {
+      return a.assignmentStatus === ASSIGNMENT_STATUS.ACTIVE
+        && !a.isDeleted
+        && a.endDate;
+    });
+
+    const projectsById = {};
+    ProjectRepository.findAll().forEach(function (p) { projectsById[p.id] = p; });
+    const assignmentsByProject = {};
+    AssignmentRepository.findAll().forEach(function (a) {
+      (assignmentsByProject[a.projectId] = assignmentsByProject[a.projectId] || []).push(a);
+    });
+    const usersByEmployee = _usersByEmployee();
+
+    assignments.forEach(function (a) {
+      stats.checked++;
+      const daysUntil = _daysBetween(today, _asDate(a.endDate));
+      if (offsets.indexOf(daysUntil) === -1) return;
+
+      const project = projectsById[a.projectId];
+      // Recipients:
+      //   - the assignee (if they have a user account),
+      //   - and every active PM on the project (they oversee resourcing).
+      const recipients = {};
+      const assigneeUserId = usersByEmployee[a.employeeId];
+      if (assigneeUserId) recipients[assigneeUserId] = true;
+      _pmUserIdsForProject(a.projectId,
+        assignmentsByProject[a.projectId] || [],
+        usersByEmployee
+      ).forEach(function (uid) { recipients[uid] = true; });
+      const userIds = Object.keys(recipients);
+      if (!userIds.length) { stats.skipped++; return; }
+
+      const kind = daysUntil === 0 ? 'today' : 'soon';
+      const type = daysUntil === 0
+        ? NOTIFICATION_TYPE.ASSIGNMENT_ENDING_TODAY
+        : NOTIFICATION_TYPE.ASSIGNMENT_ENDING_SOON;
+
+      const fresh = _filterFreshRecipients(userIds, type, a.id, today);
+      if (!fresh.length) { stats.skipped++; return; }
+
+      NotificationService.emitAssignmentEndingReminder(a, project, fresh, kind, _systemCtx());
+      stats.notified += fresh.length;
+    });
+  }
+
+  // -----------------------------------------------------------------
+  // Helpers
+  // -----------------------------------------------------------------
+
+  /**
+   * Given a set of candidate user ids, filter down to those who don't
+   * already have a matching notification row for THIS subject today.
+   * Handles Apps Script's occasional double-fire on triggers.
+   */
+  function _filterFreshRecipients(userIds, type, relatedId, todayStr) {
+    return userIds.filter(function (uid) {
+      // A user might have opted out; the repo cache will still be
+      // fresh here. Skip the fetch if there's simply nothing there.
+      const existing = NotificationRepository.findByUser(uid);
+      if (!existing || !existing.length) return true;
+      const already = existing.some(function (n) {
+        return n.type === type
+          && n.relatedId === relatedId
+          && String(n.createdAt || '').substring(0, 10) === todayStr;
+      });
+      return !already;
+    });
+  }
+
+  function _pmUserIdsForProject(projectId, projectAssignments, usersByEmployee) {
+    const seen = {};
+    const out = [];
+    (projectAssignments || []).forEach(function (a) {
+      if (a.assignmentStatus !== ASSIGNMENT_STATUS.ACTIVE) return;
+      const isPm = a.role === ASSIGNMENT_ROLE.PROJECT_MANAGER
+                || a.role === ASSIGNMENT_ROLE.OPERATION_MANAGER;
+      if (!isPm) return;
+      const uid = usersByEmployee[a.employeeId];
+      if (!uid || seen[uid]) return;
+      seen[uid] = true;
+      out.push(uid);
+    });
+    return out;
+  }
+
+  function _usersByEmployee() {
+    const map = {};
+    UserRepository.findAll().forEach(function (u) {
+      if (u.employeeId
+        && u.status === USER_STATUS.ACTIVE
+        && !u.isDeleted) {
+        map[u.employeeId] = u.id;
+      }
+    });
+    return map;
+  }
+
+  function _asDate(iso) {
+    if (!iso) return null;
+    const t = Date.parse(iso);
+    if (isNaN(t)) return null;
+    return new Date(t);
+  }
+
+  function _today() {
+    const d = new Date();
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  }
+
+  function _daysBetween(fromDate, toDate) {
+    if (!fromDate || !toDate) return NaN;
+    // Anchor both dates to midnight so daylight-saving transitions
+    // don't shift the result by a day.
+    const a = new Date(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate());
+    const b = new Date(toDate.getFullYear(), toDate.getMonth(), toDate.getDate());
+    return Math.round((b.getTime() - a.getTime()) / 86400000);
+  }
+
+  function _systemCtx() {
+    return {
+      userId: 'system',
+      userLabel: 'ERP Reminders',
+      userEmail: Config.SUPPORT_EMAIL,
+      roleCode: 'SYSTEM',
+    };
+  }
+
+  return {
+    runDailyReminders: runDailyReminders,
+  };
+})();
+
+// Top-level wrapper so the "Run" dropdown in the Apps Script editor
+// can trigger the sweep manually. The scheduled trigger points here
+// too (via installNotificationTriggers). Wrapped in RequestCache.begin()
+// so the sweep — which scans milestones, assignments, users, and
+// notification history — reads each sheet from Google Sheets exactly
+// once instead of once per lookup.
+function runDailyReminders() {
+  RequestCache.begin();
+  return ReminderService.runDailyReminders();
+}
