@@ -1,0 +1,217 @@
+<script>
+  /**
+   * Notification Bell — self-contained module that owns:
+   *   - The unread-count badge next to the bell icon (polled every 60s
+   *     while the dropdown is closed; refreshed on route change).
+   *   - The dropdown list content (fetched on demand when the bell is
+   *     opened, so we don't waste an RPC per poll).
+   *   - Mark-as-read on click (one row → routes to its link; also
+   *     marks it and any siblings for that item as read).
+   *   - Mark-all-read button.
+   *
+   * Idempotent-safe: renders "nothing yet" when the API is unavailable
+   * (e.g. before the sheet has been migrated). Never crashes the shell.
+   */
+  (function () {
+    'use strict';
+    if (!window.ERP) return;
+
+    var POLL_MS = 60 * 1000;
+    var STATE = {
+      pollTimer: null,
+      lastUnread: 0,
+      isOpen: false,
+    };
+
+    // -----------------------------------------------------------------
+    // Icon + colour map for each notification type
+    // -----------------------------------------------------------------
+
+    var TYPE_META = {
+      ExpenseSubmitted:    { icon: 'send',          color: 'info'    },
+      ExpenseStepPending:  { icon: 'rule_folder',   color: 'info'    },
+      ExpenseApproved:     { icon: 'check_circle',  color: 'success' },
+      ExpenseRejected:     { icon: 'cancel',        color: 'danger'  },
+      ExpensePaid:         { icon: 'payments',      color: 'primary' },
+      BudgetSubmitted:     { icon: 'send',          color: 'info'    },
+      BudgetStepPending:   { icon: 'rule_folder',   color: 'info'    },
+      BudgetApproved:      { icon: 'check_circle',  color: 'success' },
+      BudgetRejected:      { icon: 'cancel',        color: 'danger'  },
+    };
+
+    // -----------------------------------------------------------------
+    // Public entry points
+    // -----------------------------------------------------------------
+
+    function refreshBadge() {
+      if (!ERP.session || !ERP.session.get()) return;
+      ERP.api('notification.unreadCount', {}).then(function (res) {
+        setBadge((res && res.count) || 0);
+      }).catch(function () { /* silent — bell just stays as-is */ });
+    }
+
+    function setBadge(count) {
+      STATE.lastUnread = count;
+      var badge = document.getElementById('erp-notifications-count');
+      if (!badge) return;
+      if (count > 0) {
+        badge.textContent = count > 99 ? '99+' : String(count);
+        badge.classList.remove('d-none');
+      } else {
+        badge.classList.add('d-none');
+      }
+    }
+
+    function startPolling() {
+      stopPolling();
+      refreshBadge();
+      STATE.pollTimer = window.setInterval(refreshBadge, POLL_MS);
+    }
+    function stopPolling() {
+      if (STATE.pollTimer) window.clearInterval(STATE.pollTimer);
+      STATE.pollTimer = null;
+    }
+
+    // -----------------------------------------------------------------
+    // Dropdown content
+    // -----------------------------------------------------------------
+
+    function loadListInto(host) {
+      host.innerHTML = '<div class="text-muted text-center py-4 small">Loading…</div>';
+      return ERP.api('notification.list', { limit: 20 }).then(function (res) {
+        renderList(host, (res && res.rows) || []);
+        setBadge((res && res.unreadCount) || 0);
+      }).catch(function (err) {
+        host.innerHTML = '<div class="text-muted text-center py-4 small">' +
+          'Could not load notifications' +
+          (err && err.message ? ' — ' + ERP.escapeHtml(err.message) : '') + '</div>';
+      });
+    }
+
+    function renderList(host, rows) {
+      if (!rows.length) {
+        host.innerHTML = '<div class="text-muted text-center py-4 small">' +
+          '<span class="material-icons d-block mb-2" style="font-size:32px;">notifications_off</span>' +
+          'You\'re all caught up.' +
+          '</div>';
+        return;
+      }
+      host.innerHTML = rows.map(renderRow).join('');
+      bindRowActions(host);
+    }
+
+    function renderRow(n) {
+      var meta = TYPE_META[n.type] || { icon: 'info', color: 'secondary' };
+      var unreadDot = n.isRead
+        ? ''
+        : '<span class="position-absolute top-50 end-0 translate-middle-y me-2 bg-primary rounded-circle" style="width:8px;height:8px;"></span>';
+
+      // Escaped body text; keep it short — dropdown is only 380px wide.
+      return '' +
+        '<a href="' + ERP.escapeHtml(n.link || '#/approvals') + '"' +
+          ' class="d-block text-decoration-none text-reset border-bottom position-relative erp-notif-row"' +
+          ' data-notif-id="' + ERP.escapeHtml(n.id) + '"' +
+          (n.isRead ? '' : ' data-unread="1"') + '>' +
+          '<div class="d-flex align-items-start p-3 gap-2' +
+            (n.isRead ? ' opacity-75' : ' bg-light-subtle') + '">' +
+            '<span class="material-icons text-' + meta.color + '" style="font-size:24px;">' +
+              ERP.escapeHtml(meta.icon) + '</span>' +
+            '<div class="flex-grow-1 pe-3" style="min-width:0;">' +
+              '<div class="small' + (n.isRead ? '' : ' fw-semibold') + '" style="line-height:1.3;">' +
+                ERP.escapeHtml(n.title || '') + '</div>' +
+              '<div class="text-muted small text-truncate-2 mt-1" style="line-height:1.3;">' +
+                ERP.escapeHtml(n.body || '') + '</div>' +
+              '<div class="text-muted small mt-1">' +
+                ERP.escapeHtml(n.relativeTime || '') + '</div>' +
+            '</div>' +
+          '</div>' +
+          unreadDot +
+        '</a>';
+    }
+
+    function bindRowActions(host) {
+      // Mark-as-read on click. The <a>'s href does the navigation; we
+      // just fire an async mark and let it settle.
+      host.querySelectorAll('.erp-notif-row').forEach(function (row) {
+        row.addEventListener('click', function () {
+          if (!row.getAttribute('data-unread')) return;
+          var id = row.getAttribute('data-notif-id');
+          if (!id) return;
+          // Optimistic UI — decrement badge immediately.
+          setBadge(Math.max(0, STATE.lastUnread - 1));
+          row.removeAttribute('data-unread');
+          ERP.api('notification.markRead', { id: id }).catch(function () {
+            // Rollback on failure.
+            row.setAttribute('data-unread', '1');
+            refreshBadge();
+          });
+        });
+      });
+    }
+
+    // -----------------------------------------------------------------
+    // Wiring
+    // -----------------------------------------------------------------
+
+    function bindOnce() {
+      var btn = document.getElementById('erp-notifications-btn');
+      var host = document.getElementById('erp-notifications-list');
+      var markAll = document.getElementById('erp-notifications-mark-all');
+      if (!btn || !host) return;
+
+      // Bootstrap fires "show.bs.dropdown" when the user clicks the button.
+      // Refresh the list every time it opens so the content is fresh.
+      btn.addEventListener('shown.bs.dropdown', function () {
+        STATE.isOpen = true;
+        loadListInto(host);
+      });
+      btn.addEventListener('hidden.bs.dropdown', function () {
+        STATE.isOpen = false;
+      });
+
+      if (markAll) {
+        markAll.addEventListener('click', function () {
+          ERP.api('notification.markAllRead', {}).then(function () {
+            setBadge(0);
+            // Refresh the list so the visual "unread" styling disappears.
+            loadListInto(host);
+          }).catch(function () { /* silent */ });
+        });
+      }
+    }
+
+    // -----------------------------------------------------------------
+    // Bootstrap — attach when the shell is ready
+    // -----------------------------------------------------------------
+
+    ERP.notifications = {
+      refreshBadge: refreshBadge,
+      startPolling: startPolling,
+      stopPolling: stopPolling,
+    };
+
+    // Poll starts on load if authenticated; re-checks on hashchange
+    // (which fires on login/logout as we redirect to a new route).
+    window.addEventListener('load', function () {
+      window.setTimeout(function () {
+        bindOnce();
+        startPolling();
+      }, 300);
+    });
+    window.addEventListener('hashchange', function () {
+      window.setTimeout(refreshBadge, 200);
+    });
+  })();
+</script>
+<style>
+  /* Two-line truncation used for the notification body preview. */
+  .text-truncate-2 {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .erp-notif-row:hover {
+    background: rgba(13, 110, 253, 0.04);
+  }
+</style>

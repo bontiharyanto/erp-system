@@ -936,6 +936,119 @@ const SeedDemoData = (function () {
       '; realized applied=' + realized);
   }
 
+  // ---------- Notifications ----------
+
+  /**
+   * Seeds a small, representative set of notifications so the Bell has
+   * content on first load. Uses whichever demo user is available:
+   *   - Prefers the default admin.
+   *   - Falls back to any active user if the admin isn't seeded yet.
+   *
+   * Idempotent: if the user already has any notifications rows, this
+   * function is a no-op. Won't double-seed on repeated runs.
+   */
+  function seedNotifications() {
+    console.log('--- Seeding notifications ---');
+    try {
+      OnInstall.migrateNotifications();
+    } catch (e) {
+      console.warn('Notifications migration failed: ' + String(e && e.message || e));
+    }
+
+    // Pick a target user. The demo notifications go to whoever most
+    // resembles a "director" so all the Bell states are visible with a
+    // single login (approve/reject/pay all trigger notifications to the
+    // requester, whereas step-pending targets approvers — the admin
+    // usually plays both roles in the demo).
+    let user = UserRepository.findByEmail(Config.SUPPORT_EMAIL);
+    if (!user) {
+      const all = UserRepository.findAll();
+      user = all.find(function (u) { return u.status === USER_STATUS.ACTIVE; });
+    }
+    if (!user) {
+      console.warn('No user available to seed notifications for.');
+      return;
+    }
+
+    const existing = NotificationRepository.findByUser(user.id);
+    if (existing && existing.length) {
+      console.log('  Notifications already seeded for ' + user.email + ' (' +
+        existing.length + ' rows). Skipping.');
+      return;
+    }
+
+    // Try to reference a real expense + budget so the deep-links work.
+    const anyExpense = ExpenseRepository.findAll()[0];
+    const anyBudget = BudgetRepository.findAll()[0];
+    const expenseLink = anyExpense ? '#/expenses/' + anyExpense.id : '#/expenses';
+    const budgetLink = anyBudget ? '#/budgets/' + anyBudget.id : '#/budgets';
+    const expNumber = anyExpense ? anyExpense.expenseNumber : 'EXP-2026-0001';
+    const budYear = anyBudget ? anyBudget.fiscalYear : 2026;
+
+    const now = Date.now();
+    const iso = function (offsetMs) {
+      return new Date(now + offsetMs).toISOString();
+    };
+
+    const samples = [
+      { minutesAgo: 8, category: NOTIFICATION_CATEGORY.APPROVAL,
+        type: NOTIFICATION_TYPE.EXPENSE_STEP_PENDING,
+        title: 'Expense awaiting your approval',
+        body: expNumber + ' (IDR 45,000,000) needs Finance approval. Step 2 of 2.',
+        link: expenseLink, relatedType: 'expense',
+        relatedId: anyExpense ? anyExpense.id : '', isRead: false },
+      { minutesAgo: 42, category: NOTIFICATION_CATEGORY.BUDGET,
+        type: NOTIFICATION_TYPE.BUDGET_STEP_PENDING,
+        title: 'Budget awaiting your approval',
+        body: 'Budget FY ' + budYear + ' (IDR 2,500,000,000) needs Director approval.',
+        link: budgetLink, relatedType: 'budget',
+        relatedId: anyBudget ? anyBudget.id : '', isRead: false },
+      { minutesAgo: 90, category: NOTIFICATION_CATEGORY.APPROVAL,
+        type: NOTIFICATION_TYPE.EXPENSE_APPROVED,
+        title: 'Your expense was approved',
+        body: expNumber + ' is fully approved and ready for payment by Finance.',
+        link: expenseLink, relatedType: 'expense',
+        relatedId: anyExpense ? anyExpense.id : '', isRead: false },
+      { minutesAgo: 3 * 60, category: NOTIFICATION_CATEGORY.APPROVAL,
+        type: NOTIFICATION_TYPE.EXPENSE_PAID,
+        title: 'Expense marked as paid',
+        body: 'EXP-2026-0012 (IDR 12,500,000) was marked paid by Finance — ref: TRF-20260728-004.',
+        link: '#/expenses', relatedType: 'expense', relatedId: '', isRead: true },
+      { minutesAgo: 26 * 60, category: NOTIFICATION_CATEGORY.APPROVAL,
+        type: NOTIFICATION_TYPE.EXPENSE_REJECTED,
+        title: 'Your expense was rejected',
+        body: 'EXP-2026-0007 was rejected by Finance. Reason: Missing receipt scan. You can revise and re-submit.',
+        link: '#/expenses', relatedType: 'expense', relatedId: '', isRead: true },
+    ];
+
+    LockHelper.withLock(function () {
+      const rows = samples.map(function (s) {
+        return {
+          userId: user.id,
+          category: s.category,
+          type: s.type,
+          title: s.title,
+          body: s.body,
+          link: s.link,
+          relatedType: s.relatedType,
+          relatedId: s.relatedId,
+          isRead: s.isRead,
+          readAt: s.isRead ? iso(-(s.minutesAgo - 5) * 60000) : '',
+          emailStatus: '',
+        };
+      });
+      const inserted = NotificationRepository.insertMany(rows, SYSTEM_CTX);
+      // Back-date createdAt so the "5m ago / 3h ago" labels look real.
+      // NotificationRepository writes with the current now, so we patch
+      // via a direct sheet update using base.update.
+      inserted.forEach(function (r, idx) {
+        const backdated = iso(-samples[idx].minutesAgo * 60000);
+        NotificationRepository.update(r.id, { createdAt: backdated }, SYSTEM_CTX);
+      });
+      console.log('  Seeded ' + inserted.length + ' notifications for ' + user.email + '.');
+    });
+  }
+
   function seedAll() {
     console.log('==========================================================');
     console.log('DEMO DATA SEED — begin');
@@ -946,6 +1059,7 @@ const SeedDemoData = (function () {
     seedAssignments();
     seedBudgets();
     seedExpenses();
+    seedNotifications();
     console.log('==========================================================');
     console.log('DEMO DATA SEED — complete.');
     console.log('Log in as ' + Config.SUPPORT_EMAIL + ' and open #/assignments.');
@@ -959,6 +1073,7 @@ const SeedDemoData = (function () {
     seedAssignments: seedAssignments,
     seedBudgets: seedBudgets,
     seedExpenses: seedExpenses,
+    seedNotifications: seedNotifications,
     seedAll: seedAll,
   };
 })();
@@ -993,4 +1108,8 @@ function seedDemoBudgets() {
 
 function seedDemoExpenses() {
   return SeedDemoData.seedExpenses();
+}
+
+function seedDemoNotifications() {
+  return SeedDemoData.seedNotifications();
 }

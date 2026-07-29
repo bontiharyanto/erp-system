@@ -127,6 +127,33 @@ const NOTIFICATION_CATEGORY = Object.freeze({
   SYSTEM: 'System',
 });
 
+/**
+ * Fine-grained notification subtype. Drives the icon + accent colour
+ * in the Bell dropdown and, in Phase 1f-β2, the email template.
+ * Category tells you WHICH area of the app; type tells you WHAT happened.
+ */
+const NOTIFICATION_TYPE = Object.freeze({
+  // Approvals — expenses
+  EXPENSE_SUBMITTED: 'ExpenseSubmitted',
+  EXPENSE_STEP_PENDING: 'ExpenseStepPending',
+  EXPENSE_APPROVED: 'ExpenseApproved',
+  EXPENSE_REJECTED: 'ExpenseRejected',
+  EXPENSE_PAID: 'ExpensePaid',
+  // Approvals — budgets
+  BUDGET_SUBMITTED: 'BudgetSubmitted',
+  BUDGET_STEP_PENDING: 'BudgetStepPending',
+  BUDGET_APPROVED: 'BudgetApproved',
+  BUDGET_REJECTED: 'BudgetRejected',
+});
+
+/** Delivery status for the email side-channel (β2). */
+const NOTIFICATION_EMAIL_STATUS = Object.freeze({
+  DISABLED: '',        // user opted out or emails not enabled for this category
+  PENDING: 'pending',  // queued; waiting for the hourly worker
+  SENT: 'sent',
+  FAILED: 'failed',    // final failure after retries exhausted
+});
+
 const AUDIT_ACTION = Object.freeze({
   CREATE: 'CREATE',
   UPDATE: 'UPDATE',
@@ -174,6 +201,8 @@ const ENUMS = Object.freeze({
   PAYMENT_METHOD,
   ISSUE_STATUS,
   NOTIFICATION_CATEGORY,
+  NOTIFICATION_TYPE,
+  NOTIFICATION_EMAIL_STATUS,
   AUDIT_ACTION,
   AUDIT_MODULE,
 });
