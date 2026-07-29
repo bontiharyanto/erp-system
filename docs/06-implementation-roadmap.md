@@ -584,14 +584,37 @@ Tasks:
       cache hit vs miss, findByUser for notifications). Traceable by
       the `PERF-BENCH` marker so cleanup is safe.
 
-##### 12.9.β Phase 1g-β — Docs, E2E checklist, security audit (upcoming)
+##### 12.9.β Phase 1g-β — Docs, E2E checklist, security audit
+
+Sliced into two PRs so the audit + E2E checklist ship first (reviewable and
+actionable), followed by the user-facing manual + UAT template.
+
+###### 12.9.β1 Phase 1g-β1 — E2E checklist + security self-audit ✅ DONE
+
+Deliverables:
+- `docs/07-e2e-test-checklist.md` — sectioned manual test walkthrough
+  covering pre-flight, auth (login/lockout/change/reset/session), master data,
+  employee, client/project/milestone, assignment, budget (planning + threshold
+  chain + grandfathering), expense (draft/attachments/thresholds/overspend/
+  payment/reject), approval inbox, all 4 role dashboards, notifications
+  (bell/email/reminders/preferences), backup + perf, cross-cutting UX, and a
+  regression sign-off matrix. `🔒` marks P0 blockers, `⚠️` marks soft-warning
+  surfaces.
+- `docs/08-security-self-audit.md` — structured checklist mapped to every
+  control in doc 05 § 10, with real code evidence (file + line) per row.
+  Result: 42 PASS, 9 PARTIAL, 1 FAIL, 4 N/A. Zero ship-blockers.
+  Two P1 items surfaced to fix before external users:
+  (a) Drive MIME allow-list on receipt upload,
+  (b) Audit-log every `PERMISSION_DENIED` centrally in Router.api.
+  Four P2 items filed for Phase 2 kickoff.
+
+###### 12.9.β2 Phase 1g-β2 — User manual + responsive checklist + UAT (upcoming)
 
 Tasks:
-- [ ] End-to-end test scenarios (manual checklist)
-- [ ] Security review self-audit (per doc 05)
-- [ ] Documentation: user manual per role (Google Doc)
-- [ ] Responsive test (mobile, tablet) — checklist
-- [ ] UAT dengan 2-3 real user, gather feedback, iterate
+- [ ] User manual per role (Markdown, `docs/09-user-manual.md`)
+- [ ] Responsive test checklist (mobile + tablet, `docs/07` appendix or new file)
+- [ ] UAT template — feedback form + tracking spreadsheet outline
+- [ ] Optional: address the two P1 items from the security audit
 
 ### 12.10 Phase 2 — Nice-to-Have (Weeks 15–20)
 
