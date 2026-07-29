@@ -376,16 +376,23 @@
       }
     }
 
+    /**
+     * Renders a compact table with an auto-numbered "No." column at
+     * the leading edge. Matches Indonesian ERP/report conventions
+     * where every table gets a row index. Column is narrow, muted,
+     * right-aligned, and adds a subtle trailing separator so the
+     * numbering never distracts from the data.
+     */
     function baseTable(headers, rows) {
+      var head = '<th style="width:40px;" class="text-muted text-end small">No.</th>' +
+        headers.map(function (h) { return '<th>' + ERP.escapeHtml(h) + '</th>'; }).join('');
+      var body = rows.map(function (r, i) {
+        var idxCell = '<td class="text-muted text-end small">' + (i + 1) + '.</td>';
+        return '<tr>' + idxCell + r.map(function (c) { return '<td>' + c + '</td>'; }).join('') + '</tr>';
+      }).join('');
       return '<table class="table table-sm mb-0 align-middle">' +
-        '<thead class="table-light"><tr>' +
-          headers.map(function (h) { return '<th>' + ERP.escapeHtml(h) + '</th>'; }).join('') +
-        '</tr></thead>' +
-        '<tbody>' +
-          rows.map(function (r) {
-            return '<tr>' + r.map(function (c) { return '<td>' + c + '</td>'; }).join('') + '</tr>';
-          }).join('') +
-        '</tbody>' +
+        '<thead class="table-light"><tr>' + head + '</tr></thead>' +
+        '<tbody>' + body + '</tbody>' +
       '</table>';
     }
 
