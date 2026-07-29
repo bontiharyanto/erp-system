@@ -65,6 +65,17 @@ const Config = Object.freeze({
     REQUIRE_SYMBOL: true,
   },
 
+  /**
+   * Staffing policy — which assignment roles are allowed to be on more
+   * than one active project at the same time. Everyone else triggers a
+   * soft warning (SINGLE_PROJECT_VIOLATION) when they're double-booked,
+   * so the user can either back out or knowingly override.
+   *
+   * Kept in sync with ASSIGNMENT_ROLE (Enums.gs). Values must match
+   * enum values verbatim.
+   */
+  MULTI_PROJECT_ROLES: ['ProjectManager', 'OperationManager'],
+
   /** Notification retention (days). */
   NOTIFICATION_RETENTION_DAYS: 90,
 

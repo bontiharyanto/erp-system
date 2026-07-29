@@ -220,4 +220,32 @@ In the Apps Script editor, **Deploy → Manage deployments → Edit → Version 
   - **Clients**: table with search + industry filter, create/edit modal, per-row deactivate. Project counts shown inline.
   - **Projects (list)**: table with search + client / status / priority / type filters, progress bar per row, deep link to detail
   - **Projects (form)**: 3-step wizard (Info → Timeline & budget → Milestones), inline milestone editor with weight, validation errors jump you back to the offending step
-  - **Projects (detail)**: header cards (progress / timeline / contract value), status dropdown, tabbed body (Overview + Milestones; Team / Budget / Expenses stubs enabled in later phases), inline "Complete milestone" action
+  - **Projects (detail)**: header cards (progress / timeline / contract value), status dropdown, tabbed body (Overview + Milestones; Team enabled in Phase 1d; Budget / Expenses in Phase 1e), inline "Complete milestone" action
+
+## What ships in Phase 1d
+
+**⭐ Core requirement — many-to-many multi-role assignments**
+
+- Repositories: `AssignmentRepository` — separate caches for `byProject`, `byEmployee`, and `byId`; plus `findActiveInRange(from, to)` used by both the overlap-warning path and the workload report
+- Services: `AssignmentService` — `list / get / create / createBulk / update / cancel / complete / workloadReport`
+- Validators: `AssignmentValidator` — hard rules (FK ids, allocation 0–100, valid role/status enums, `endDate ≥ startDate`)
+- Controllers: `AssignmentController` — 8 RPC routes under `assignment.*`
+- **Soft warnings** (non-blocking, surfaced in `response.meta.warnings`):
+  - `ALLOCATION_OVER_100` — employee already at N% during the window; adding this pushes them over 100%
+  - `DUPLICATE_ROLE` — same employee already has an active assignment on this project + role in the same window
+  - `OUTSIDE_PROJECT_WINDOW` — assignment dates fall outside the parent project's dates
+  - `SINGLE_PROJECT_VIOLATION` — role is not in `Config.MULTI_PROJECT_ROLES` (default: `ProjectManager`, `OperationManager`) and the employee already has an active assignment on another project in the overlap window; matches "1 project at a time for line staff" — transfers stay explicit (complete/cancel the old assignment, then create the new one)
+- **Historical assignments preserved**: `assignment.cancel` is a status transition to `Cancelled`, not a soft delete. The row stays visible under the "History" section on the employee timeline and the "Cancelled" filter on the by-project view. `assignment.complete` behaves the same way for the `Completed` status.
+- **Bulk create**: staff a whole team on a project in one lock window — one shared role/allocation/date range applied to N selected employees; per-employee warnings are returned in a keyed map so the UI can show a per-row summary.
+- **Audit log with field diff**: `AuditService.log` records both `oldValue` and `newValue` on update plus a computed `diff`, so anyone reading the AuditLogs sheet can reconstruct exactly which columns changed and when.
+- **Referential integrity**: both `projectId` and `employeeId` are checked for existence before insert. Deletion of either side is *not* cascaded; assignments outlive their parents so the audit trail survives.
+- UI pages:
+  - **Assignments** — three-tab dashboard:
+    - **By project**: pick a project, see its team grouped by role with active-allocation per group; row actions for edit/complete/cancel; "Add team" opens bulk mode
+    - **By employee**: pick an employee, see all assignments split into Active + History with a total-allocation banner (turns red when over 100%)
+    - **Workload**: date-range picker (default: current month); table sorted by total active allocation desc, with a red flag on anyone > 100%
+  - **AssignmentForm modal** (mounted at AppShell level so it's reachable from any view): three modes — single create, single edit, bulk create with a searchable employee checklist
+  - **Project Detail → Team tab** (replaces the Phase 1c placeholder): read-only grouped view + "Add team" (bulk modal) + "Manage" link that jumps to the Assignments page pre-focused on the project
+  - **Employee Detail** (was deferred from Phase 1b): Profile + Assignments tabs, active-allocation stat card that flags over-allocation, and a "Manage" link into the Assignments page pre-focused on the employee
+- **List perf**: repository caches by-project and by-employee separately, invalidated on every write; the workload report loops all active assignments in the window exactly once and pre-indexes employees by id.
+- **Deferred to Phase 1f**: in-app notifications on assignment create/update/cancel — the audit-log entries are captured now so the notification bell can back-fill from history when it lands.

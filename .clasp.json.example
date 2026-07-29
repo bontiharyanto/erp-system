@@ -31,6 +31,7 @@
     "src/03-repositories/ClientRepository.gs",
     "src/03-repositories/ProjectRepository.gs",
     "src/03-repositories/MilestoneRepository.gs",
+    "src/03-repositories/AssignmentRepository.gs",
     "src/04-services/AuditService.gs",
     "src/04-services/PermissionService.gs",
     "src/04-services/EmailService.gs",
@@ -41,16 +42,20 @@
     "src/04-services/ClientService.gs",
     "src/04-services/ProjectService.gs",
     "src/04-services/MilestoneService.gs",
+    "src/04-services/AssignmentService.gs",
     "src/05-validators/AuthValidator.gs",
     "src/05-validators/MasterDataValidator.gs",
     "src/05-validators/EmployeeValidator.gs",
     "src/05-validators/ClientValidator.gs",
     "src/05-validators/ProjectValidator.gs",
+    "src/05-validators/AssignmentValidator.gs",
     "src/06-controllers/AuthController.gs",
     "src/06-controllers/MasterDataController.gs",
     "src/06-controllers/EmployeeController.gs",
     "src/06-controllers/ClientController.gs",
     "src/06-controllers/ProjectController.gs",
-    "src/07-triggers/OnInstall.gs"
+    "src/06-controllers/AssignmentController.gs",
+    "src/07-triggers/OnInstall.gs",
+    "src/07-triggers/SeedDemoData.gs"
   ]
 }

@@ -595,8 +595,22 @@
           var name = tab.getAttribute('data-tab');
           tabs.forEach(function (t) { t.classList.toggle('active', t === tab); });
           panels.forEach(function (p) { p.hidden = p.getAttribute('data-tab-panel') !== name; });
+          if (name === 'team') loadTeamTab(project);
         });
       });
+
+      // Team tab affordances (Manage → assignments page, Add → modal via ERP.Assignments).
+      var manageLink = document.getElementById('erp-prj-detail-team-manage-link');
+      if (manageLink) manageLink.href = '#/assignments/project/' + project.id;
+      var addBtn = document.getElementById('erp-prj-detail-team-add');
+      if (addBtn) {
+        addBtn.addEventListener('click', function () {
+          if (!ERP.Assignments) return;
+          ERP.Assignments.openBulkForProject(project.id, function () {
+            loadTeamTab(project);
+          });
+        });
+      }
 
       // Status change
       document.querySelectorAll('#erp-prj-detail-status-menu [data-status]').forEach(function (btn) {
@@ -618,6 +632,9 @@
         openFormModal(project);
       });
 
+      // Preload team so the tab badge shows the real count on first render.
+      loadTeamTab(project);
+
       // Milestone actions
       document.getElementById('erp-prj-detail-ms-new').addEventListener('click', function () {
         openMilestoneModal(null, project.id);
@@ -630,6 +647,17 @@
         var id = tr.getAttribute('data-ms-id');
         var action = btn.getAttribute('data-ms-action');
         handleMilestoneAction(action, id, project);
+      });
+    }
+
+    function loadTeamTab(project) {
+      if (!ERP.Assignments) return;
+      var container = document.getElementById('erp-prj-detail-team-container');
+      var count = document.getElementById('erp-prj-detail-team-count');
+      ERP.Assignments.renderForProject(container, project.id, {
+        onChange: function () { loadTeamTab(project); },
+      }).then(function (rows) {
+        if (count) count.textContent = Array.isArray(rows) ? rows.length : 0;
       });
     }
 
