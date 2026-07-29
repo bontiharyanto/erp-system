@@ -117,6 +117,28 @@ const Config = Object.freeze({
   },
 
   /**
+   * Expense-attachment limits (Doc 05 §10.3, audit control 10.3.6).
+   *
+   * `MAX_ATTACHMENT_BYTES` — server-side cap enforced by ExpenseValidator
+   *   for each individual receipt in the attachments[] array. Real-world
+   *   receipts: photo (~2–8 MB), multi-page scanned PDF (up to ~20 MB).
+   *   Default 25 MB gives comfortable headroom without inviting abuse.
+   * `MAX_UPLOAD_PAYLOAD_BYTES` — cap on the base64-encoded upload payload
+   *   accepted by ExpenseController.attachReceipt (base64 is ~1.33× the
+   *   raw file size). Should be at least ⌈MAX_ATTACHMENT_BYTES × 1.33⌉.
+   * `MAX_ATTACHMENTS_PER_EXPENSE` — number of separate receipt files
+   *   allowed per expense.
+   *
+   * Operators can lower these to comply with a stricter policy; raising
+   * them requires an explicit doc-05 update.
+   */
+  EXPENSE: {
+    MAX_ATTACHMENT_BYTES: 25 * 1024 * 1024,       // 25 MB
+    MAX_UPLOAD_PAYLOAD_BYTES: 34 * 1024 * 1024,   // ~25 MB × 1.33 (base64)
+    MAX_ATTACHMENTS_PER_EXPENSE: 20,
+  },
+
+  /**
    * Daily backup policy — Phase 1g-α.
    *
    * `runDailyBackup()` copies the primary spreadsheet into a "Backups"

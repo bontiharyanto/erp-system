@@ -83,6 +83,7 @@
     "src/07-triggers/OnInstall.gs",
     "src/07-triggers/SeedDemoData.gs",
     "src/07-triggers/BackupService.gs",
-    "src/07-triggers/PerfBenchmark.gs"
+    "src/07-triggers/PerfBenchmark.gs",
+    "src/07-triggers/DeploymentVerify.gs"
   ]
 }

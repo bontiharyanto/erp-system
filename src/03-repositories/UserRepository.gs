@@ -75,7 +75,41 @@ const UserRepository = (function () {
     const result = base.update(id, patch, ctx);
     invalidateCaches(result.newRecord);
     invalidateCaches(result.oldRecord);
+    // Security control 10.1.9 — any role change (new permission surface)
+    // or status transition into Locked/Inactive (admin-boot / auto-lockout)
+    // MUST invalidate live sessions so the new posture takes effect
+    // immediately instead of at session expiry (up to 8 h later).
+    _purgeSessionsIfSecurityRelevant(id, result.oldRecord, result.newRecord);
     return result;
+  }
+
+  function _purgeSessionsIfSecurityRelevant(id, oldRecord, newRecord) {
+    if (!oldRecord || !newRecord) return;
+    const roleChanged = oldRecord.roleId !== newRecord.roleId;
+    const statusChanged = oldRecord.status !== newRecord.status;
+    const becameInactive =
+      statusChanged &&
+      (newRecord.status === USER_STATUS.LOCKED ||
+        newRecord.status === USER_STATUS.INACTIVE);
+    if (!roleChanged && !becameInactive) return;
+    try {
+      SessionStore.destroyForUser(id);
+      Log.info('user.sessions_purged', {
+        userId: id,
+        reason: roleChanged ? 'role_change' : 'status_change',
+        oldRole: oldRecord.roleId,
+        newRole: newRecord.roleId,
+        oldStatus: oldRecord.status,
+        newStatus: newRecord.status,
+      });
+    } catch (e) {
+      // Never let a session-purge failure block the actual update; the
+      // sessions will still expire on their own timer.
+      Log.warn('user.session_purge_failed', {
+        userId: id,
+        err: String(e),
+      });
+    }
   }
 
   function recordSuccessfulLogin(id, ctx) {

@@ -171,7 +171,7 @@ Scope:
 - **All server input** melewati Validator sebelum service
 - **HTML escape** semua text yang di-render di UI menggunakan `<?= ... ?>` (Apps Script auto-escape) — JANGAN pakai `<?!= ... ?>` kecuali untuk content trusted
 - **SQL/Sheet injection**: N/A karena API Sheets sudah aman (bukan text-based query). Tapi hindari passing user input ke `Range.setFormula()`
-- **Drive file upload**: batasi tipe file (image/*, application/pdf), max 10 MB
+- **Drive file upload**: MIME allow-list (`application/pdf` + `image/*`) enforced by `ExpenseValidator._mimeRule()`; size caps configurable via `Config.EXPENSE` — defaults 25 MB per attachment, ~34 MB per base64 upload payload, 20 attachments per expense. Operators can lower these; raising them requires updating this doc.
 - **XSS defense**: Content Security Policy via meta tag (limited di Apps Script sandbox, but set what we can)
 
 ### 10.4 Sensitive Data Handling

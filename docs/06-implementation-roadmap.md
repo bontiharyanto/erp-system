@@ -584,26 +584,107 @@ Tasks:
       cache hit vs miss, findByUser for notifications). Traceable by
       the `PERF-BENCH` marker so cleanup is safe.
 
-##### 12.9.β Phase 1g-β — Docs, E2E checklist, security audit (upcoming)
+##### 12.9.β Phase 1g-β — Docs, E2E checklist, security audit
 
-Tasks:
-- [ ] End-to-end test scenarios (manual checklist)
-- [ ] Security review self-audit (per doc 05)
-- [ ] Documentation: user manual per role (Google Doc)
-- [ ] Responsive test (mobile, tablet) — checklist
-- [ ] UAT dengan 2-3 real user, gather feedback, iterate
+Sliced into two PRs so the audit + E2E checklist ship first (reviewable and
+actionable), followed by the user-facing manual + UAT template.
+
+###### 12.9.β1 Phase 1g-β1 — E2E checklist + security self-audit ✅ DONE
+
+Deliverables:
+- `docs/07-e2e-test-checklist.md` — sectioned manual test walkthrough
+  covering pre-flight, auth (login/lockout/change/reset/session), master data,
+  employee, client/project/milestone, assignment, budget (planning + threshold
+  chain + grandfathering), expense (draft/attachments/thresholds/overspend/
+  payment/reject), approval inbox, all 4 role dashboards, notifications
+  (bell/email/reminders/preferences), backup + perf, cross-cutting UX, and a
+  regression sign-off matrix. `🔒` marks P0 blockers, `⚠️` marks soft-warning
+  surfaces.
+- `docs/08-security-self-audit.md` — structured checklist mapped to every
+  control in doc 05 § 10, with real code evidence (file + line) per row.
+  Result: 42 PASS, 9 PARTIAL, 1 FAIL, 4 N/A. Zero ship-blockers.
+  Two P1 items surfaced to fix before external users:
+  (a) Drive MIME allow-list on receipt upload,
+  (b) Audit-log every `PERMISSION_DENIED` centrally in Router.api.
+  Four P2 items filed for Phase 2 kickoff.
+
+###### 12.9.β2 Phase 1g-β2 — User manual + responsive checklist + UAT + P1 fixes ✅ DONE
+
+Deliverables:
+- `docs/09-user-manual.md` — sectioned per-role manual (Common concepts,
+  Admin, Director, PM, Finance, Employee, Troubleshooting/FAQ). Walks
+  through provisioning, dashboards, approval flows, expense submission,
+  reminders, and edge cases. Uses the LA ITPS branding and the current
+  support email.
+- `docs/07` §13 — Responsive & cross-device checklist (viewport matrix
+  Mobile-S through Desktop-L, layout + interaction sub-tables, known
+  Apps Script HtmlService limits). Sign-off matrix row added.
+- `docs/10-uat-template.md` — UAT plan-on-one-page, participant roster,
+  top-8 dry-run scripts per role (Director/PM/Finance/Employee),
+  structured feedback form (Q1–Q8 + open-ended + NPS), bug/issue log
+  schema, tracking spreadsheet schema (Roster / Feedback / Bugs /
+  Metrics tabs), retro agenda, and post-UAT sign-off gate.
+- **P1 security-audit fixes** (folded in per user's decision):
+  - `10.3.7` — `ExpenseValidator._mimeRule()` gates attachments to
+    `application/pdf` + `image/*` on both list-based and single-upload
+    paths.
+  - `10.5.3` — `Router._auditPermissionDeniedSafe()` centrally audits
+    every `PERMISSION_DENIED` in the RPC catch-block; wrapped so audit
+    failure never masks the real 4xx to the client.
+  - `10.4.4` re-verified as PASS (auto-mask was already in place via
+    `AuditService.SENSITIVE_KEYS`; original audit was overcautious).
+- `docs/08` updated: final tally **45 PASS / 7 PARTIAL / 0 FAIL / 4 N/A**.
+  Zero ship-blockers; three P2 items filed for Phase 2 kickoff.
+
+Phase 1 is now MVP-complete: install, seed, auth+RBAC, employee, client,
+project + milestones, assignment engine, budget + expense with dynamic
+approval-chain thresholds, role-aware dashboards, in-app + email
+notifications + preferences + reminders, daily backup, performance
+harness, UX polish, and a full documentation set covering setup, E2E
+tests, security audit, user manual, and UAT template.
 
 ### 12.10 Phase 2 — Nice-to-Have (Weeks 15–20)
 
-Prioritas urutan implementasi:
-1. Project Issues (issue register, escalation, resolution tracking)
-2. Petty Cash formal workflow (terpisah dari Expense)
-3. Budget Request formal workflow
-4. Reports export (PDF via HtmlService → Blob, XLSX via Sheets copy)
-5. Advanced Filter builder
-6. Bulk import CSV
-7. Google Calendar sync milestone
-8. Dark mode
+Sliced one-PR-per-feature to keep review focused. Phase 2a is a
+housekeeping warmup that closes the three P2 items left over from the
+Phase 1 security audit; Phase 2b onward each add a nice-to-have feature.
+
+##### 12.10.a Phase 2a — Audit-backlog housekeeping ✅ DONE
+
+Deliverables:
+- **10.1.9 — Session purge on role/status change.** `UserRepository.update()`
+  diffs `roleId` and `status` between old/new records; on `roleId` change
+  or a transition into `Locked` / `Inactive` it calls
+  `SessionStore.destroyForUser(id)` and logs `user.sessions_purged`. All
+  User mutation paths funnel through this method so it's a single
+  choke-point.
+- **10.3.6 — Reconcile Drive upload size caps.** New `Config.EXPENSE`
+  block: `MAX_ATTACHMENT_BYTES = 25 MB`, `MAX_UPLOAD_PAYLOAD_BYTES ≈ 34 MB`,
+  `MAX_ATTACHMENTS_PER_EXPENSE = 20`. `ExpenseValidator` reads from
+  Config; Doc 05 § 10.3 updated to match with reasoning documented.
+- **10.7.4 — `verifyDeployment()` helper.** New
+  `src/07-triggers/DeploymentVerify.gs` runs 6 checks: spreadsheet
+  openable, Drive root openable, Drive share scope safe (fails
+  `ANYONE`/`ANYONE_WITH_LINK`), `PASSWORD_PEPPER` set and long enough,
+  all expected triggers installed, `ENV` script property set. Prints a
+  human-readable checklist and returns a machine-readable envelope so a
+  release script can gate on `result.ok`.
+
+Audit tally after 2a: **48 PASS / 4 PARTIAL / 0 FAIL / 4 N/A** — all
+remaining PARTIAL items are operational (no code work outstanding).
+
+##### 12.10.b Phase 2b — Project Issues (upcoming)
+
+Prioritas urutan implementasi (remaining features, one PR each):
+
+1. **Phase 2b — Project Issues** (issue register, escalation, resolution tracking) — up next
+2. **Phase 2c — Petty Cash** formal workflow (separate from Expense)
+3. **Phase 2d — Budget Request** formal workflow
+4. **Phase 2e — Reports export** (PDF via HtmlService → Blob, XLSX via Sheets copy)
+5. **Phase 2f — Advanced Filter builder**
+6. **Phase 2g — Bulk import CSV**
+7. **Phase 2h — Google Calendar sync** for milestones
+8. **Phase 2i — Dark mode**
 
 ### 12.11 Phase 3 — Future (On Demand)
 
