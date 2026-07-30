@@ -164,6 +164,64 @@ Tips:
   (`import.history.read.all`); Employees and Supervisors can only see
   their own imports.
 
+### 2.8 Google Calendar sync (Phase 2i)
+
+Every project and milestone is automatically pushed to a single
+ERP-owned Google Calendar. As Admin you own the calendar's config,
+lifecycle, and troubleshooting.
+
+**First-time setup:**
+1. Run `runInstall()` (or `migrateAll()` if upgrading). The
+   `CalendarSyncMap` sheet is created and `syncCalendar` is appended
+   to `Projects`. Existing rows default to opted-in.
+2. The very first project/milestone save (or a click on **Calendar
+   sync → Run reconciliation**) auto-creates the org calendar under
+   your deployer account. The id is persisted to `ScriptProperties.CALENDAR_ID`.
+3. Share the calendar with your team on the Google Calendar side —
+   the ERP does NOT automatically share it, so you retain full
+   control over who sees the org schedule.
+
+**Day-to-day:**
+- Sidebar → **Calendar sync**. The dashboard shows Synced / Pending /
+  Failed / Skipped counts, the last sync timestamp, and a link that
+  opens the calendar in a new tab.
+- **Run reconciliation** re-processes every Pending + Failed row in
+  batches of `Config.CALENDAR.SWEEP_BATCH_SIZE` (default 100). Also
+  runs automatically once every 24h via the nightly reminder trigger.
+- **Sync** on a specific row re-pushes just that project (plus every
+  milestone under it) inside a single lock.
+- Filter the table by status to focus on Failed rows during triage.
+  The row's error preview is shown inline; the full error is stored
+  in `CalendarSyncMap.errorMessage` (max 500 chars).
+
+**Config knobs (`Config.CALENDAR`):**
+- `CALENDAR_NAME` — label used on first bootstrap.
+- `SYNC_PROJECTS` / `SYNC_MILESTONES` — per-type kill switches.
+- `SEND_INVITES` — `false` by default (most orgs share the calendar,
+  so email invites are noisy). Flip to `true` to email attendees on
+  first insert.
+- `REMINDER_MINUTES` — popup reminder offsets applied to every
+  ERP-created event. `[]` for none.
+- `MAX_ATTENDEES` — per-event attendee cap. Guards against Google's
+  hard limits on projects with hundreds of team members.
+- `SWEEP_BATCH_SIZE` — nightly sweep chunk size.
+
+**Runtime kill switch:** set `ScriptProperties.CALENDAR_SYNC_ENABLED = "false"`
+to silence sync organisation-wide without a redeploy. Set to `"true"`
+or delete the property to re-enable.
+
+**Troubleshooting:**
+- **All rows Failed** — usually an OAuth revocation. Open Apps Script,
+  re-authorise the calendar scope, then click Run reconciliation.
+- **One project's event date drifting** — the ERP is server-authoritative.
+  If a user edited on the Google side, the next reconciliation reverts.
+  If ERP's `startDate` / `endDate` is wrong, edit the project in the ERP.
+- **Confidential project accidentally on calendar** — open the project,
+  turn the "Sync to Google Calendar" switch **off**, save. All events
+  are removed and the map rows switch to `Skipped`.
+- **Feature disabled banner shown** — check `Config.FEATURES.CALENDAR_SYNC`
+  and `ScriptProperties.CALENDAR_SYNC_ENABLED`. The property takes precedence.
+
 ---
 
 ## 3. Director manual
@@ -323,6 +381,27 @@ who imported what and when:
 If Finance or OM asks Directors to review a bulk load before it goes
 live, they run a **Dry-run preview** first; the history strip will show
 the row with status `DryRun` and no data is written yet.
+
+### 3.11 Google Calendar sync (Phase 2i)
+
+Every project and milestone in the ERP is pushed to a shared Google
+Calendar. As Director you have **read access** to the sync map so
+you can see what's on the calendar without needing to trigger syncs
+yourself.
+
+- Sidebar → **Calendar sync** — dashboard of Synced / Pending /
+  Failed / Skipped counts across every project in the org.
+- Click **Open calendar** to view the actual events in Google
+  Calendar. Directors are typically invited as attendees on every
+  project via the PM/OM assignment chain, so the events also appear
+  on your personal calendar automatically.
+- **Failed rows** appear in the table with the last SDK error
+  inline. If you see a cluster of failures, ping Admin — they own
+  the OAuth authorisation and the calendar itself.
+
+Directors do NOT have the `calendar.sync` permission — resyncs and
+runtime toggles are Admin/OM territory. The read-only view is enough
+to confirm the calendar is healthy.
 
 ---
 
@@ -534,6 +613,36 @@ Tips:
 - Milestones cannot be imported inline; use the project detail page's
   Milestones tab after import.
 - The row cap per file is 500. Split larger files into batches.
+
+### 4.13 Google Calendar sync (Phase 2i)
+
+Your projects and every milestone under them are automatically pushed
+to the shared Google Calendar. As the project's PM you're added as an
+attendee — so the events appear on your personal calendar too, with
+the popup reminders configured for the org (default: 1h and 1d before).
+
+**In the project wizard**, near the bottom of the details step,
+there's a **Sync to Google Calendar** switch. It defaults to **on**.
+Turn it **off** for:
+- Confidential engagements you don't want other PM/OM's calendars to
+  surface;
+- Personal reference projects (planning docs, R&D placeholders) that
+  don't need calendar noise.
+
+Turning the switch off after events already exist trashes them from
+the calendar on the next save and preserves an audit trail in the
+sync map.
+
+**On the Calendar sync page** (Sidebar → Calendar sync) you can see
+the sync status of your own projects. If any row is `Failed`, click
+**Sync** on that row to trigger a manual retry. If the failure
+persists, ping Admin — the OAuth authorisation might have expired.
+
+**Important:** the ERP is server-authoritative. If you edit the event
+directly on Google Calendar (title, date, attendees), your changes
+will be **overwritten** on the next reconciliation. Edit the project
+or milestone in the ERP instead — those changes flow to the calendar.
+Personal reminders on your OWN copy of the invite are unaffected.
 
 ---
 
@@ -896,6 +1005,22 @@ will succeed and lists every failing row with a per-cell error message.
 Fix the file and re-upload until the preview is clean before clicking
 Run import.
 
+### 5.13 Google Calendar sync (Phase 2i)
+
+Finance doesn't own projects, so you don't trigger calendar syncs
+directly. But you have **read access** to the sync dashboard for
+audit purposes:
+
+- Sidebar → **Calendar sync** — see how many project + milestone
+  events the ERP has pushed, plus any Failed rows.
+- If a project has budget events that look wrong (dates don't match
+  the fiscal year, description missing the approved contract value),
+  the fix is on the **project side** — ask the PM/OM to update the
+  project, and the event will re-sync automatically.
+- Finance is NOT invited as an attendee by default. If you want the
+  project schedule on your personal calendar, ask Admin to share the
+  org calendar with you on the Google Calendar side.
+
 ---
 
 ## 6. Employee manual
@@ -1185,6 +1310,25 @@ The bell (top-right) shows updates on:
 
 Turn off email delivery per category under **Preferences** (user menu →
 Preferences).
+
+### 6.12 Google Calendar sync (Phase 2i)
+
+If you're assigned to a project as a Project Manager or Operations
+Manager, the ERP automatically adds you as an attendee on that
+project's calendar event plus every milestone under it. The events
+appear on your personal Google Calendar with the org-configured
+popup reminders.
+
+You have read-only access to the sync dashboard (Sidebar → Calendar
+sync) to see which of your projects have events on the calendar. You
+cannot manually trigger syncs; if an event looks wrong, ping the
+project's PM or your OM.
+
+**Adding your own reminders.** Google Calendar treats invitations as
+copies — you can add your OWN popup reminders on the invitation on
+your calendar, and those will NOT be overwritten when the ERP
+reconciles. Only the event body (title / date / description / other
+attendees) is server-authoritative.
 
 ---
 

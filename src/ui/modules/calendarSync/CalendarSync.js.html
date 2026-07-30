@@ -1,0 +1,215 @@
+<script>
+  /**
+   * Calendar sync client controller (Phase 2i).
+   *
+   *   #/calendar   → status board + sync-map table
+   *
+   * Talks to the server via four RPCs:
+   *   calendar.status / .list / .resyncProject / .runDailySync
+   */
+  (function () {
+    'use strict';
+    if (!window.ERP) return;
+
+    var STATE = {
+      status: null,
+      rows: [],
+      filter: '',
+      canSync: false,
+    };
+
+    function esc(v) { return ERP.escapeHtml(v == null ? '' : v); }
+    function rpc(action, payload) { return ERP.api(action, payload || {}); }
+
+    function fmtWhen(iso) {
+      if (!iso) return '';
+      try {
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return String(iso);
+        return d.toLocaleString();
+      } catch (_) { return String(iso); }
+    }
+
+    function statusBadge(s) {
+      var map = {
+        Synced: 'success',
+        Pending: 'primary',
+        Failed: 'danger',
+        Skipped: 'secondary',
+      };
+      var cls = map[s] || 'secondary';
+      return '<span class="badge bg-' + cls + '">' + esc(s) + '</span>';
+    }
+
+    function loadStatus() {
+      return rpc('calendar.status', {}).then(function (res) {
+        STATE.status = res || {};
+        renderStats();
+        renderCalendarLink();
+        renderDisabledBanner();
+      }).catch(function (err) {
+        var b = document.getElementById('erp-cal-disabled');
+        if (b) {
+          b.classList.remove('d-none');
+          b.textContent = 'Unable to load calendar status: ' + (err && err.message ? err.message : err);
+        }
+      });
+    }
+
+    function loadRows() {
+      var payload = STATE.filter ? { status: STATE.filter } : {};
+      return rpc('calendar.list', payload).then(function (rows) {
+        STATE.rows = rows || [];
+        renderTable();
+      }).catch(function (err) {
+        var body = document.getElementById('erp-cal-tbody');
+        if (body) body.innerHTML =
+          '<tr><td colspan="7" class="text-danger small text-center py-3">Failed to load: ' +
+          esc(err && err.message ? err.message : err) + '</td></tr>';
+      });
+    }
+
+    function renderStats() {
+      var s = (STATE.status && STATE.status.stats) || {};
+      setText('erp-cal-stat-synced', s.synced || 0);
+      setText('erp-cal-stat-pending', s.pending || 0);
+      setText('erp-cal-stat-failed', s.failed || 0);
+      setText('erp-cal-stat-skipped', s.skipped || 0);
+      var last = document.getElementById('erp-cal-lastsync');
+      if (last) last.textContent = 'Last sync: ' + (s.lastSyncedAt ? fmtWhen(s.lastSyncedAt) : '—');
+    }
+
+    function renderCalendarLink() {
+      var link = document.getElementById('erp-cal-open');
+      if (!link) return;
+      var cal = (STATE.status && STATE.status.calendar) || {};
+      if (cal.url) {
+        link.href = cal.url;
+        link.hidden = false;
+        link.title = cal.name || 'Open calendar';
+      } else {
+        link.hidden = true;
+      }
+    }
+
+    function renderDisabledBanner() {
+      var el = document.getElementById('erp-cal-disabled');
+      if (!el) return;
+      if (STATE.status && STATE.status.featureEnabled === false) el.classList.remove('d-none');
+      else el.classList.add('d-none');
+    }
+
+    function renderTable() {
+      var body = document.getElementById('erp-cal-tbody');
+      if (!body) return;
+      if (!STATE.rows.length) {
+        body.innerHTML = '<tr><td colspan="7" class="text-muted small text-center py-3">No events yet. Create a project or milestone to populate.</td></tr>';
+        return;
+      }
+      body.innerHTML = STATE.rows.map(function (r) {
+        var subject = r.resourceType === 'milestone'
+          ? (r.milestoneName || r.title || '(milestone)')
+          : (r.title || '(project)');
+        var range = (r.startDate || '') + (r.endDate && r.endDate !== r.startDate ? ' → ' + r.endDate : '');
+        var project = r.projectNumber
+          ? '<div class="small"><code>' + esc(r.projectNumber) + '</code></div>' +
+            '<div class="text-muted small">' + esc(r.projectName || '') + '</div>'
+          : '<span class="text-muted small">—</span>';
+        var syncBtn = STATE.canSync && r.projectId
+          ? '<button type="button" class="btn btn-sm btn-outline-primary erp-cal-resync" data-project-id="' + esc(r.projectId) + '">' +
+              '<span class="material-icons align-middle" style="font-size:16px;">sync</span> Sync</button>'
+          : '';
+        var errorLine = r.status === 'Failed' && r.errorMessage
+          ? '<div class="small text-danger" title="' + esc(r.errorMessage) + '">' + esc(String(r.errorMessage).slice(0, 80)) + '</div>'
+          : '';
+        return '<tr>' +
+          '<td><span class="badge bg-light text-dark border">' + esc(r.resourceType) + '</span></td>' +
+          '<td>' + project + '</td>' +
+          '<td>' + esc(subject) + errorLine + '</td>' +
+          '<td class="small">' + esc(range) + '</td>' +
+          '<td>' + statusBadge(r.status) + '</td>' +
+          '<td class="small text-nowrap">' + esc(fmtWhen(r.lastSyncedAt)) + '</td>' +
+          '<td class="text-end">' + syncBtn + '</td>' +
+          '</tr>';
+      }).join('');
+      body.querySelectorAll('.erp-cal-resync').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var pid = b.getAttribute('data-project-id');
+          if (pid) resync(pid, b);
+        });
+      });
+    }
+
+    function resync(projectId, btn) {
+      if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>'; }
+      rpc('calendar.resyncProject', { projectId: projectId }).then(function (res) {
+        var mCount = (res && res.milestones ? res.milestones.length : 0);
+        var errs = (res && res.errors ? res.errors.length : 0);
+        ERP.toast('Resynced: 1 project + ' + mCount + ' milestone(s). ' + (errs ? errs + ' error(s).' : ''),
+          errs ? 'warning' : 'success');
+        return Promise.all([loadStatus(), loadRows()]);
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Resync failed.', 'danger');
+      }).then(function () {
+        if (btn) { btn.disabled = false; }
+      });
+    }
+
+    function runSweep() {
+      var btn = document.getElementById('erp-cal-sweep-btn');
+      if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Running…'; }
+      rpc('calendar.runDailySync', {}).then(function (res) {
+        var r = (res && res.ok !== undefined) ? res : {};
+        ERP.toast(
+          'Sweep complete: ' + (r.synced || 0) + ' synced, ' +
+          (r.failed || 0) + ' failed, ' + (r.skipped || 0) + ' skipped.',
+          (r.failed ? 'warning' : 'success')
+        );
+        return Promise.all([loadStatus(), loadRows()]);
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Sweep failed.', 'danger');
+      }).then(function () {
+        if (btn) {
+          btn.disabled = !STATE.canSync;
+          btn.innerHTML = '<span class="material-icons align-middle me-1" style="font-size:18px;">refresh</span> Run reconciliation';
+        }
+      });
+    }
+
+    function setText(id, v) {
+      var el = document.getElementById(id);
+      if (el) el.textContent = String(v);
+    }
+
+    function bindActions() {
+      var refresh = document.getElementById('erp-cal-refresh-btn');
+      if (refresh) refresh.addEventListener('click', function () {
+        loadStatus();
+        loadRows();
+      });
+      var filter = document.getElementById('erp-cal-status-filter');
+      if (filter) filter.addEventListener('change', function () {
+        STATE.filter = filter.value || '';
+        loadRows();
+      });
+      var sweep = document.getElementById('erp-cal-sweep-btn');
+      if (sweep) sweep.addEventListener('click', runSweep);
+    }
+
+    ERP.registerRoute('calendar', function (content) {
+      content.innerHTML = document.getElementById('erp-tpl-calendar').innerHTML;
+      // Detect calendar.sync permission by probing the RPC after status
+      // resolves. If setEnabled/resync are grant-checked server-side,
+      // the button click will surface a permission error and the toast
+      // will explain. For now, enable the "Run reconciliation" button
+      // whenever the caller has permission to reach the page — the
+      // server will validate the actual action.
+      STATE.canSync = ERP.can && ERP.can('calendar', 'sync');
+      var sweep = document.getElementById('erp-cal-sweep-btn');
+      if (sweep) sweep.disabled = !STATE.canSync;
+      bindActions();
+      loadStatus();
+      loadRows();
+    });
+  })();
+</script>

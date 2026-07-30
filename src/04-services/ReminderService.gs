@@ -89,6 +89,13 @@ const ReminderService = (function () {
       summary.budgetRequests.errors++;
       console.warn('Budget-request stale sweep failed: ' + e.message);
     }
+    summary.calendar = { checked: 0, synced: 0, failed: 0, skipped: 0, errors: 0 };
+    try {
+      _runCalendarSweep(summary.calendar);
+    } catch (e) {
+      summary.calendar.errors++;
+      console.warn('Calendar sweep failed: ' + e.message);
+    }
     summary.finishedAt = DateUtil.nowIso();
     console.log('ReminderService: ' + JSON.stringify(summary));
     return summary;
@@ -466,6 +473,24 @@ const ReminderService = (function () {
 
       stats.notified += fresh.length;
     });
+  }
+
+  // -----------------------------------------------------------------
+  // Calendar sync sweep (Phase 2i)
+  //
+  // Delegates entirely to CalendarService — this reminder-hook exists
+  // only so the nightly trigger's stats object gets a `calendar` block
+  // alongside every other daily sweep. If CalendarService is missing
+  // (feature disabled) the call is a no-op.
+  // -----------------------------------------------------------------
+
+  function _runCalendarSweep(stats) {
+    if (typeof CalendarService === 'undefined' || !CalendarService.runDailySync) return;
+    const result = CalendarService.runDailySync(null, _systemCtx()) || {};
+    stats.checked += Number(result.checked) || 0;
+    stats.synced += Number(result.synced) || 0;
+    stats.failed += Number(result.failed) || 0;
+    stats.skipped += Number(result.skipped) || 0;
   }
 
   function _usersWithRoleCode(roleCode) {

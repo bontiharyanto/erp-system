@@ -47,7 +47,8 @@ erp-system/
 │   │   ├── FilterFieldRegistry.gs     # Phase 2g — per-resource filter whitelist
 │   │   ├── FilterEngine.gs            # Phase 2g — pure filter evaluator
 │   │   ├── CsvParser.gs               # Phase 2h — Utilities.parseCsv wrapper + BOM strip + header normalize
-│   │   └── ImportRegistry.gs          # Phase 2h — per-resource bulk-import whitelist + FK resolvers
+│   │   ├── ImportRegistry.gs          # Phase 2h — per-resource bulk-import whitelist + FK resolvers
+│   │   └── CalendarHelper.gs          # Phase 2i — CalendarApp wrapper + event CRUD + attendee sanitisation
 │   │
 │   ├── 03-repositories/
 │   │   ├── BaseRepository.gs          # abstract CRUD atas Sheet
@@ -76,6 +77,7 @@ erp-system/
 │   │   ├── PettyCashReconciliationRepository.gs
 │   │   ├── SavedFilterRepository.gs
 │   │   ├── ImportJobRepository.gs
+│   │   ├── CalendarSyncMapRepository.gs
 │   │   ├── NotificationRepository.gs
 │   │   ├── AuditLogRepository.gs
 │   │   └── SettingRepository.gs
@@ -97,6 +99,7 @@ erp-system/
 │   │   ├── ReportService.gs
 │   │   ├── SavedFilterService.gs
 │   │   ├── ImportService.gs
+│   │   ├── CalendarService.gs
 │   │   ├── ApprovalService.gs
 │   │   ├── NotificationService.gs
 │   │   ├── EmailService.gs
@@ -134,6 +137,7 @@ erp-system/
 │   │   ├── ReportController.gs
 │   │   ├── SavedFilterController.gs
 │   │   ├── ImportController.gs
+│   │   ├── CalendarController.gs
 │   │   ├── DashboardController.gs
 │   │   └── NotificationController.gs
 │   │
@@ -439,6 +443,19 @@ Every list RPC (`expense.list`, `cashAdvance.list`, `budgetRequest.list`, `proje
 | `import.downloadErrors` | `{id}` — returns `{csv, filename}` so the browser can trigger a native download |
 
 The importer never bypasses the target service. Each imported row invokes `EmployeeService.create` / `ClientService.create` / `ProjectService.create` / `BudgetService.upsert` / `ExpenseService.upsert` / `PettyCashService.upsertEntry` under the caller's `ctx`, so every server-side rule (permissions, referential integrity, state-machine constraints, audit logging, notifications) still fires per row.
+
+**Google Calendar sync (Phase 2i)**
+| Action | Payload |
+|---|---|
+| `calendar.status` | `{}` — feature-flag state, calendar id/name/URL, per-config toggles (`syncProjects`, `syncMilestones`, `sendInvites`, `reminderMinutes`, `maxAttendees`, `sweepBatchSize`), and aggregate `stats` `{ total, synced, pending, failed, skipped, lastSyncedAt }` computed over the map rows the caller is authorised to see. Safe to call on every settings page load |
+| `calendar.list` | `{status?}` — CalendarSyncMap rows visible to the caller, expanded with `projectNumber` / `projectName` / `projectStatus` for project rows and `milestoneName` / `milestoneDueDate` / `milestoneStatus` for milestone rows. Optional `status` filter (`Synced` \| `Pending` \| `Failed` \| `Skipped`) |
+| `calendar.resyncProject` | `{projectId}` — manual "Sync now" that re-pushes the project + every milestone in a single lock. Returns `{project, milestones[], errors[]}` |
+| `calendar.setEnabled` | `{enabled: boolean}` — Admin/OM only. Writes `ScriptProperties.CALENDAR_SYNC_ENABLED` so sync can be silenced without a redeploy |
+| `calendar.runDailySync` | `{}` — on-demand version of the nightly reconciliation trigger. Processes pending + failed rows in batches of `Config.CALENDAR.SWEEP_BATCH_SIZE`. Returns `{ok, checked, synced, failed, skipped}` |
+
+The sync is **server-authoritative and one-way**: `CalendarService` writes to a single org-level Google Calendar (auto-bootstrapped on first use and persisted via `ScriptProperties.CALENDAR_ID`). Every project/milestone mutation triggers a best-effort push via internal hooks in `ProjectService` and `MilestoneService` — errors are swallowed so a Calendar outage cannot fail an ERP write, and the map row transitions to `Failed`. The nightly `ReminderService._runCalendarSweep` (delegating to `CalendarService.runDailySync`) retries pending + failed rows in batches. Attendees are resolved to email addresses from the project manager (`Project.managerId`) plus every active `PROJECT_MANAGER` / `OPERATION_MANAGER` assignment on the project, capped at `Config.CALENDAR.MAX_ATTENDEES` (default 25) and validated against `REGEX.EMAIL`.
+
+**OAuth scope required**: `https://www.googleapis.com/auth/calendar` (added to `appsscript.json`). Existing deployments must re-authorise on next open.
 
 **Dashboard**
 | Action | Payload |

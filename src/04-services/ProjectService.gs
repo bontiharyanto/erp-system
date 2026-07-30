@@ -156,6 +156,9 @@ const ProjectService = (function () {
         { action: AUDIT_ACTION.CREATE, module: AUDIT_MODULE.PROJECT, entityId: rec.id, newValue: created },
         ctx
       );
+      _syncCalendarBestEffort('project', function () {
+        CalendarService.syncProject(created, ctx);
+      });
       return Response.ok(_expand(created, { includeDriveUrl: true, includeMilestones: true }));
     });
   }
@@ -173,6 +176,9 @@ const ProjectService = (function () {
         { action: AUDIT_ACTION.UPDATE, module: AUDIT_MODULE.PROJECT, entityId: id, oldValue: result.oldRecord, newValue: result.newRecord },
         ctx
       );
+      _syncCalendarBestEffort('project', function () {
+        CalendarService.syncProject(result.newRecord, ctx);
+      });
       return Response.ok(_expand(result.newRecord, { includeDriveUrl: true, includeMilestones: true }));
     });
   }
@@ -191,6 +197,9 @@ const ProjectService = (function () {
         { action: AUDIT_ACTION.UPDATE, module: AUDIT_MODULE.PROJECT, entityId: payload.id, oldValue: result.oldRecord, newValue: result.newRecord },
         ctx
       );
+      _syncCalendarBestEffort('project', function () {
+        CalendarService.syncProject(result.newRecord, ctx);
+      });
       return Response.ok(_expand(result.newRecord, {}));
     });
   }
@@ -204,6 +213,9 @@ const ProjectService = (function () {
         { action: AUDIT_ACTION.DELETE, module: AUDIT_MODULE.PROJECT, entityId: payload.id, oldValue: rec },
         ctx
       );
+      _syncCalendarBestEffort('project.delete', function () {
+        CalendarService.deleteProjectEvent(payload.id, ctx);
+      });
       return Response.ok({ ok: true });
     });
   }
@@ -217,8 +229,25 @@ const ProjectService = (function () {
         { action: AUDIT_ACTION.UPDATE, module: AUDIT_MODULE.PROJECT, entityId: payload.id, newValue: rec },
         ctx
       );
+      _syncCalendarBestEffort('project.restore', function () {
+        CalendarService.syncProject(rec, ctx);
+      });
       return Response.ok(_expand(rec, {}));
     });
+  }
+
+  /**
+   * Any Calendar-sync side-effect must never fail the parent write.
+   * CalendarService already swallows its own exceptions but we double-
+   * belt-and-braces here so an unexpected TypeError (e.g. if the module
+   * is temporarily missing) still cannot bubble up.
+   */
+  function _syncCalendarBestEffort(phase, fn) {
+    try { fn(); }
+    catch (e) {
+      try { Log.warn('project.calendar_sync_failed', { phase: phase, error: String(e) }); }
+      catch (_) { /* logging is best-effort too */ }
+    }
   }
 
   /**

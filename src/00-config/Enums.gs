@@ -379,6 +379,7 @@ const AUDIT_MODULE = Object.freeze({
   REPORT: 'report',
   SAVED_FILTER: 'savedFilter',
   IMPORT: 'import',
+  CALENDAR: 'calendar',
   SETTING: 'setting',
 });
 
@@ -483,6 +484,33 @@ const IMPORT_ROW_STATUS = Object.freeze({
 });
 
 /**
+ * Google Calendar sync (Phase 2i).
+ *
+ * `CalendarSyncMap.status` walks:
+ *
+ *   Pending → Synced | Failed | Skipped
+ *
+ * `Synced` means the last push succeeded and `lastSyncedAt` is set.
+ * `Failed` retains the last `errorMessage` for operator visibility;
+ * the nightly sweep retries it and clears `errorMessage` on success.
+ * `Skipped` is written when the per-project `syncCalendar` opt-out
+ * was toggled off after the row already existed — the event is
+ * removed from Google Calendar but the map row is kept for audit.
+ */
+const CALENDAR_SYNC_STATUS = Object.freeze({
+  PENDING: 'Pending',
+  SYNCED: 'Synced',
+  FAILED: 'Failed',
+  SKIPPED: 'Skipped',
+});
+
+/** Which ERP entity the map row targets. Used as the discriminator on lookups. */
+const CALENDAR_RESOURCE_TYPE = Object.freeze({
+  PROJECT: 'project',
+  MILESTONE: 'milestone',
+});
+
+/**
  * Report catalogue (Phase 2f).
  *
  * Each type maps 1:1 to a builder in `ReportService` and a param schema in
@@ -544,6 +572,8 @@ const ENUMS = Object.freeze({
   FILTER_SHARE_SCOPE,
   IMPORT_STATUS,
   IMPORT_ROW_STATUS,
+  CALENDAR_SYNC_STATUS,
+  CALENDAR_RESOURCE_TYPE,
   NOTIFICATION_CATEGORY,
   NOTIFICATION_TYPE,
   NOTIFICATION_EMAIL_STATUS,

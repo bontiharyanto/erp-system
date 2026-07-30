@@ -343,6 +343,10 @@
         form.currency.value = record.currency || 'IDR';
         form.description.value = record.description || '';
         form.notes.value = record.notes || '';
+        if (form.syncCalendar) {
+          form.syncCalendar.checked = record.syncCalendar !== false
+            && String(record.syncCalendar).toLowerCase() !== 'false';
+        }
         meta.textContent = record.projectNumber ? '#' + record.projectNumber : '';
       } else {
         title.textContent = 'New project';
@@ -350,6 +354,7 @@
         form.currency.value = 'IDR';
         form.priority.value = 'Medium';
         form.status.value = 'Draft';
+        if (form.syncCalendar) form.syncCalendar.checked = true;
         meta.textContent = 'Number auto-assigned on save';
       }
 
@@ -383,6 +388,7 @@
         currency: form.currency.value.trim() || 'IDR',
         description: form.description.value.trim(),
         notes: form.notes.value.trim(),
+        syncCalendar: form.syncCalendar ? !!form.syncCalendar.checked : true,
       };
 
       var id = form.id.value;

@@ -11,7 +11,8 @@
  *   read | create | update | delete | submit | approve | reject | revise |
  *   approve.pm | approve.finance | approve.director | markPaid | cancel |
  *   export | history.read | employee | client | project | budget |
- *   expense | pettyCash (import.<resource>)
+ *   expense | pettyCash (import.<resource>) |
+ *   sync | configure (calendar.<action>)
  *
  * Note on `expense.approve`:
  *   Phase 1e-β1 ships single-step approval — any user with `expense.approve`
@@ -75,6 +76,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'savedFilter', action: 'update', scope: 'own' },
     { resource: 'savedFilter', action: 'delete', scope: 'own' },
     { resource: 'import', action: 'history.read', scope: 'all' },
+    { resource: 'calendar', action: 'read', scope: 'all' },
   ],
 
   FINANCE: [
@@ -133,6 +135,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'import', action: 'expense', scope: 'all' },
     { resource: 'import', action: 'pettyCash', scope: 'all' },
     { resource: 'import', action: 'history.read', scope: 'all' },
+    { resource: 'calendar', action: 'read', scope: 'all' },
   ],
 
   PM: [
@@ -191,6 +194,8 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'savedFilter', action: 'delete', scope: 'own' },
     { resource: 'import', action: 'project', scope: 'own' },
     { resource: 'import', action: 'history.read', scope: 'own' },
+    { resource: 'calendar', action: 'read', scope: 'own' },
+    { resource: 'calendar', action: 'sync', scope: 'own' },
   ],
 
   OM: [
@@ -246,6 +251,8 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'import', action: 'project', scope: 'all' },
     { resource: 'import', action: 'pettyCash', scope: 'all' },
     { resource: 'import', action: 'history.read', scope: 'all' },
+    { resource: 'calendar', action: 'read', scope: 'all' },
+    { resource: 'calendar', action: 'sync', scope: 'all' },
   ],
 
   SUPERVISOR: [
@@ -278,6 +285,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'savedFilter', action: 'update', scope: 'own' },
     { resource: 'savedFilter', action: 'delete', scope: 'own' },
     { resource: 'import', action: 'history.read', scope: 'own' },
+    { resource: 'calendar', action: 'read', scope: 'team' },
   ],
 
   EMPLOYEE: [
@@ -309,6 +317,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'savedFilter', action: 'update', scope: 'own' },
     { resource: 'savedFilter', action: 'delete', scope: 'own' },
     { resource: 'import', action: 'history.read', scope: 'own' },
+    { resource: 'calendar', action: 'read', scope: 'own' },
   ],
 });
 

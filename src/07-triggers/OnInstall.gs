@@ -61,6 +61,7 @@ const OnInstall = (function () {
       'status', 'location', 'startDate', 'endDate',
       'contractValue', 'currency', 'progress', 'managerId',
       'driveFolderId', 'description', 'notes',
+      'syncCalendar', // Phase 2i — per-project Google Calendar sync opt-out
     ],
     [SHEETS.MILESTONES]: [
       'id', 'projectId', 'name', 'description', 'dueDate',
@@ -311,6 +312,52 @@ const OnInstall = (function () {
       'createdAt', 'createdBy',
       'updatedAt', 'updatedBy',
       'isDeleted',
+    ],
+
+    // Phase 2i — Google Calendar sync.
+    //
+    // Link table between ERP records (projects, milestones) and the
+    // Google Calendar events the server pushed to represent them. One
+    // row per (resourceType, resourceId). The event id is stored so
+    // subsequent updates patch instead of duplicating; if a manual
+    // Google Calendar edit is detected via etag drift, the ERP still
+    // owns the event — the sweep re-applies ERP state on the next run.
+    //
+    // `status` values live in the CALENDAR_SYNC_STATUS enum:
+    //
+    //   Pending  — a mutation was recorded, the push has not run yet
+    //              (or is queued for the nightly sweep after a failure).
+    //   Synced   — last push succeeded; `lastSyncedAt` is fresh and
+    //              `errorMessage` is blank.
+    //   Failed   — last push threw. `errorMessage` captures the reason
+    //              for operator visibility. Nightly sweep retries.
+    //   Skipped  — per-project `syncCalendar=false` was toggled after
+    //              a Synced event already existed. The event has been
+    //              deleted from Google Calendar but the row is kept for
+    //              audit continuity.
+    //
+    // `calendarId` snapshots the target calendar at the time of the
+    // last push. If an admin later moves the org to a new calendar,
+    // stale rows are trashed and rewritten on the next sweep.
+    //
+    // `lastEtag` is the etag / lastUpdated timestamp Google returned
+    // for the most recent push, used to short-circuit no-op updates.
+    [SHEETS.CALENDAR_SYNC_MAP]: [
+      'id',
+      'resourceType', // 'project' | 'milestone'
+      'resourceId',
+      'projectId', // denormalised for milestone rows so scope filters work
+      'calendarId',
+      'eventId',
+      'eventUrl',
+      'title',
+      'startDate',
+      'endDate',
+      'lastEtag',
+      'lastSyncedAt',
+      'status',
+      'errorMessage',
+      'retryCount',
     ],
 
     [SHEETS.NOTIFICATIONS]: [
@@ -1564,6 +1611,32 @@ const OnInstall = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // migrateCalendarSync — Phase 2i retrofit
+  //
+  // Creates the CalendarSyncMap sheet if missing and appends the
+  // `syncCalendar` column to Projects (default cell value stays blank →
+  // treated as truthy opt-in by ProjectService.create defaulting). Idempotent.
+  // -------------------------------------------------------------------------
+  function migrateCalendarSync() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.CALENDAR_SYNC_MAP, SCHEMA[SHEETS.CALENDAR_SYNC_MAP], result);
+    _ensureColumns(ss, SHEETS.CALENDAR_SYNC_MAP, SCHEMA[SHEETS.CALENDAR_SYNC_MAP], result);
+    _ensureColumns(ss, SHEETS.PROJECTS, SCHEMA[SHEETS.PROJECTS], result);
+
+    console.log('CalendarSync migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
   // migrateAll — one-shot upgrade for existing workspaces.
   //
   // Runs every per-phase migration in chronological order. Every step is
@@ -1587,6 +1660,7 @@ const OnInstall = (function () {
       ['migrateBudgetRequests',  migrateBudgetRequests],
       ['migrateSavedFilters',    migrateSavedFilters],
       ['migrateImportJobs',      migrateImportJobs],
+      ['migrateCalendarSync',    migrateCalendarSync],
     ];
     const summary = { ok: [], failed: [] };
     steps.forEach(function (pair) {
@@ -1631,6 +1705,7 @@ const OnInstall = (function () {
     migrateBudgetRequests: migrateBudgetRequests,
     migrateSavedFilters: migrateSavedFilters,
     migrateImportJobs: migrateImportJobs,
+    migrateCalendarSync: migrateCalendarSync,
     migrateAll: migrateAll,
     installNotificationTriggers: installNotificationTriggers,
     uninstallNotificationTriggers: uninstallNotificationTriggers,
@@ -1739,6 +1814,10 @@ function migratePettyCash() {
 
 function migrateImportJobs() {
   return OnInstall.migrateImportJobs();
+}
+
+function migrateCalendarSync() {
+  return OnInstall.migrateCalendarSync();
 }
 
 function migrateAll() {
