@@ -13,6 +13,8 @@
       departments: [],
       positions: [],
       filters: { query: '', departmentId: '', availabilityStatus: '', employmentStatus: '' },
+      advancedFilter: null,  // Phase 2g
+      afHandle: null,        // Phase 2g
       modal: null,
     };
 
@@ -110,6 +112,7 @@
         availabilityStatus: STATE.filters.availabilityStatus || undefined,
         employmentStatus: STATE.filters.employmentStatus || undefined,
       };
+      if (STATE.advancedFilter) payload.advancedFilter = STATE.advancedFilter;
       return ERP.api('employee.list', payload)
         .then(function (rows) {
           if (window.console) console.log('[Employee.list]', payload, '→', rows);
@@ -448,6 +451,21 @@
       document.getElementById('erp-emp-form').addEventListener('submit', submitForm);
       document.getElementById('erp-emp-tbody').addEventListener('click', handleRowAction);
       bindFilters();
+
+      // Phase 2g — mount Advanced Filter toolbar.
+      var afMount = document.getElementById('erp-emp-af-mount');
+      if (afMount && ERP.advancedFilter) {
+        afMount.innerHTML = '';
+        STATE.advancedFilter = null;
+        STATE.afHandle = ERP.advancedFilter.mount({
+          resource: 'employee',
+          container: afMount,
+          onChange: function (filter) {
+            STATE.advancedFilter = filter;
+            loadRows();
+          },
+        });
+      }
 
       loadRefData().then(loadRows).then(function () {
         if (pendingEditId) {

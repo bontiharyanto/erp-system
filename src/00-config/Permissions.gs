@@ -68,6 +68,10 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'auditLog', action: 'read', scope: 'all' },
     { resource: 'report', action: 'read', scope: 'all' },
     { resource: 'report', action: 'export', scope: 'all' },
+    { resource: 'savedFilter', action: 'read', scope: 'own' },
+    { resource: 'savedFilter', action: 'create', scope: 'own' },
+    { resource: 'savedFilter', action: 'update', scope: 'own' },
+    { resource: 'savedFilter', action: 'delete', scope: 'own' },
   ],
 
   FINANCE: [
@@ -118,6 +122,10 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'notification', action: 'read', scope: 'own' },
     { resource: 'report', action: 'read', scope: 'all' },
     { resource: 'report', action: 'export', scope: 'all' },
+    { resource: 'savedFilter', action: 'read', scope: 'own' },
+    { resource: 'savedFilter', action: 'create', scope: 'own' },
+    { resource: 'savedFilter', action: 'update', scope: 'own' },
+    { resource: 'savedFilter', action: 'delete', scope: 'own' },
   ],
 
   PM: [
@@ -170,6 +178,10 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'notification', action: 'read', scope: 'own' },
     { resource: 'report', action: 'read', scope: 'own' },
     { resource: 'report', action: 'export', scope: 'own' },
+    { resource: 'savedFilter', action: 'read', scope: 'own' },
+    { resource: 'savedFilter', action: 'create', scope: 'own' },
+    { resource: 'savedFilter', action: 'update', scope: 'own' },
+    { resource: 'savedFilter', action: 'delete', scope: 'own' },
   ],
 
   OM: [
@@ -216,6 +228,10 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'notification', action: 'read', scope: 'own' },
     { resource: 'report', action: 'read', scope: 'all' },
     { resource: 'report', action: 'export', scope: 'all' },
+    { resource: 'savedFilter', action: 'read', scope: 'own' },
+    { resource: 'savedFilter', action: 'create', scope: 'own' },
+    { resource: 'savedFilter', action: 'update', scope: 'own' },
+    { resource: 'savedFilter', action: 'delete', scope: 'own' },
   ],
 
   SUPERVISOR: [
@@ -243,6 +259,10 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'notification', action: 'read', scope: 'own' },
     { resource: 'report', action: 'read', scope: 'own' },
     { resource: 'report', action: 'export', scope: 'own' },
+    { resource: 'savedFilter', action: 'read', scope: 'own' },
+    { resource: 'savedFilter', action: 'create', scope: 'own' },
+    { resource: 'savedFilter', action: 'update', scope: 'own' },
+    { resource: 'savedFilter', action: 'delete', scope: 'own' },
   ],
 
   EMPLOYEE: [
@@ -269,6 +289,10 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'notification', action: 'read', scope: 'own' },
     { resource: 'report', action: 'read', scope: 'own' },
     { resource: 'report', action: 'export', scope: 'own' },
+    { resource: 'savedFilter', action: 'read', scope: 'own' },
+    { resource: 'savedFilter', action: 'create', scope: 'own' },
+    { resource: 'savedFilter', action: 'update', scope: 'own' },
+    { resource: 'savedFilter', action: 'delete', scope: 'own' },
   ],
 });
 

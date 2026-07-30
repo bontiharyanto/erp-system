@@ -583,6 +583,86 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 
 ---
 
+## 7G. Advanced Filter builder (Phase 2g)
+
+### 7G.1 Toolbar + builder modal
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7G.1.1 | Open Expenses list | Toolbar appears above the table: **Advanced filter** + **Saved filters** buttons; no chips yet |
+| 7G.1.2 | Click **Advanced filter** → builder opens | Modal titled "Advanced filter — Expenses"; "Match: All conditions (AND)" pre-selected; empty conditions area |
+| 7G.1.3 | Click **Add condition** | Row with Field / Operator / Value dropdowns appears |
+| 7G.1.4 | Pick `Status` → operator dropdown shows enum-appropriate options only (`equals`, `is any of`, etc.) | Confirmed |
+| 7G.1.5 | Pick `Amount` → operator dropdown shows numeric ops (`>`, `≥`, `between`, ...) — `contains` NOT present | Confirmed |
+| 7G.1.6 | Pick `Expense date` → operators include `in the` (relative date window); select it → value picker becomes a dropdown of TODAY / YESTERDAY / LAST_7D / … / LAST_YEAR | Confirmed |
+| 7G.1.7 | Pick `Project` (ref) → value picker asynchronously loads and populates with project labels (`PRJ-01 — Sinar Jaya HQ`) | Confirmed |
+| 7G.1.8 | Add 21+ conditions | ValidationError "Too many conditions" at save/apply time |
+
+### 7G.2 Preview / Apply / Save
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7G.2.1 | Build `Status equals Draft` + `Expense date in the LAST_30D` → click **Preview count** | Footer text updates to "N of M rows match" |
+| 7G.2.2 | Click **Apply once** | Modal closes; list re-runs with filter; chips appear above table; **Clear filter** button visible |
+| 7G.2.3 | Set name to "My drafts this month" → **Save & apply** | Filter persists; new row appears in Saved filters offcanvas; toast "Filter saved." |
+| 7G.2.4 | **Save & apply** without a name | Toast warns "Give the filter a name" — no filter is saved |
+| 7G.2.5 | Reload the browser → open Saved filters | The saved filter is still listed |
+
+### 7G.3 Saved-filters offcanvas
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7G.3.1 | Click **Saved filters** on Expenses | Right drawer opens with (a) my saved filters, (b) starter filters ("My drafts", "Awaiting approval", "Paid this month") tagged **Starter** |
+| 7G.3.2 | Click ▶ on a starter filter | Drawer closes; filter is applied; chips show conditions |
+| 7G.3.3 | Click ⭐ on a user filter | Row now tagged **Default**; open Expenses in a new tab → filter is auto-applied |
+| 7G.3.4 | Click ⭐ on a second user filter | Prior default is unset (invariant holds) |
+| 7G.3.5 | Click 🗑 on a user filter | Confirm dialog → filter removed |
+| 7G.3.6 | Try to delete a starter filter | No delete button rendered — starter filters are read-only |
+
+### 7G.4 Per-resource wiring
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7G.4.1 | Cash Advances list | Toolbar present; field list includes `Status`, `Requested date`, `Amount`, ... |
+| 7G.4.2 | Budget Requests list | Toolbar present; field list includes `Type` (Increase/Decrease/Transfer) with `is any of` operator |
+| 7G.4.3 | Projects list | Toolbar present; can filter `priority in [Critical, High]` |
+| 7G.4.4 | Employees list | Toolbar present; can filter `availabilityStatus equals Available` |
+| 7G.4.5 | Apply an advanced filter on Expenses, then switch to Cash Advances | Two toolbars are independent — Cash Advance chips are empty |
+
+### 7G.5 Chip strip interaction
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7G.5.1 | With active 3-condition filter, click × on the middle chip | List refreshes; that condition is removed; other two chips remain |
+| 7G.5.2 | Click × on the last chip | Chips cleared; **Clear filter** button hidden |
+| 7G.5.3 | Click **Clear filter** | Same behaviour as removing every chip |
+| 7G.5.4 | Reopen the builder | Modal shows the (now empty) draft — user can re-edit |
+
+### 7G.6 Server enforcement + edge cases
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7G.6.1 | Craft a payload via DevTools that sets `field: "passwordHash"` | ValidationError "not filterable on this resource"; no row leaked |
+| 7G.6.2 | Craft `{ operator: "contains" }` on a `number` field | ValidationError "operator not allowed for a number field" |
+| 7G.6.3 | Craft `in` with an empty value array | ValidationError "cannot be an empty array" |
+| 7G.6.4 | Craft `in` with 101+ values | ValidationError "too many entries" |
+| 7G.6.5 | Craft `combinator: "XOR"` | ValidationError "must be AND or OR" |
+| 7G.6.6 | As Employee, apply an advanced filter to `expense.list` | Server still enforces `read.own` — filter can only narrow to my expenses, never surface someone else's |
+| 7G.6.7 | Have Employee create 21 filters for `expense` | 21st save fails "You already have 20 saved filters for this list. Delete one first." |
+| 7G.6.8 | Delete a field from `FilterFieldRegistry.RESOURCES.expense.fields` in code, redeploy, then reload a saved filter that referenced it | Filter still saves + loads; when applied, condition evaluates false for every row (fail-closed) — no server crash |
+
+### 7G.7 RBAC + audit
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7G.7.1 | Every save writes an `AuditLogs` row `action=CREATE`, `module=savedFilter` | Row `newValue` includes the resource + full DSL |
+| 7G.7.2 | Every update writes an `UPDATE` row with `oldValue` + `newValue` | Confirmed |
+| 7G.7.3 | Every delete writes a `DELETE` row | Confirmed |
+| 7G.7.4 | User A tries to `filter.get` a filter owned by User B | PERMISSION_DENIED |
+| 7G.7.5 | Both users see the same starter filters | Confirmed (shareScope=org) |
+
+---
+
 ## 8. Approval Inbox
 
 | # | Step | ✅ Expected |

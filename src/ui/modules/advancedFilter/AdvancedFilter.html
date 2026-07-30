@@ -1,0 +1,155 @@
+<!--
+  Advanced Filter builder — shared UI shell (Phase 2g).
+
+  This template renders three long-lived DOM elements attached directly
+  to the app shell:
+
+    1. #erp-af-modal          — the Bootstrap 5 filter-builder dialog.
+    2. #erp-af-offcanvas      — right-side saved-filters drawer.
+    3. #erp-af-tpl-chip       — chip strip template (cloned into each
+                                list view via ERP.advancedFilter.mount).
+
+  Every list module talks to this via `ERP.advancedFilter` (see
+  AdvancedFilter.js) — the module itself owns no per-page markup, so
+  the same builder is reused across Expenses, Cash Advances, Budget
+  Requests, Projects, Employees, etc.
+-->
+
+<!-- ============================================================== -->
+<!-- 1. Filter-builder modal                                         -->
+<!-- ============================================================== -->
+<div class="modal fade" id="erp-af-modal" tabindex="-1" aria-labelledby="erp-af-modal-title" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-content">
+
+      <div class="modal-header">
+        <h5 class="modal-title" id="erp-af-modal-title">
+          <span class="material-icons align-middle me-1">filter_alt</span>
+          Advanced filter
+        </h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+
+      <div class="modal-body">
+
+        <!-- Save block (name / default) — collapsed by default -->
+        <div class="mb-3 p-2 border rounded bg-light">
+          <div class="row g-2 align-items-center">
+            <div class="col-md-6">
+              <label class="form-label small text-muted mb-1">Filter name (optional)</label>
+              <input type="text" class="form-control form-control-sm" id="erp-af-name" placeholder="e.g. My drafts">
+            </div>
+            <div class="col-md-6">
+              <label class="form-label small text-muted mb-1">Description (optional)</label>
+              <input type="text" class="form-control form-control-sm" id="erp-af-desc" placeholder="Notes for future you">
+            </div>
+            <div class="col-12">
+              <div class="form-check form-check-inline">
+                <input class="form-check-input" type="checkbox" id="erp-af-default">
+                <label class="form-check-label small" for="erp-af-default">
+                  Set as default for this list
+                </label>
+              </div>
+              <small class="text-muted ms-2">
+                Filters are private to your account.
+              </small>
+            </div>
+          </div>
+        </div>
+
+        <!-- Combinator radios -->
+        <div class="mb-3">
+          <span class="small text-muted me-2">Match:</span>
+          <div class="btn-group btn-group-sm" role="group" aria-label="Combinator">
+            <input type="radio" class="btn-check" name="erp-af-combinator" id="erp-af-and" value="AND" checked>
+            <label class="btn btn-outline-secondary" for="erp-af-and">All conditions (AND)</label>
+
+            <input type="radio" class="btn-check" name="erp-af-combinator" id="erp-af-or" value="OR">
+            <label class="btn btn-outline-secondary" for="erp-af-or">Any condition (OR)</label>
+          </div>
+        </div>
+
+        <!-- Condition rows — populated by AdvancedFilter.js -->
+        <div id="erp-af-rows"></div>
+
+        <!-- Add-condition footer -->
+        <div class="mt-2">
+          <button type="button" class="btn btn-outline-primary btn-sm" id="erp-af-add-row">
+            <span class="material-icons align-middle" style="font-size:16px;">add</span>
+            Add condition
+          </button>
+          <button type="button" class="btn btn-outline-secondary btn-sm ms-2" id="erp-af-preview">
+            <span class="material-icons align-middle" style="font-size:16px;">visibility</span>
+            Preview count
+          </button>
+          <span class="ms-3 small text-muted" id="erp-af-preview-result"></span>
+        </div>
+
+      </div>
+
+      <div class="modal-footer justify-content-between">
+        <div>
+          <button type="button" class="btn btn-outline-danger btn-sm" id="erp-af-clear">
+            Clear all
+          </button>
+        </div>
+        <div>
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="button" class="btn btn-outline-primary" id="erp-af-apply-only">Apply once</button>
+          <button type="button" class="btn btn-primary" id="erp-af-save-apply">Save &amp; apply</button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<!-- ============================================================== -->
+<!-- 2. Saved-filters offcanvas (right drawer)                       -->
+<!-- ============================================================== -->
+<div class="offcanvas offcanvas-end" tabindex="-1" id="erp-af-offcanvas" aria-labelledby="erp-af-offcanvas-title" style="width:360px;">
+  <div class="offcanvas-header">
+    <h5 class="offcanvas-title" id="erp-af-offcanvas-title">
+      <span class="material-icons align-middle me-1">bookmarks</span>
+      Saved filters
+    </h5>
+    <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+  </div>
+  <div class="offcanvas-body p-0">
+    <ul class="list-group list-group-flush" id="erp-af-saved-list">
+      <li class="list-group-item text-center text-muted py-4">Loading…</li>
+    </ul>
+  </div>
+</div>
+
+<!-- ============================================================== -->
+<!-- 3. Chip-strip + toolbar templates                               -->
+<!--                                                                  -->
+<!--    ERP.advancedFilter.mount() clones these into the caller's    -->
+<!--    container. Data attributes are populated on clone.           -->
+<!-- ============================================================== -->
+<template id="erp-af-tpl-toolbar">
+  <div class="erp-af-toolbar d-flex flex-wrap align-items-center gap-2 mb-2">
+    <button type="button" class="btn btn-outline-primary btn-sm" data-af-role="open-builder">
+      <span class="material-icons align-middle" style="font-size:18px;">filter_alt</span>
+      Advanced filter
+    </button>
+    <button type="button" class="btn btn-outline-secondary btn-sm" data-af-role="open-saved">
+      <span class="material-icons align-middle" style="font-size:18px;">bookmarks</span>
+      Saved filters
+    </button>
+    <span class="erp-af-chips d-flex flex-wrap gap-1"></span>
+    <button type="button" class="btn btn-link btn-sm text-danger ms-auto" data-af-role="clear" hidden>
+      <span class="material-icons align-middle" style="font-size:16px;">close</span>
+      Clear filter
+    </button>
+  </div>
+</template>
+
+<template id="erp-af-tpl-chip">
+  <span class="badge rounded-pill text-bg-primary d-inline-flex align-items-center px-2 py-1">
+    <span class="erp-af-chip-label small"></span>
+    <button type="button" class="btn-close btn-close-white ms-2" style="font-size:0.6rem;"
+      data-af-role="remove-chip" aria-label="Remove condition"></button>
+  </span>
+</template>

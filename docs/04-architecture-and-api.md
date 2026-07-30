@@ -43,7 +43,9 @@ erp-system/
 │   │   ├── ValidatorUtil.gs
 │   │   ├── CacheHelper.gs
 │   │   ├── LockHelper.gs              # withLock() wrapper
-│   │   └── DriveHelper.gs             # createFolder, uploadFile, moveFile
+│   │   ├── DriveHelper.gs             # createFolder, uploadFile, moveFile
+│   │   ├── FilterFieldRegistry.gs     # Phase 2g — per-resource filter whitelist
+│   │   └── FilterEngine.gs            # Phase 2g — pure filter evaluator
 │   │
 │   ├── 03-repositories/
 │   │   ├── BaseRepository.gs          # abstract CRUD atas Sheet
@@ -70,6 +72,7 @@ erp-system/
 │   │   ├── PettyCashEntryRepository.gs
 │   │   ├── PettyCashAttachmentRepository.gs
 │   │   ├── PettyCashReconciliationRepository.gs
+│   │   ├── SavedFilterRepository.gs
 │   │   ├── NotificationRepository.gs
 │   │   ├── AuditLogRepository.gs
 │   │   └── SettingRepository.gs
@@ -89,6 +92,7 @@ erp-system/
 │   │   ├── BudgetRequestService.gs
 │   │   ├── ReportRenderer.gs
 │   │   ├── ReportService.gs
+│   │   ├── SavedFilterService.gs
 │   │   ├── ApprovalService.gs
 │   │   ├── NotificationService.gs
 │   │   ├── EmailService.gs
@@ -107,7 +111,8 @@ erp-system/
 │   │   ├── IssueValidator.gs
 │   │   ├── PettyCashValidator.gs
 │   │   ├── BudgetRequestValidator.gs
-│   │   └── ReportValidator.gs
+│   │   ├── ReportValidator.gs
+│   │   └── SavedFilterValidator.gs
 │   │
 │   ├── 06-controllers/
 │   │   ├── AuthController.gs
@@ -122,6 +127,7 @@ erp-system/
 │   │   ├── PettyCashController.gs
 │   │   ├── BudgetRequestController.gs
 │   │   ├── ReportController.gs
+│   │   ├── SavedFilterController.gs
 │   │   ├── DashboardController.gs
 │   │   └── NotificationController.gs
 │   │
@@ -401,6 +407,19 @@ Semua controller return:
 | `report.list` | `{}` — catalogue of reports the caller can see, with params + defaults + allowed formats |
 | `report.run` | `{type, params}` — build a structured spec + preview data (no file produced) |
 | `report.export` | `{type, format, params}` where `format ∈ pdf|xlsx|csv` — renders via `ReportRenderer` (temp Sheet → export URL for PDF/XLSX; in-memory for CSV), saves under `<DRIVE_ROOT>/reports/<YYYY>-<MM>/`, and writes an `AUDIT_ACTION.EXPORT` row. Returns `{fileId, fileUrl, filename, mimeType, size, rowCount, csv?}` (CSV also inlined so the browser can trigger an instant download) |
+
+**Advanced Filter builder (Phase 2g)**
+| Action | Payload |
+|---|---|
+| `filter.metadata` | `{}` — static field/operator/date-window catalogue for every registered resource. Cache client-side for the session |
+| `filter.list` | `{resource}` — caller's private filters + seeded org / system starter filters for the resource, dedup'd by id, ordered by `sortOrder` then `name` |
+| `filter.get` | `{id}` |
+| `filter.upsert` | `{id?, resource, name, description?, filter, isDefault?, sortOrder?}` — create or update. `filter` is the compiled DSL `{combinator, conditions}`. Setting `isDefault=true` clears any prior default for the same `(user, resource)` inside a lock |
+| `filter.delete` | `{id}` — soft-delete a user-owned filter. System filters (isSystem=true) are refused |
+| `filter.setDefault` | `{id, isDefault?}` — pin/unpin as the resource's default |
+| `filter.apply` | `{resource, filter}` — server-side preview `{count, total, sample: rows.slice(0, 5)}` for the "Preview count" button in the builder. Not used by production list views (those pass `advancedFilter` directly to the resource's `list` RPC) |
+
+Every list RPC (`expense.list`, `cashAdvance.list`, `budgetRequest.list`, `project.list`, `employee.list`, `client.list`, `issue.list`, `pettyCash.listFunds`, `pettyCash.listEntries`) accepts an optional `advancedFilter` payload with the same shape and applies it after row-level ACL scoping.
 
 **Dashboard**
 | Action | Payload |

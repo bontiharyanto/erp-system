@@ -221,6 +221,41 @@ const OnInstall = (function () {
       'notes',
     ],
 
+    // Phase 2g — Advanced Filter builder.
+    //
+    // Each row is one user-authored saved filter for one resource. The
+    // `filter` column stores the compiled DSL as a JSON blob (see
+    // FILTER_COMBINATOR / FILTER_OPERATOR / FILTER_DATE_WINDOW enums for
+    // the accepted shape). Rows are private by default (shareScope =
+    // 'private'); `shareScope = 'org'` makes them visible to everyone
+    // (used exclusively by seeded "Starter" filters, isSystem=true).
+    //
+    // `isDefault` is scoped per (userId, resource). At most one row per
+    // pair may carry isDefault=true; SavedFilterService.setDefault()
+    // enforces the invariant by clearing prior defaults inside a lock.
+    //
+    // `sortOrder` orders filters in the sidebar; ties break by name.
+    //
+    // `lastUsedAt` / `useCount` are updated by the .apply RPC so the
+    // sidebar can offer "recently used" hints in a future revision.
+    [SHEETS.SAVED_FILTERS]: [
+      'id',
+      'userId',
+      'resource',
+      'name',
+      'description',
+      'filter',
+      'shareScope',
+      'isDefault',
+      'isSystem',
+      'sortOrder',
+      'lastUsedAt',
+      'useCount',
+      'createdAt', 'createdBy',
+      'updatedAt', 'updatedBy',
+      'isDeleted',
+    ],
+
     [SHEETS.NOTIFICATIONS]: [
       'id', 'userId', 'category', 'type',
       'title', 'body', 'link',
@@ -503,6 +538,115 @@ const OnInstall = (function () {
     console.log('BudgetCategories seeded: ' + created.join(', ') || '(no new categories)');
   }
 
+  /**
+   * Seed "starter" saved filters (Phase 2g).
+   *
+   * These rows live in `SavedFilters` with `isSystem = true` and
+   * `shareScope = 'org'` so every user sees them in their sidebar. The
+   * seeded set covers the five most common on-boarding tasks per
+   * resource: "My drafts", "Pending my approval", "This month",
+   * "Recently paid", etc.
+   *
+   * Idempotent: keyed off (name, resource). If a filter with the same
+   * (name, resource) already exists, we skip; we never mutate an
+   * existing row here so administrators can safely tweak or delete
+   * starter filters in the sheet without them coming back on next
+   * install. To *reset* starters, delete them and re-run this function.
+   */
+  function seedSavedFilters() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName(SHEETS.SAVED_FILTERS);
+    if (!sheet) {
+      console.log('SavedFilters sheet missing — run migrateSavedFilters() first.');
+      return { created: 0 };
+    }
+
+    const starters = [
+      // Expenses
+      { resource: 'expense', name: 'My drafts', description: 'Draft expenses I have not yet submitted.',
+        filter: { combinator: 'AND', conditions: [{ field: 'status', operator: 'eq', value: 'Draft' }] } },
+      { resource: 'expense', name: 'Awaiting approval', description: 'Expenses moving through the chain.',
+        filter: { combinator: 'AND', conditions: [{ field: 'status', operator: 'in', value: ['PendingPM', 'PendingFinance', 'PendingDirector'] }] } },
+      { resource: 'expense', name: 'Paid this month',
+        filter: { combinator: 'AND', conditions: [
+          { field: 'status', operator: 'eq', value: 'Paid' },
+          { field: 'expenseDate', operator: 'dateWithin', value: 'THIS_MONTH' },
+        ] } },
+
+      // Cash advances
+      { resource: 'cashAdvance', name: 'Awaiting approval',
+        filter: { combinator: 'AND', conditions: [{ field: 'status', operator: 'in', value: ['PendingPM', 'PendingFinance', 'PendingDirector'] }] } },
+      { resource: 'cashAdvance', name: 'Disbursed & pending settlement',
+        filter: { combinator: 'AND', conditions: [{ field: 'status', operator: 'in', value: ['Disbursed', 'PendingSettlement'] }] } },
+
+      // Budget requests
+      { resource: 'budgetRequest', name: 'Awaiting approval',
+        filter: { combinator: 'AND', conditions: [{ field: 'status', operator: 'in', value: ['PendingPM', 'PendingFinance', 'PendingDirector'] }] } },
+      { resource: 'budgetRequest', name: 'Applied this quarter',
+        filter: { combinator: 'AND', conditions: [
+          { field: 'status', operator: 'eq', value: 'Applied' },
+          { field: 'appliedAt', operator: 'dateWithin', value: 'THIS_QUARTER' },
+        ] } },
+
+      // Projects
+      { resource: 'project', name: 'Active projects',
+        filter: { combinator: 'AND', conditions: [{ field: 'status', operator: 'eq', value: 'Active' }] } },
+      { resource: 'project', name: 'Critical or high priority',
+        filter: { combinator: 'AND', conditions: [{ field: 'priority', operator: 'in', value: ['Critical', 'High'] }] } },
+
+      // Employees
+      { resource: 'employee', name: 'Available now',
+        filter: { combinator: 'AND', conditions: [
+          { field: 'availabilityStatus', operator: 'eq', value: 'Available' },
+          { field: 'employmentStatus', operator: 'eq', value: 'Active' },
+        ] } },
+    ];
+
+    const now = DateUtil.nowIso();
+    let created = 0;
+
+    // Load existing (name, resource) pairs once for idempotency.
+    const existing = {};
+    if (sheet.getLastRow() > 1) {
+      const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+      const iName = headers.indexOf('name');
+      const iRes = headers.indexOf('resource');
+      const iSys = headers.indexOf('isSystem');
+      if (iName >= 0 && iRes >= 0) {
+        const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, sheet.getLastColumn()).getValues();
+        rows.forEach(function (r) {
+          if (iSys >= 0 && r[iSys] !== true && r[iSys] !== 'true') return;
+          existing[r[iRes] + '::' + r[iName]] = true;
+        });
+      }
+    }
+
+    starters.forEach(function (s) {
+      const key = s.resource + '::' + s.name;
+      if (existing[key]) return;
+      const id = IdGenerator.generate(ID_PREFIX.SAVED_FILTER);
+      sheet.appendRow([
+        id,
+        'system',                    // userId
+        s.resource,
+        s.name,
+        s.description || '',
+        JSON.stringify(s.filter),
+        'org',                       // shareScope
+        false,                       // isDefault
+        true,                        // isSystem
+        0,                           // sortOrder
+        '',                          // lastUsedAt
+        0,                           // useCount
+        now, 'system', now, 'system', false,
+      ]);
+      created++;
+    });
+
+    console.log('SavedFilters starter set: ' + created + ' new (starters covered: ' + starters.length + ').');
+    return { created: created };
+  }
+
   function seedDefaultAdmin() {
     const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
     const userSheet = ss.getSheetByName(SHEETS.USERS);
@@ -579,6 +723,16 @@ const OnInstall = (function () {
     seedPositions();
     seedBudgetCategories();
     seedDefaultAdmin();
+
+    // Phase 2g — ensure the SavedFilters sheet exists before seeding
+    // starter filters. Safe to call: OnInstall.setupSpreadsheet() covers
+    // fresh installs; migrateSavedFilters() covers upgrades.
+    try {
+      migrateSavedFilters();
+      seedSavedFilters();
+    } catch (e) {
+      console.log('Skipping seedSavedFilters: ' + String(e));
+    }
     console.log('----------------------------------------------------------');
     console.log('SEED COMPLETE. Deploy the Web App and log in with the admin.');
     console.log('----------------------------------------------------------');
@@ -1288,6 +1442,35 @@ const OnInstall = (function () {
     return result;
   }
 
+  // -------------------------------------------------------------------------
+  // migrateSavedFilters — Phase 2g retrofit
+  //
+  // Creates the single SavedFilters sheet if missing and backfills every
+  // Phase-2g column onto existing sheets (belt-and-braces for workspaces
+  // that pre-date the release). Idempotent — safe to re-run.
+  //
+  // No row-level mutation. Seeded starter filters are written separately
+  // by `SavedFilterSeed.seed()` so callers can re-seed without affecting
+  // user-authored rows.
+  // -------------------------------------------------------------------------
+  function migrateSavedFilters() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.SAVED_FILTERS, SCHEMA[SHEETS.SAVED_FILTERS], result);
+    _ensureColumns(ss, SHEETS.SAVED_FILTERS, SCHEMA[SHEETS.SAVED_FILTERS], result);
+
+    console.log('SavedFilter migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
   return {
     setupSpreadsheet: setupSpreadsheet,
     setupDriveRoot: setupDriveRoot,
@@ -1297,6 +1480,7 @@ const OnInstall = (function () {
     seedDepartments: seedDepartments,
     seedPositions: seedPositions,
     seedBudgetCategories: seedBudgetCategories,
+    seedSavedFilters: seedSavedFilters,
     seedDefaultAdmin: seedDefaultAdmin,
     seedAll: seedAll,
     migrateBudgetAddMaCode: migrateBudgetAddMaCode,
@@ -1307,6 +1491,7 @@ const OnInstall = (function () {
     migrateProjectIssues: migrateProjectIssues,
     migratePettyCash: migratePettyCash,
     migrateBudgetRequests: migrateBudgetRequests,
+    migrateSavedFilters: migrateSavedFilters,
     installNotificationTriggers: installNotificationTriggers,
     uninstallNotificationTriggers: uninstallNotificationTriggers,
     installBackupTrigger: installBackupTrigger,
@@ -1356,6 +1541,10 @@ function seedBudgetCategories() {
   return OnInstall.seedBudgetCategories();
 }
 
+function seedSavedFilters() {
+  return OnInstall.seedSavedFilters();
+}
+
 function seedDefaultAdmin() {
   return OnInstall.seedDefaultAdmin();
 }
@@ -1398,6 +1587,10 @@ function migrateProjectIssues() {
 
 function migrateBudgetRequests() {
   return OnInstall.migrateBudgetRequests();
+}
+
+function migrateSavedFilters() {
+  return OnInstall.migrateSavedFilters();
 }
 
 function migratePettyCash() {

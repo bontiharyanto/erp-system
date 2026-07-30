@@ -320,6 +320,10 @@ Semua transition ilegal → `INVALID_STATE_TRANSITION` error.
 | budgetRequest.delete | ✓ | ✗ | ✗ | ✓ own draft | ✗ | ✓ own draft |
 | report.read | ✓ | ✓ all | ✓ all | ✓ own project | ✓ all | ✓ own |
 | report.export | ✓ | ✓ all | ✓ all | ✓ own project | ✓ all | ✓ own |
+| savedFilter.read | ✓ | ✓ own | ✓ own | ✓ own | ✓ own | ✓ own |
+| savedFilter.create | ✓ | ✓ own | ✓ own | ✓ own | ✓ own | ✓ own |
+| savedFilter.update | ✓ | ✓ own | ✓ own | ✓ own | ✓ own | ✓ own |
+| savedFilter.delete | ✓ | ✓ own | ✓ own | ✓ own | ✓ own | ✓ own |
 | auditLog.read | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
 | dashboard.* | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ own |
 
@@ -336,6 +340,14 @@ Scope:
 - **SQL/Sheet injection**: N/A karena API Sheets sudah aman (bukan text-based query). Tapi hindari passing user input ke `Range.setFormula()`
 - **Drive file upload**: MIME allow-list (`application/pdf` + `image/*`) enforced by `ExpenseValidator._mimeRule()` and `CashAdvanceValidator._mimeRule()`; size caps configurable via `Config.EXPENSE` — defaults 25 MB per attachment, ~34 MB per base64 upload payload, 20 attachments per expense/advance. Operators can lower these; raising them requires updating this doc.
 - **XSS defense**: Content Security Policy via meta tag (limited di Apps Script sandbox, but set what we can)
+- **Advanced-filter payload (Phase 2g)**: user-supplied filter DSL is treated as untrusted input. `SavedFilterValidator` enforces the following before either save or apply:
+  - `combinator ∈ { AND, OR }` — no arbitrary strings passed through.
+  - Every `field` MUST appear in `FilterFieldRegistry.RESOURCES[resource].fields` — the field allow-list is code-controlled, so a crafted payload cannot filter on `passwordHash`, `approvalChain`, or any other sensitive column that isn't explicitly filterable.
+  - Every `operator` MUST be legal for the field's `type` per `FILTER_TYPE_OPERATORS` — no ad-hoc operators reach `FilterEngine`.
+  - `conditions.length ≤ Config.FILTERS.MAX_CONDITIONS_PER_FILTER` and `value.length ≤ Config.FILTERS.MAX_VALUE_ARRAY_LENGTH` (for `in`/`notIn`) — DoS bound on per-row eval cost.
+  - `dateWithin` values MUST be one of the fixed `FILTER_DATE_WINDOW` tokens; the actual date range is computed server-side against the ERP timezone.
+  - `FilterEngine.apply()` runs AFTER the calling service's row-level ACL/visibility scope — a saved filter can never widen visibility, only narrow it.
+  - Unknown fields (present in a stale saved filter but no longer in the registry) fail-closed: the condition evaluates `false` for every row.
 
 ### 10.4 Sensitive Data Handling
 
@@ -372,6 +384,7 @@ Wajib log setiap kejadian:
 | Petty cash reconciliation submit/approve/reject | pettyCash | includes variance + adjustment entry id |
 | Budget request create/update/submit/approve/reject/revise/apply/delete | budgetRequest | Apply captures source (and Transfer target) planned before/after in `appliedBudgetDetailBefore/After` + `appliedTargetDetailBefore/After` |
 | Report export | report | `entityId` = report type, `newValue` = `{ type, format, params, rowCount, fileId, fileUrl, filename }` |
+| Saved filter create/update/delete/setDefault | savedFilter | `entityId` = filter id; `newValue` includes the resource + full DSL — useful for auditing which crafted queries a user pinned |
 | User role change | user | |
 | Setting change | setting | |
 

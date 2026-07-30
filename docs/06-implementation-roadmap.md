@@ -761,12 +761,35 @@ Deliverables:
 - **Feature flag**: `Config.FEATURES.REPORT_EXPORT` flipped to `true`.
 - **Docs**: this section, ERD unchanged (no new sheet), `05-security` updated with the new permission matrix rows + audit action, `07-e2e` §7F test checklist, `09-user-manual` sections for Finance / Director / PM / employee.
 
-##### 12.10.g Remaining Phase 2 features (one PR each)
+##### 12.10.g Phase 2g — Advanced Filter builder ✅ DONE
 
-1. **Phase 2g — Advanced Filter builder**
-2. **Phase 2h — Bulk import CSV**
-3. **Phase 2i — Google Calendar sync** for milestones
-4. **Phase 2j — Dark mode**
+Deliverables:
+- **New sheet**: `SavedFilters` (16 columns) — one row per user-authored saved filter for one resource. Fields: `id`, `userId`, `resource`, `name`, `description`, `filter` (JSON blob), `shareScope` (`private` / `org`), `isDefault`, `isSystem`, `sortOrder`, `lastUsedAt`, `useCount`, and standard audit columns. `filter` is the compiled DSL — a `{ combinator: 'AND'|'OR', conditions: [{ field, operator, value }] }` structure validated by `SavedFilterValidator`.
+- **Filter DSL & operator library**: 16 operators grouped by field type (`string` → contains/starts/ends/eq/neq/isEmpty/isNotEmpty; `number`/`currency` → gt/gte/lt/lte/between/eq/neq/isEmpty/isNotEmpty; `date` → gt/gte/lt/lte/between + relative `dateWithin` window; `enum` / `ref` → eq/neq/in/notIn/isEmpty/isNotEmpty; `boolean` → eq). Relative date windows (TODAY / YESTERDAY / LAST_7D / LAST_30D / LAST_90D / THIS_MONTH / LAST_MONTH / THIS_QUARTER / THIS_YEAR / LAST_YEAR) always resolve server-side against the ERP timezone. Enums live in `Enums.gs` (`FILTER_COMBINATOR`, `FILTER_OPERATOR`, `FILTER_DATE_WINDOW`, `FILTER_SHARE_SCOPE`).
+- **FilterFieldRegistry** (`src/02-utilities/FilterFieldRegistry.gs`): per-resource whitelist of filterable fields with type + label + enum/ref metadata. Nine resources shipped: `expense`, `cashAdvance`, `budgetRequest`, `project`, `employee`, `client`, `issue`, `pettyCashFund`, `pettyCashEntry`. Field additions are a **single-file diff**.
+- **FilterEngine** (`src/02-utilities/FilterEngine.gs`): pure, side-effect-free evaluator. `FilterEngine.apply(rows, filter, resource)` walks each row and returns the subset that matches; it never touches Sheets, never opens a spreadsheet, and returns `[]` if the resource is unknown (fail-closed). Unknown fields in a stale saved filter can only under-match, never leak rows.
+- **SavedFilterService** (`src/04-services/SavedFilterService.gs`): CRUD + `apply` preview + `setDefault`. Enforces `Config.FILTERS.MAX_FILTERS_PER_USER_PER_RESOURCE` (default 20), `Config.FILTERS.MAX_CONDITIONS_PER_FILTER` (default 20), and `Config.FILTERS.MAX_VALUE_ARRAY_LENGTH` (default 100). Default-filter invariant (≤ 1 default per user per resource) enforced inside a lock. Only owners can edit/delete their private filters; system filters are read-only.
+- **Extended list services**: `ExpenseService.list`, `CashAdvanceService.list`, `BudgetRequestService.list`, `ProjectService.list`, `EmployeeService.list`, `ClientService.list`, `ProjectIssueService.list`, `PettyCashService.listFunds`, `PettyCashService.listEntries` — all accept `payload.advancedFilter` and apply the engine **AFTER** their row-level ACL / visibility scope, so filters can never widen what the caller is authorised to see.
+- **RBAC**: new `savedFilter` resource with `read`/`create`/`update`/`delete` — everyone gets `own` scope; Admin gets `all` implicitly via wildcard. Sharing is limited to seeded `isSystem = true` starter filters (shareScope `org`); user-to-user sharing is deliberately not shipped in v1 to keep the RBAC surface simple.
+- **Audit**: `savedFilter.CREATE` / `savedFilter.UPDATE` / `savedFilter.DELETE` logged on every mutation (including `setDefault`).
+- **RPC surface**:
+  - `filter.metadata`   → static field/operator/date-window catalogue (safe to cache client-side for the session)
+  - `filter.list`       → caller's private filters + org / system starter filters for the resource, dedup'd by id
+  - `filter.get`        → single filter by id (read-scope check)
+  - `filter.upsert`     → create-or-update; setting `isDefault=true` clears any prior default for the pair
+  - `filter.delete`     → soft-delete a user-owned filter (system filters refused)
+  - `filter.setDefault` → pin/unpin as the resource's default
+  - `filter.apply`      → server-side preview `{ count, total, sample }` for the "Preview count" button
+- **UI**: shared components at `src/ui/modules/advancedFilter/`. A single Bootstrap 5 modal + saved-filters offcanvas + chip-strip template live at the app-shell level; every list view invokes them via `ERP.advancedFilter.mount({ resource, container, onChange })`. The mount injects a toolbar (Advanced filter / Saved filters buttons + active-conditions chip strip) into the caller's container and re-runs the list on change. Wired into 5 core modules in this PR: Expenses, Cash Advances, Budget Requests, Projects, Employees.
+- **Starter filter seed**: ten `isSystem=true`, `shareScope=org` starter filters shipped via `OnInstall.seedSavedFilters()` and included in `seedAll()`. Covers "My drafts", "Awaiting approval", "Paid this month", "Disbursed & pending settlement", "Applied this quarter", "Active projects", "Critical or high priority", and "Available now". Seed is idempotent (keyed off `(name, resource)`).
+- **Feature flag**: `Config.FEATURES.ADVANCED_FILTER` set to `true`.
+- **Docs**: this section, `02-db-design` (SavedFilters sheet + JSON DSL notes), `04-architecture-and-api` (`FilterEngine`, `FilterFieldRegistry`, `SavedFilterService`, RPC catalog), `05-security` (RBAC + audit + injection-safety notes), `07-e2e` §7G test checklist, `09-user-manual` sections for every role.
+
+##### 12.10.h Remaining Phase 2 features (one PR each)
+
+1. **Phase 2h — Bulk import CSV**
+2. **Phase 2i — Google Calendar sync** for milestones
+3. **Phase 2j — Dark mode**
 
 ### 12.11 Phase 3 — Future (On Demand)
 

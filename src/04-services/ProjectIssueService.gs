@@ -233,6 +233,13 @@ const ProjectIssueService = (function () {
 
     rows = _visibilityFilter(rows, ctx);
 
+    // Phase 2g — Advanced Filter builder (AND with the simple filters).
+    // Applied AFTER row-level ACL / visibility so filters can never
+    // widen what the caller is already authorised to see.
+    if (payload && payload.advancedFilter) {
+      rows = FilterEngine.apply(rows, payload.advancedFilter, 'issue');
+    }
+
     // Sort: escalated first, then open-in-progress, then resolved, then closed.
     // Within a bucket, priority DESC (Critical > High > Medium > Low),
     // then newest first.

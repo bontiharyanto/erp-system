@@ -310,6 +310,13 @@ const PettyCashService = (function () {
     }
 
     rows = _visibilityFilterFunds(rows, ctx);
+
+    // Phase 2g — Advanced Filter builder. Applied AFTER row-level ACL so
+    // filters can never widen the caller's visibility scope.
+    if (payload && payload.advancedFilter) {
+      rows = FilterEngine.apply(rows, payload.advancedFilter, 'pettyCashFund');
+    }
+
     rows.sort(function (a, b) {
       // Active funds first, then below-threshold flagged.
       const sa = a.status === PETTY_CASH_FUND_STATUS.ACTIVE ? 0 : 1;
@@ -546,6 +553,12 @@ const PettyCashService = (function () {
       rows = rows.filter(function (r) {
         return visible[r.fundId] || r.submittedBy === ctx.userId;
       });
+    }
+
+    // Phase 2g — Advanced Filter builder. Applied AFTER row-level ACL so
+    // filters can never widen the caller's visibility scope.
+    if (payload && payload.advancedFilter) {
+      rows = FilterEngine.apply(rows, payload.advancedFilter, 'pettyCashEntry');
     }
 
     rows.sort(function (a, b) {

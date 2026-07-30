@@ -20,6 +20,8 @@
       maByProject: {},
       current: null,
       filters: { projectId: '', status: '', type: '', mine: false, awaitingMe: false },
+      advancedFilter: null,  // Phase 2g
+      afHandle: null,        // Phase 2g
       formModal: null,
       rejectModal: null,
     };
@@ -184,6 +186,7 @@
       if (f.type) payload.type = f.type;
       if (f.mine) payload.mine = true;
       if (f.awaitingMe) payload.awaitingMe = true;
+      if (STATE.advancedFilter) payload.advancedFilter = STATE.advancedFilter;
       var tbody = document.getElementById('erp-brq-tbody');
       if (tbody) tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted py-5">Loading…</td></tr>';
       return ERP.api('budgetRequest.list', payload).then(function (rows) {
@@ -639,6 +642,21 @@
       STATE.current = null;
 
       document.getElementById('erp-brq-new-btn').addEventListener('click', function () { openFormModal(null); });
+
+      // Phase 2g — mount Advanced Filter toolbar.
+      var afMount = document.getElementById('erp-brq-af-mount');
+      if (afMount && ERP.advancedFilter) {
+        afMount.innerHTML = '';
+        STATE.advancedFilter = null;
+        STATE.afHandle = ERP.advancedFilter.mount({
+          resource: 'budgetRequest',
+          container: afMount,
+          onChange: function (filter) {
+            STATE.advancedFilter = filter;
+            loadRows();
+          },
+        });
+      }
 
       loadRefData().then(function () {
         bindListFilters();

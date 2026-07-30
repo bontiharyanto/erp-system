@@ -295,6 +295,13 @@ const ExpenseService = (function () {
           });
         }
       }
+
+      // Phase 2g — Advanced Filter builder. Applied AFTER the built-in
+      // simple filters (project / status / requester / date range) so
+      // the two compose with AND semantics.
+      if (payload.advancedFilter) {
+        rows = FilterEngine.apply(rows, payload.advancedFilter, 'expense');
+      }
     }
 
     // Sort: chain-active states first (in the order they walk the chain),

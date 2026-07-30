@@ -28,6 +28,14 @@
     <?!= include('modules/assignment/AssignmentModal') ?>
 
     <!--
+      Advanced Filter builder (Phase 2g). The modal + offcanvas + chip
+      templates live in AdvancedFilter.html and are always mounted so
+      any list view can invoke them via `ERP.advancedFilter.mount()`
+      without cloning nested templates on every route change.
+    -->
+    <?!= include('modules/advancedFilter/AdvancedFilter') ?>
+
+    <!--
       Server-rendered partials stashed as hidden templates. app.js pulls them
       out and injects them into the DOM as routes are entered. This avoids
       embedding partials as JS-string literals (which would break on
@@ -62,6 +70,7 @@
     <template id="erp-tpl-settings"><?!= include('modules/settings/Settings') ?></template>
 
     <?!= include('assets/app.js') ?>
+    <?!= include('modules/advancedFilter/AdvancedFilter.js') ?>
     <?!= include('modules/employee/Employee.js') ?>
     <?!= include('modules/client/Client.js') ?>
     <?!= include('modules/project/Project.js') ?>

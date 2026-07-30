@@ -20,6 +20,8 @@
       clients: [],
       employees: [],
       filters: { query: '', clientId: '', status: '', priority: '', projectType: '' },
+      advancedFilter: null,  // Phase 2g
+      afHandle: null,        // Phase 2g
       formModal: null,
       formStep: 1,
       formMilestones: [],
@@ -175,6 +177,7 @@
         priority: STATE.filters.priority || undefined,
         projectType: STATE.filters.projectType || undefined,
       };
+      if (STATE.advancedFilter) payload.advancedFilter = STATE.advancedFilter;
       return ERP.api('project.list', payload)
         .then(function (rows) {
           STATE.rows = Array.isArray(rows) ? rows : [];
@@ -832,6 +835,21 @@
       STATE.formModal = null;
       STATE.msModal = null;
       wireListOnce();
+
+      // Phase 2g — mount Advanced Filter toolbar.
+      var afMount = document.getElementById('erp-prj-af-mount');
+      if (afMount && ERP.advancedFilter) {
+        afMount.innerHTML = '';
+        STATE.advancedFilter = null;
+        STATE.afHandle = ERP.advancedFilter.mount({
+          resource: 'project',
+          container: afMount,
+          onChange: function (filter) {
+            STATE.advancedFilter = filter;
+            loadRows();
+          },
+        });
+      }
 
       var params = route && route.params ? route.params : [];
       if (params.length && params[0]) {

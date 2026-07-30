@@ -264,6 +264,45 @@ const Config = Object.freeze({
   },
 
   /**
+   * Advanced Filter builder (Phase 2g).
+   *
+   * The saved-filter engine is a pure JavaScript walker over each list
+   * service's already-scoped result set — it never opens a fresh Sheet
+   * connection and never bypasses `PermissionService.require()`. Rows are
+   * matched in memory by `FilterEngine.apply(rows, filter, fields, ctx)`
+   * *after* the service's row-level ACL has trimmed the list.
+   *
+   * `MAX_CONDITIONS_PER_FILTER` — hard cap enforced in
+   * `SavedFilterValidator.validate()`. Users hitting the cap should split
+   * the query into two saved filters instead of nesting deeper. This also
+   * bounds the per-row eval cost when a list is large.
+   *
+   * `MAX_FILTERS_PER_USER_PER_RESOURCE` — soft cap enforced when creating
+   * a new filter. Users trying to save the 21st filter for the same
+   * resource must delete an existing one first. Prevents unbounded sidebar
+   * clutter and one-user-fills-the-sheet abuse.
+   *
+   * `MAX_VALUE_ARRAY_LENGTH` — hard cap on the `value` array for `in` /
+   * `notIn` operators. A user selecting 500 projects in an `in` picker is
+   * almost certainly abuse.
+   *
+   * `NAME_MAX_LENGTH` / `DESCRIPTION_MAX_LENGTH` — display safety caps.
+   *
+   * `SYSTEM_FILTER_MARKER` — seed filters are marked with
+   * `isSystem = true` so they appear for every user in the "Starter
+   * filters" section of the sidebar, and cannot be edited/deleted from
+   * the UI (only re-seeded).
+   */
+  FILTERS: {
+    MAX_CONDITIONS_PER_FILTER: 20,
+    MAX_FILTERS_PER_USER_PER_RESOURCE: 20,
+    MAX_VALUE_ARRAY_LENGTH: 100,
+    NAME_MAX_LENGTH: 100,
+    DESCRIPTION_MAX_LENGTH: 500,
+    SYSTEM_FILTER_MARKER: '__system__',
+  },
+
+  /**
    * Daily backup policy — Phase 1g-α.
    *
    * `runDailyBackup()` copies the primary spreadsheet into a "Backups"
@@ -303,6 +342,7 @@ const Config = Object.freeze({
     PETTY_CASH: true, // Phase 2d
     BUDGET_REQUEST: true, // Phase 2e
     REPORT_EXPORT: true, // Phase 2f
+    ADVANCED_FILTER: true, // Phase 2g
     DARK_MODE: false, // Phase 2
   },
 

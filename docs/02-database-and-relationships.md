@@ -530,6 +530,38 @@ Draft ─submit─▶ PendingPM ─approve─▶ PendingFinance ─approve─▶
 
 Retention: never — every mutation to a budget line MUST leave an audit trail.
 
+#### 3.4.17f `SavedFilters` (Phase 2g)
+
+One row per user-authored (or seeded) saved filter for one resource. The compiled filter DSL is stored as a JSON blob in the `filter` column and evaluated by `FilterEngine` against the caller-visible rows produced by each list service.
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `FLT_*` |
+| userId | string | FK → Users.id (owner); `'system'` for seeded starter filters |
+| resource | string | one of `expense` \| `cashAdvance` \| `budgetRequest` \| `project` \| `employee` \| `client` \| `issue` \| `pettyCashFund` \| `pettyCashEntry` |
+| name | string | ≤ `Config.FILTERS.NAME_MAX_LENGTH` (default 100) |
+| description | string | ≤ `Config.FILTERS.DESCRIPTION_MAX_LENGTH` (default 500), optional |
+| filter | text | JSON: `{ combinator: 'AND'\|'OR', conditions: [{ field, operator, value }] }`; conditions capped at `Config.FILTERS.MAX_CONDITIONS_PER_FILTER` (default 20); `in`/`notIn` value arrays capped at `Config.FILTERS.MAX_VALUE_ARRAY_LENGTH` (default 100) |
+| shareScope | enum | `private` (default) — visible only to `userId`; `org` — visible to every user (seeded starters only in v1) |
+| isDefault | boolean | at most one `true` per `(userId, resource)`; enforced inside a lock by `SavedFilterService.setDefault` |
+| isSystem | boolean | `true` for seeded starter filters — read-only from the UI |
+| sortOrder | number | ties break by `name` |
+| lastUsedAt | datetime | updated by `filter.apply` (nullable) |
+| useCount | number | updated by `filter.apply` |
+| audit fields | | createdAt / createdBy / updatedAt / updatedBy / isDeleted |
+
+**Filter DSL invariants** (enforced by `SavedFilterValidator`):
+- `combinator ∈ { AND, OR }` (top-level only; no nested groups in v1).
+- `conditions[i].field` MUST be present in `FilterFieldRegistry.RESOURCES[resource].fields` — a stale filter referencing a since-removed column fails-closed (rows fail the condition) rather than fails-open.
+- `conditions[i].operator` MUST be allowed for `field.type` per `FILTER_TYPE_OPERATORS`; e.g. `contains` on a numeric field is rejected at save time.
+- Presence operators (`isEmpty` / `isNotEmpty`) ignore `value`; comparison operators require `value`.
+- `dateWithin` value MUST be one of the `FILTER_DATE_WINDOW` tokens (server-side resolved).
+- `in` / `notIn` require a non-empty array `value`; `between` requires a two-element array.
+
+Retention: never (user preference).
+
+**Per-user, per-resource cap**: `Config.FILTERS.MAX_FILTERS_PER_USER_PER_RESOURCE` (default 20). Creating the 21st filter throws `ValidationError` — user must delete an existing filter first.
+
 #### 3.4.18 `Notifications`
 | Column | Type | Constraint |
 |---|---|---|
