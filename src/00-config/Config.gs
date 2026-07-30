@@ -423,7 +423,7 @@ const Config = Object.freeze({
     ADVANCED_FILTER: true, // Phase 2g
     BULK_IMPORT: true, // Phase 2h
     CALENDAR_SYNC: true, // Phase 2i
-    DARK_MODE: false, // Phase 2
+    DARK_MODE: true, // Phase 2j
   },
 
   /** Environment: 'dev' | 'staging' | 'prod'. Read from ScriptProperties at boot. */

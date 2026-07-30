@@ -52,6 +52,7 @@ Format kolom: `columnName : type : constraint`
 | failedLoginCount | number | default 0 |
 | passwordResetToken | string | nullable, expires 1 jam |
 | passwordResetExpiry | datetime | nullable |
+| theme | enum | Phase 2j — `light` / `dark` / `auto`. Blank = `auto` (follow OS `prefers-color-scheme`). Written only by `AuthService.setTheme`; consumed on every login / `auth.me` response. |
 | createdAt/By, updatedAt/By, isDeleted | audit | standard |
 
 Index: email (in-memory cache map).

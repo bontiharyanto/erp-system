@@ -44,7 +44,15 @@ const AuthService = (function () {
       employeeId: user.employeeId || null,
       status: user.status,
       lastLoginAt: user.lastLoginAt || null,
+      // Phase 2j — UI theme preference. Blank / missing = 'auto' (follow OS).
+      theme: _normaliseTheme(user.theme),
     };
+  }
+
+  function _normaliseTheme(raw) {
+    const v = String(raw || '').trim().toLowerCase();
+    if (v === USER_THEME.LIGHT || v === USER_THEME.DARK) return v;
+    return USER_THEME.AUTO;
   }
 
   function _requireActive(user) {
@@ -291,6 +299,44 @@ const AuthService = (function () {
     });
   }
 
+  // ---------- setTheme (Phase 2j) ----------
+  //
+  // Persists the user's UI theme choice. Called from the top-bar toggle
+  // and the Preferences → Appearance form. Any authenticated user may
+  // change their own theme — the RPC does not accept a `userId`
+  // parameter. Errors are non-blocking on the client (the theme still
+  // applies locally via localStorage; failure only means the next fresh
+  // login on another device won't pick it up automatically).
+  function setTheme(payload, ctx) {
+    if (!ctx || !ctx.userId) throw AuthError('Not authenticated.');
+    AuthValidator.validateSetTheme(payload);
+    const theme = _normaliseTheme(payload.theme);
+
+    const user = UserRepository.findById(ctx.userId);
+    if (!user) throw AuthError('Session is stale. Please sign in again.');
+
+    const previousTheme = _normaliseTheme(user.theme);
+    if (previousTheme === theme) {
+      return Response.ok({ user: _publicUserView(user) });
+    }
+
+    UserRepository.update(ctx.userId, { theme: theme }, ctx);
+    const updated = UserRepository.findById(ctx.userId);
+
+    AuditService.log(
+      {
+        action: AUDIT_ACTION.UPDATE,
+        module: AUDIT_MODULE.USER,
+        entityId: ctx.userId,
+        oldValue: { theme: previousTheme },
+        newValue: { theme: theme },
+      },
+      ctx
+    );
+
+    return Response.ok({ user: _publicUserView(updated) });
+  }
+
   return {
     login: login,
     logout: logout,
@@ -298,6 +344,7 @@ const AuthService = (function () {
     reset: reset,
     changePassword: changePassword,
     me: me,
+    setTheme: setTheme,
   };
 })();
 

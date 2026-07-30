@@ -34,6 +34,7 @@ const OnInstall = (function () {
       'id', 'email', 'passwordHash', 'roleId', 'employeeId',
       'status', 'lastLoginAt', 'failedLoginCount',
       'passwordResetToken', 'passwordResetExpiry',
+      'theme', // Phase 2j — 'light' | 'dark' | 'auto' (blank = 'auto')
     ],
     [SHEETS.ROLES]: ['id', 'code', 'name', 'description', 'isSystem'],
     [SHEETS.PERMISSIONS]: ['id', 'roleId', 'resource', 'action', 'scope'],
@@ -1637,6 +1638,25 @@ const OnInstall = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // migrateUserTheme — Phase 2j retrofit
+  //
+  // Appends the `theme` column to `Users`. Blank cells are interpreted
+  // by the client as `auto` (follow OS `prefers-color-scheme`), so no
+  // row-level backfill is needed. Idempotent — the underlying
+  // `_ensureColumns` no-ops when the column already exists.
+  // -------------------------------------------------------------------------
+  function migrateUserTheme() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = { sheetsCreated: [], columnsAdded: {} };
+    _ensureColumns(ss, SHEETS.USERS, SCHEMA[SHEETS.USERS], result);
+    console.log('User theme migration:');
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
   // migrateAll — one-shot upgrade for existing workspaces.
   //
   // Runs every per-phase migration in chronological order. Every step is
@@ -1661,6 +1681,7 @@ const OnInstall = (function () {
       ['migrateSavedFilters',    migrateSavedFilters],
       ['migrateImportJobs',      migrateImportJobs],
       ['migrateCalendarSync',    migrateCalendarSync],
+      ['migrateUserTheme',       migrateUserTheme],
     ];
     const summary = { ok: [], failed: [] };
     steps.forEach(function (pair) {
@@ -1706,6 +1727,7 @@ const OnInstall = (function () {
     migrateSavedFilters: migrateSavedFilters,
     migrateImportJobs: migrateImportJobs,
     migrateCalendarSync: migrateCalendarSync,
+    migrateUserTheme: migrateUserTheme,
     migrateAll: migrateAll,
     installNotificationTriggers: installNotificationTriggers,
     uninstallNotificationTriggers: uninstallNotificationTriggers,
@@ -1818,6 +1840,10 @@ function migrateImportJobs() {
 
 function migrateCalendarSync() {
   return OnInstall.migrateCalendarSync();
+}
+
+function migrateUserTheme() {
+  return OnInstall.migrateUserTheme();
 }
 
 function migrateAll() {

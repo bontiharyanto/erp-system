@@ -17,6 +17,7 @@ const UserRepository = (function () {
       'id', 'email', 'passwordHash', 'roleId', 'employeeId',
       'status', 'lastLoginAt', 'failedLoginCount',
       'passwordResetToken', 'passwordResetExpiry',
+      'theme', // Phase 2j — see USER_THEME enum
     ],
   });
 

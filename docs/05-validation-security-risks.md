@@ -376,6 +376,7 @@ Scope:
   - **Best-effort semantics** — sync errors NEVER fail the parent write. Failures land as `Failed` map rows with the SDK error truncated to 500 chars; the nightly `CalendarService.runDailySync` sweep retries them.
   - **One-way drift resolution** — manual edits on the Google side are NOT re-imported. The nightly sweep re-applies ERP state, so the calendar cannot leak information that ERP hasn't been asked to share.
   - **Content sanitisation** — event `title`, `description`, and `location` come from ERP fields that have already been validated by `ProjectValidator` / `MilestoneValidator`; `attendees` are email-regex-checked; no user-supplied HTML reaches the calendar (Google Calendar strips HTML in event bodies anyway).
+- **Dark mode (Phase 2j)**: `auth.setTheme` accepts a single enum value (`light` / `dark` / `auto`) validated by `AuthValidator.validateSetTheme`. The RPC has no scope check beyond "authenticated" because users can only change their own theme — there is no `userId` parameter and the write always targets `ctx.userId`. Every write is audit-logged on module `user` with `oldValue.theme` / `newValue.theme`. No sensitive data is exposed by the response (which only echoes back the caller's own public view).
 
 ### 10.4 Sensitive Data Handling
 

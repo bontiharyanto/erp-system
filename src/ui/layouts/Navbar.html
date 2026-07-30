@@ -10,6 +10,22 @@
   <div class="flex-grow-1"></div>
 
   <!--
+    Phase 2j — theme toggle. One button that cycles
+    light → dark → auto. Icon + tooltip reflect the current preference,
+    not the effective theme, so 'auto' remains discoverable.
+  -->
+  <button
+    type="button"
+    class="erp-theme-toggle me-3"
+    id="erp-theme-toggle"
+    data-feature="DARK_MODE"
+    aria-label="Theme"
+    title="Theme"
+  >
+    <span class="material-icons">light_mode</span>
+  </button>
+
+  <!--
     Notification bell — Bootstrap dropdown. The dropdown menu contents
     are rendered by Notification.js on open + on hashchange, and the
     unread badge is refreshed every 60s via polling.
@@ -67,7 +83,7 @@
       </li>
       <li>
         <a class="dropdown-item" href="#/preferences">
-          <span class="material-icons align-middle me-2">tune</span>Notification preferences
+          <span class="material-icons align-middle me-2">tune</span>Preferences
         </a>
       </li>
       <li>
