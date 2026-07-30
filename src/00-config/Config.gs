@@ -231,6 +231,39 @@ const Config = Object.freeze({
   },
 
   /**
+   * Report exports (Phase 2f).
+   *
+   * Rendering pipeline: `ReportService` builds a structured report
+   * (headers + rows + meta), `ReportRenderer` writes it to a **temporary**
+   * Google Sheet under `DRIVE_ROOT_FOLDER_ID / <FOLDER_NAME> / _tmp`, exports
+   * via `docs.google.com/spreadsheets/{id}/export?format=<pdf|xlsx>` using
+   * `UrlFetchApp` with the caller's OAuth token, saves the resulting Blob
+   * under `<FOLDER_NAME> / <YYYY>-<MM>`, and immediately trashes the temp
+   * sheet. CSV bypasses the temp sheet entirely (Blob assembled in-memory).
+   *
+   * `MAX_ROWS_PER_REPORT` guards against wall-clock timeouts (30s Apps
+   * Script hard cap on `UrlFetchApp`). Reports above the cap must be
+   * paginated (fiscal year, month-by-month, or per-project).
+   *
+   * `RETENTION_DAYS` — a nightly sweep trashes report files older than
+   * this. Set to 0 to disable auto-cleanup (files retained forever).
+   *
+   * `TEMP_SHEET_TTL_MINUTES` — if a temp sheet is orphaned by a crash mid
+   * render, the same sweep trashes it after this age.
+   */
+  REPORT: {
+    FOLDER_NAME: 'reports',
+    TEMP_SUBFOLDER: '_tmp',
+    MAX_ROWS_PER_REPORT: 5000,
+    RETENTION_DAYS: 30,
+    TEMP_SHEET_TTL_MINUTES: 60,
+    PDF_PAGE_SIZE: 'A4',
+    PDF_ORIENTATION_DEFAULT: 'portrait',
+    PDF_MARGINS_INCHES: { top: 0.5, bottom: 0.5, left: 0.5, right: 0.5 },
+    NAME_PREFIX: 'Report',
+  },
+
+  /**
    * Daily backup policy — Phase 1g-α.
    *
    * `runDailyBackup()` copies the primary spreadsheet into a "Backups"
@@ -269,7 +302,7 @@ const Config = Object.freeze({
     ISSUES: true, // Phase 2c
     PETTY_CASH: true, // Phase 2d
     BUDGET_REQUEST: true, // Phase 2e
-    REPORT_EXPORT: false, // Phase 2
+    REPORT_EXPORT: true, // Phase 2f
     DARK_MODE: false, // Phase 2
   },
 

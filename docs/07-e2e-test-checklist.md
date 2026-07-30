@@ -512,6 +512,77 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 
 ---
 
+## 7F. Reports Export (Phase 2f)
+
+### 7F.1 Catalogue + visibility
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7F.1.1 | Log in as Employee → Reports nav | Catalogue lists Expense Register / Cash Advance Register / Petty Cash Statement (own scope); BudgetVsActual and Project Portfolio hidden |
+| 7F.1.2 | Log in as PM | All 6 reports listed; scope badge shows "my projects" |
+| 7F.1.3 | Log in as Finance | All 6 reports listed; scope badge shows "organisation-wide" |
+| 7F.1.4 | Log in as Director | All 6 reports listed; scope badge shows "organisation-wide" |
+
+### 7F.2 Budget vs Actual
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7F.2.1 | Pick BudgetVsActual → select project + fiscal year with an Approved budget → Preview | Table renders with MA / Category / Planned / Realized / Outstanding / Remaining / Util. columns + total row |
+| 7F.2.2 | Export PDF | Drive URL opens A4 landscape PDF matching preview layout; audit `report.EXPORT` written |
+| 7F.2.3 | Export XLSX | Downloaded XLSX opens in Excel/Google Sheets with number formats + header row frozen |
+| 7F.2.4 | Export CSV | Browser downloads .csv; Drive copy also saved |
+| 7F.2.5 | Pick a fiscal year with NO budget on that project | NOT_FOUND error surfaced as friendly toast |
+| 7F.2.6 | PM tries to run BvA on a project they DO NOT manage / are assigned to | PERMISSION_DENIED |
+
+### 7F.3 Registers (Expense / Cash Advance / Budget Request)
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7F.3.1 | Set from=today-30, to=today, no project filter → Preview | All expenses/CAs/BRQs from last 30 days rendered; total row correct |
+| 7F.3.2 | Add a project filter | Table filtered to that project only |
+| 7F.3.3 | Add a status filter (`Paid` for expenses, `Settled` for CAs, `Applied` for BRQs) | Only rows in that state |
+| 7F.3.4 | Employee runs Expense Register → sees only own expenses | Rows are scoped by requesterId |
+| 7F.3.5 | Set from > to | ValidationError before render |
+| 7F.3.6 | Set range > 366 days | ValidationError "range too wide" |
+
+### 7F.4 Petty Cash Statement
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7F.4.1 | Custodian picks their fund + last 30 days → Preview | Opening balance + posted entries in order + closing balance |
+| 7F.4.2 | Employee picks another custodian's fund | PERMISSION_DENIED (fund not visible) |
+| 7F.4.3 | Export PDF | Landscape PDF; entries table has running balance column |
+
+### 7F.5 Project Portfolio
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7F.5.1 | Director → Project Portfolio → Preview | All non-deleted projects with client / PM / status / contract / planned / realized / util / progress |
+| 7F.5.2 | Filter by status = "Active" | Only Active projects shown |
+| 7F.5.3 | PM → Project Portfolio | Only projects they manage or are assigned to |
+
+### 7F.6 Deep-links from other modules
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7F.6.1 | Open an Approved Budget detail → "Budget vs Actual" button | Navigates to `#/reports/BudgetVsActual?projectId=…&fiscalYear=…` with fields pre-filled and preview button enabled |
+| 7F.6.2 | Open a Draft/Rejected Budget detail | Export button hidden |
+| 7F.6.3 | Open Expense list → "Export register" button | Navigates to `#/reports/ExpenseRegister` with sensible date defaults |
+| 7F.6.4 | Open Cash Advance list → "Export register" button | Navigates to `#/reports/CashAdvanceRegister` with defaults |
+| 7F.6.5 | Open a Petty Cash fund detail → "Statement" button | Navigates to `#/reports/PettyCashStatement?fundId=…&from=…&to=…` |
+
+### 7F.7 Renderer resilience + retention
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7F.7.1 | Export a report → check Drive `<root>/reports/<YYYY>-<MM>/` | File saved with the sensible filename; MIME correct |
+| 7F.7.2 | Check `<root>/reports/_tmp/` after several exports | No temp Sheets remain (trashed inline) |
+| 7F.7.3 | Kill the export midway (close tab during PDF render) | Nightly `runDailyBackup()` sweep trashes the orphaned temp Sheet the next morning |
+| 7F.7.4 | Wait > `Config.REPORT.RETENTION_DAYS` (30 default) | Nightly sweep trashes the export file; Drive still retains it in Trash for 30 days |
+| 7F.7.5 | Run a report that would produce > 5000 rows | ValidationError "over_cap" with hint to tighten filters; no file rendered |
+
+### 7F.8 RBAC + audit
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7F.8.1 | Any user with `report.read` runs a report | Preview works |
+| 7F.8.2 | User without `report.export` (custom role) sees the picker | Export buttons disabled with tooltip explaining preview-only |
+| 7F.8.3 | Every successful export writes one `AuditLogs` row with `action=EXPORT`, `module=report` | Row includes `entityId` (report type) + `newValue` with format, params, rowCount, fileId, fileUrl |
+
+---
+
 ## 8. Approval Inbox
 
 | # | Step | ✅ Expected |

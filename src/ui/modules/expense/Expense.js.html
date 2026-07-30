@@ -957,6 +957,10 @@
       document.getElementById('erp-exp-new-btn').addEventListener('click', function () {
         openFormModal(null);
       });
+      var exportLink = document.getElementById('erp-exp-export-link');
+      if (exportLink && ERP.can && ERP.can('report', 'read', 'own')) {
+        exportLink.hidden = false;
+      }
       bindListFilters();
       bindFormOnce();
       bindRejectFormOnce();

@@ -354,6 +354,7 @@ const AUDIT_ACTION = Object.freeze({
   RESUME: 'RESUME',
   APPLY: 'APPLY',
   REVISE: 'REVISE',
+  EXPORT: 'EXPORT',
   PASSWORD_CHANGE: 'PASSWORD_CHANGE',
   PASSWORD_RESET: 'PASSWORD_RESET',
   PERMISSION_DENIED: 'PERMISSION_DENIED',
@@ -375,7 +376,36 @@ const AUDIT_MODULE = Object.freeze({
   ISSUE: 'issue',
   PETTY_CASH: 'pettyCash',
   BUDGET_REQUEST: 'budgetRequest',
+  REPORT: 'report',
   SETTING: 'setting',
+});
+
+/**
+ * Report catalogue (Phase 2f).
+ *
+ * Each type maps 1:1 to a builder in `ReportService` and a param schema in
+ * `ReportValidator`. Values are the wire format used on the RPC surface and
+ * persisted verbatim in `AuditLogs.entityId` for export events.
+ */
+const REPORT_TYPE = Object.freeze({
+  BUDGET_VS_ACTUAL: 'BudgetVsActual',
+  EXPENSE_REGISTER: 'ExpenseRegister',
+  CASH_ADVANCE_REGISTER: 'CashAdvanceRegister',
+  PETTY_CASH_STATEMENT: 'PettyCashStatement',
+  PROJECT_PORTFOLIO: 'ProjectPortfolio',
+  BUDGET_REQUEST_REGISTER: 'BudgetRequestRegister',
+});
+
+/**
+ * Export formats. Both go through `ReportRenderer` — PDF via
+ * `?format=pdf` on the temp Sheet export URL (A4 portrait, fit-to-width);
+ * XLSX via `?format=xlsx` on the same URL. CSV kept for cheap browser
+ * downloads without hitting the export URL at all.
+ */
+const REPORT_FORMAT = Object.freeze({
+  PDF: 'pdf',
+  XLSX: 'xlsx',
+  CSV: 'csv',
 });
 
 /** Aggregation for validator whitelist checks. */
@@ -404,6 +434,8 @@ const ENUMS = Object.freeze({
   PETTY_CASH_RECON_STATUS,
   BUDGET_REQUEST_STATUS,
   BUDGET_REQUEST_TYPE,
+  REPORT_TYPE,
+  REPORT_FORMAT,
   NOTIFICATION_CATEGORY,
   NOTIFICATION_TYPE,
   NOTIFICATION_EMAIL_STATUS,

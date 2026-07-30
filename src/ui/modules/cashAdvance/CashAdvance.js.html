@@ -704,6 +704,8 @@
       STATE.current = null;
 
       document.getElementById('erp-ca-new-btn').addEventListener('click', function () { openFormModal(null); });
+      var caExport = document.getElementById('erp-ca-export-link');
+      if (caExport && ERP.can && ERP.can('report', 'read', 'own')) caExport.hidden = false;
 
       loadRefData().then(function () {
         bindListFilters();

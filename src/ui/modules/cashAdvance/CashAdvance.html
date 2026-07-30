@@ -21,10 +21,16 @@
         Request money before spending. Draft &rarr; PM &rarr; Finance &rarr; Director (gated by amount) &rarr; Disbursed &rarr; Settled with receipts.
       </p>
     </div>
-    <button class="btn btn-primary" id="erp-ca-new-btn">
-      <span class="material-icons align-middle me-1" style="font-size:18px;">account_balance_wallet</span>
-      New cash advance
-    </button>
+    <div class="d-flex gap-2">
+      <a class="btn btn-outline-secondary" id="erp-ca-export-link" href="#/reports/CashAdvanceRegister" hidden>
+        <span class="material-icons align-middle me-1" style="font-size:18px;">insights</span>
+        Export register
+      </a>
+      <button class="btn btn-primary" id="erp-ca-new-btn">
+        <span class="material-icons align-middle me-1" style="font-size:18px;">account_balance_wallet</span>
+        New cash advance
+      </button>
+    </div>
   </div>
 
   <div class="card mb-3">

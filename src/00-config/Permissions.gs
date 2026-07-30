@@ -67,6 +67,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'notification', action: 'read', scope: 'own' },
     { resource: 'auditLog', action: 'read', scope: 'all' },
     { resource: 'report', action: 'read', scope: 'all' },
+    { resource: 'report', action: 'export', scope: 'all' },
   ],
 
   FINANCE: [
@@ -116,6 +117,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'pettyCash', action: 'fund.suspend', scope: 'all' },
     { resource: 'notification', action: 'read', scope: 'own' },
     { resource: 'report', action: 'read', scope: 'all' },
+    { resource: 'report', action: 'export', scope: 'all' },
   ],
 
   PM: [
@@ -167,6 +169,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'pettyCash', action: 'create', scope: 'own' },
     { resource: 'notification', action: 'read', scope: 'own' },
     { resource: 'report', action: 'read', scope: 'own' },
+    { resource: 'report', action: 'export', scope: 'own' },
   ],
 
   OM: [
@@ -212,6 +215,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'pettyCash', action: 'reconcile', scope: 'all' },
     { resource: 'notification', action: 'read', scope: 'own' },
     { resource: 'report', action: 'read', scope: 'all' },
+    { resource: 'report', action: 'export', scope: 'all' },
   ],
 
   SUPERVISOR: [
@@ -237,6 +241,8 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'pettyCash', action: 'read', scope: 'own' },
     { resource: 'pettyCash', action: 'create', scope: 'own' },
     { resource: 'notification', action: 'read', scope: 'own' },
+    { resource: 'report', action: 'read', scope: 'own' },
+    { resource: 'report', action: 'export', scope: 'own' },
   ],
 
   EMPLOYEE: [
@@ -261,6 +267,8 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'pettyCash', action: 'read', scope: 'own' },
     { resource: 'pettyCash', action: 'create', scope: 'own' },
     { resource: 'notification', action: 'read', scope: 'own' },
+    { resource: 'report', action: 'read', scope: 'own' },
+    { resource: 'report', action: 'export', scope: 'own' },
   ],
 });
 

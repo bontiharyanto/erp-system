@@ -135,6 +135,18 @@ Semua return `{ok: boolean, message: string}`.
 - Reject: `rejectReason` required 5..500 char.
 - Revise: only allowed from Rejected; owner (or `budgetRequest.update.all`) only.
 
+**Report Export (Phase 2f)**
+- `type` ∈ enum `REPORT_TYPE`; unknown types rejected.
+- `format` ∈ enum `REPORT_FORMAT` (`pdf` | `xlsx` | `csv`).
+- Per-report param rules (`ReportValidator`):
+  - `BudgetVsActual`: `projectId` FK, `fiscalYear` 2000..2100.
+  - `ExpenseRegister`, `CashAdvanceRegister`, `BudgetRequestRegister`: `from` + `to` valid dates with `to ≥ from`; span ≤ 366 days; optional `status` restricted to the module's own enum.
+  - `PettyCashStatement`: `fundId` FK, `from` + `to` valid, `to ≥ from`, span ≤ 366 days.
+  - `ProjectPortfolio`: optional `status` ∈ `PROJECT_STATUS`.
+- **Row-count guardrail**: any report exceeding `Config.REPORT.MAX_ROWS_PER_REPORT` (default 5000) is rejected with a friendly "tighten your filters" error before rendering, so we never trip the `UrlFetchApp` 30s deadline.
+- **Visibility**: every builder additionally applies the caller's project-scope filter (`_visibleProjectIdsFor`) so a PM's `own`-scope export can never leak data from projects they don't manage or aren't assigned to. `own`-scope requesters see only rows they authored (expense/CA/budget-request requester = ctx.userId, petty-cash entry submitter or fund custodian = ctx.userId).
+- **Retention**: files auto-trashed after `Config.REPORT.RETENTION_DAYS` (default 30). Temp render Sheets trashed after `Config.REPORT.TEMP_SHEET_TTL_MINUTES` (default 60) by the nightly sweep.
+
 ### 9.4 State Machines
 
 **Expense State Machine**
@@ -306,6 +318,8 @@ Semua transition ilegal → `INVALID_STATE_TRANSITION` error.
 | budgetRequest.approve.finance | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
 | budgetRequest.approve.director | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
 | budgetRequest.delete | ✓ | ✗ | ✗ | ✓ own draft | ✗ | ✓ own draft |
+| report.read | ✓ | ✓ all | ✓ all | ✓ own project | ✓ all | ✓ own |
+| report.export | ✓ | ✓ all | ✓ all | ✓ own project | ✓ all | ✓ own |
 | auditLog.read | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
 | dashboard.* | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ own |
 
@@ -357,6 +371,7 @@ Wajib log setiap kejadian:
 | Petty cash entry submit/approve/reject/post/delete | pettyCash | balance impact captured on POST |
 | Petty cash reconciliation submit/approve/reject | pettyCash | includes variance + adjustment entry id |
 | Budget request create/update/submit/approve/reject/revise/apply/delete | budgetRequest | Apply captures source (and Transfer target) planned before/after in `appliedBudgetDetailBefore/After` + `appliedTargetDetailBefore/After` |
+| Report export | report | `entityId` = report type, `newValue` = `{ type, format, params, rowCount, fileId, fileUrl, filename }` |
 | User role change | user | |
 | Setting change | setting | |
 

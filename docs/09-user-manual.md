@@ -230,6 +230,24 @@ Everything visible on the dashboard is **read-only** from the Director
 seat except the approvals module — you cannot edit projects or employees.
 For master-data changes, ask Admin.
 
+### 3.8 Running executive reports (Phase 2f)
+
+**Sidebar → Reports** gives you organisation-wide access to six reports.
+The two most useful for a Director:
+
+- **Project Portfolio** — one row per project with client, PM, contract
+  value, planned/realized/remaining, utilisation and progress. Filter
+  by status ("Active" is the common one) and export PDF. Great for
+  quarterly board packs.
+- **Budget vs Actual** — pick a project + fiscal year and get the
+  full MA breakdown with utilisation. Useful when a PM asks for a
+  budget change — pull the BvA first, then decide on the request.
+
+Every export is audit-logged so you can prove which figures were shared
+with which stakeholders. Files land in Drive under `<ERP root>/reports/`
+and auto-delete after 30 days — download and archive anything you need
+to keep long-term.
+
 ---
 
 ## 4. Project Manager (PM) manual
@@ -380,6 +398,23 @@ the project, choose Increase / Decrease / Transfer, pick the source MA
 justification. For Transfer, pick a target MA on the SAME budget. The
 projected-impact banner shows the new planned figure and flags floor
 violations before you submit. Save as Draft, then Submit.
+
+### 4.10 Reports for your projects (Phase 2f)
+
+**Sidebar → Reports** shows every report scoped to projects you manage
+or are assigned to. Common flows:
+
+- Before submitting a budget request or discussing with Finance, open
+  **Budget vs Actual** for the project + fiscal year to see exact
+  utilisation per MA. The BvA link is also on the Budget detail page
+  once the budget is Approved.
+- For monthly progress meetings, run the **Expense Register** filtered
+  to your project and last 30 days.
+- For status reports to the Director, export the **Project Portfolio**
+  filtered to your active projects.
+
+Every export is saved in Drive under `<ERP root>/reports/<YYYY>-<MM>/`
+so you can attach the file straight into email or Slack.
 
 ---
 
@@ -630,13 +665,50 @@ up to the budget header. If the Apply fails (e.g. someone raced the
 budget into a non-Approved state), the row parks in `Approved` and
 you retry from the detail view once the block is cleared.
 
-### 5.10 Reports
+### 5.10 Reports (Phase 2f)
 
-For reporting, Finance can:
-- Filter Expenses list by date range + status
-- Export to CSV (browser → Ctrl+P → Save as PDF for now; formal export in
-  Phase 2)
-- Cross-check the Budget list against the Expenses realized total per MA
+**Sidebar → Reports** opens a single-page picker with six built-in
+reports (list is scoped by your permissions):
+
+| Report | What it shows | Common use |
+|---|---|---|
+| Budget vs Actual | Planned / Realized / Outstanding / Remaining per MA line for one project × fiscal year, with utilisation % and totals | Monthly close, quarterly Director review |
+| Expense Register | Every expense in a date range with vendor, MA, requester, amount, status | Tax filings, audit prep |
+| Cash Advance Register | CAs with disbursement, expected/actual settlement, variance | Chase-list for un-settled advances |
+| Petty Cash Statement | Opening → posted entries → closing balance for a specific fund and period | Custodian month-end statement, audit trail |
+| Project Portfolio | Snapshot of all visible projects with client, PM, status, contract, budget health, progress % | Director monthly portfolio review |
+| Budget Request Register | All mid-cycle revisions in a period: type, source/target MA, before → after | Audit trail of budget changes |
+
+**Workflow for any report**:
+
+1. Pick the report on the left → the parameter form appears on the
+   right.
+2. Set the parameters (project, date range, fund, etc.). Reports with a
+   date range default to the last 30 days.
+3. Click **Preview** to render the exact table + totals on-screen.
+4. Click **PDF**, **XLSX**, or **CSV** to export. The file is saved
+   under Google Drive `<ERP root>/reports/<YYYY>-<MM>/` and is
+   automatically link-shared so you can forward it. CSV additionally
+   triggers a browser download.
+5. **Recent exports** shows the last ~10 files you generated in this
+   session with quick "Open" buttons.
+
+**Deep-links from other pages**:
+- Budget detail (Approved only) → "Budget vs Actual" button opens the
+  BvA report pre-filled with that project + fiscal year.
+- Expense list → "Export register" opens the Expense Register.
+- Cash Advance list → "Export register" opens the Cash Advance
+  Register.
+- Petty Cash fund detail → "Statement" opens the Petty Cash Statement
+  pre-filled with that fund and the last 30 days.
+
+**Caps to be aware of**:
+- Any report with > 5,000 rows is rejected before rendering — tighten
+  the date range or add filters. The error message tells you the row
+  count.
+- Date-range reports reject spans > 366 days.
+- Exports are auto-deleted from Drive after 30 days (`Config.REPORT.RETENTION_DAYS`);
+  save a copy yourself if you need long-term retention.
 
 ---
 
@@ -878,7 +950,23 @@ If your expense **or cash advance** is `Rejected`:
 3. **Edit** the fields that were wrong (or attach a better receipt)
 4. **Resubmit** — the chain starts over
 
-### 6.9 Notifications
+### 6.9 Reports of your own activity (Phase 2f)
+
+**Sidebar → Reports** gives you three reports scoped to your own
+records:
+
+- **Expense Register** — download all your expense submissions in a
+  date range. Useful when you need a printable statement.
+- **Cash Advance Register** — same idea for CAs, showing settlement
+  status and any outstanding advances you still need to close.
+- **Petty Cash Statement** — if you're a custodian, pick your fund
+  and a date range to get an opening → posted entries → closing
+  statement suitable for month-end.
+
+Files land in Google Drive under `<ERP root>/reports/` — CSV also
+downloads directly through your browser.
+
+### 6.10 Notifications
 
 The bell (top-right) shows updates on:
 - Your expenses moving through approval / rejection / payment

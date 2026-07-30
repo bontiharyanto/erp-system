@@ -87,6 +87,8 @@ erp-system/
 │   │   ├── ProjectIssueService.gs
 │   │   ├── PettyCashService.gs
 │   │   ├── BudgetRequestService.gs
+│   │   ├── ReportRenderer.gs
+│   │   ├── ReportService.gs
 │   │   ├── ApprovalService.gs
 │   │   ├── NotificationService.gs
 │   │   ├── EmailService.gs
@@ -104,7 +106,8 @@ erp-system/
 │   │   ├── CashAdvanceValidator.gs
 │   │   ├── IssueValidator.gs
 │   │   ├── PettyCashValidator.gs
-│   │   └── BudgetRequestValidator.gs
+│   │   ├── BudgetRequestValidator.gs
+│   │   └── ReportValidator.gs
 │   │
 │   ├── 06-controllers/
 │   │   ├── AuthController.gs
@@ -118,6 +121,7 @@ erp-system/
 │   │   ├── IssueController.gs
 │   │   ├── PettyCashController.gs
 │   │   ├── BudgetRequestController.gs
+│   │   ├── ReportController.gs
 │   │   ├── DashboardController.gs
 │   │   └── NotificationController.gs
 │   │
@@ -390,6 +394,13 @@ Semua controller return:
 | `budgetRequest.revise` | `{id}` — Rejected → Draft; owner only |
 | `budgetRequest.delete` | `{id}` — Draft only |
 | `budgetRequest.listPending` | `{}` — every row in a Pending* state (used by reminder sweep + dashboards) |
+
+**Reports (Phase 2f)**
+| Action | Payload |
+|---|---|
+| `report.list` | `{}` — catalogue of reports the caller can see, with params + defaults + allowed formats |
+| `report.run` | `{type, params}` — build a structured spec + preview data (no file produced) |
+| `report.export` | `{type, format, params}` where `format ∈ pdf|xlsx|csv` — renders via `ReportRenderer` (temp Sheet → export URL for PDF/XLSX; in-memory for CSV), saves under `<DRIVE_ROOT>/reports/<YYYY>-<MM>/`, and writes an `AUDIT_ACTION.EXPORT` row. Returns `{fileId, fileUrl, filename, mimeType, size, rowCount, csv?}` (CSV also inlined so the browser can trigger an instant download) |
 
 **Dashboard**
 | Action | Payload |

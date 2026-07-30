@@ -738,13 +738,35 @@ Deliverables:
 - **Migration**: `migrateBudgetRequests()` idempotently creates the sheet and ensures every column exists on pre-existing workspaces.
 - **Seed data**: 7 sample requests across Draft / PendingPM / PendingFinance / PendingDirector / Applied Increase / Applied Transfer / Rejected states so every dashboard card, list filter, and detail action has realistic content out of the box.
 
-##### 12.10.f Remaining Phase 2 features (one PR each)
+##### 12.10.f Phase 2f — Reports export ✅ DONE
 
-1. **Phase 2f — Reports export** (PDF via HtmlService → Blob, XLSX via Sheets copy)
-2. **Phase 2g — Advanced Filter builder**
-3. **Phase 2h — Bulk import CSV**
-4. **Phase 2i — Google Calendar sync** for milestones
-5. **Phase 2j — Dark mode**
+Deliverables:
+- **Reports catalogue** (6 out of the box): `BudgetVsActual`, `ExpenseRegister`, `CashAdvanceRegister`, `PettyCashStatement`, `ProjectPortfolio`, `BudgetRequestRegister`. Each report is a pure builder `_build<Name>(params, ctx)` in `ReportService.gs` that returns a **structured spec** (headers + rows + optional total row + meta) — no format-specific glue in the builders themselves.
+- **Renderer pipeline** (`ReportRenderer.gs`): shared "structured spec → temp Google Sheet → PDF/XLSX Blob" flow. PDF and XLSX both go through the same code path — a temp Sheet is created under `<DRIVE_ROOT>/reports/_tmp/`, the spec is written with proper cell widths / alignment / number formats / freeze rows, then exported via `docs.google.com/spreadsheets/{id}/export?format=<pdf|xlsx>` with the caller's OAuth token via `UrlFetchApp`. The temp Sheet is trashed immediately after export. CSV is rendered in-memory (no temp Sheet, no `UrlFetchApp` round-trip) for cheap browser downloads.
+- **Output storage**: final files land in `<DRIVE_ROOT>/reports/<YYYY>-<MM>/` with per-file "Anyone with the link — Viewer" sharing (falls back to private if domain policy forbids). Files older than `Config.REPORT.RETENTION_DAYS` (default 30) are trashed by the nightly `runDailyBackup()` sweep, which also reaps any orphaned temp Sheets older than `Config.REPORT.TEMP_SHEET_TTL_MINUTES`.
+- **Guardrails**: `Config.REPORT.MAX_ROWS_PER_REPORT` (default 5000) caps any single export to keep it inside the 30s `UrlFetchApp` deadline; date-range reports additionally reject spans > 366 days at the validator layer so the client is forced to narrow before hitting the row cap.
+- **RBAC**: new `report` resource with `read` + `export` actions. Director / Finance / OM get `all` scope; PM gets `own` scope; Supervisor / Employee get `own` (they can only see their own expenses/CAs/petty-cash entries in the register outputs). Every builder additionally applies the caller's project-visibility scope (assignments + PM'd projects) so scope-team roles never see rows for projects they don't own.
+- **Audit**: `report.EXPORT` action logged for every successful export with `{ type, format, params, rowCount, fileId, fileUrl }`.
+- **RPC surface**:
+  - `report.list` → catalogue of reports the caller can see, with params + defaults + allowed formats
+  - `report.run`  → build the spec + preview data on-screen (no file produced; cheap enough for filter changes)
+  - `report.export` → build + render + save + audit; returns Drive URL (and inline CSV text for the CSV format so the client can trigger an instant download)
+- **UI**: new `#/reports` page with a two-column layout — report picker on the left, dynamic params form on the right (project select, date range, fund select, status enum, year), an on-screen preview table (identical to the PDF/XLSX layout), and Export PDF / XLSX / CSV buttons. Shows a session-scoped export history with "Open" deep-links to the saved Drive files.
+- **Deep-links** ("Export" affordances) from existing modules:
+  - Budget detail → BvA report pre-filled with `projectId` + `fiscalYear`, shown only for Approved budgets
+  - Expense list → Expense Register with last-30-days default
+  - Cash Advance list → Cash Advance Register with last-30-days default
+  - Petty Cash Fund detail → Petty Cash Statement pre-filled with `fundId` + last-30-days
+- **Nightly maintenance**: `BackupService.runDailyBackup()` now also invokes `DriveHelper.sweepReportTemp()` and `.sweepReportExports()` so retention runs on the same trigger.
+- **Feature flag**: `Config.FEATURES.REPORT_EXPORT` flipped to `true`.
+- **Docs**: this section, ERD unchanged (no new sheet), `05-security` updated with the new permission matrix rows + audit action, `07-e2e` §7F test checklist, `09-user-manual` sections for Finance / Director / PM / employee.
+
+##### 12.10.g Remaining Phase 2 features (one PR each)
+
+1. **Phase 2g — Advanced Filter builder**
+2. **Phase 2h — Bulk import CSV**
+3. **Phase 2i — Google Calendar sync** for milestones
+4. **Phase 2j — Dark mode**
 
 ### 12.11 Phase 3 — Future (On Demand)
 

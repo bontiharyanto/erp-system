@@ -47,11 +47,29 @@ const BackupService = (function () {
     const prunedIds = _pruneOldBackups(folder);
     Log.info('backup.pruned', { count: prunedIds.length });
 
+    // Phase 2f — reap orphaned temp report sheets and expired exports
+    // in the same nightly window (both are best-effort; a failure never
+    // fails the primary backup).
+    let reportSweep = { temp: null, exports: null };
+    try {
+      if (typeof DriveHelper !== 'undefined' && DriveHelper.sweepReportTemp) {
+        reportSweep.temp = DriveHelper.sweepReportTemp();
+        Log.info('backup.reports_temp_sweep', reportSweep.temp);
+      }
+      if (typeof DriveHelper !== 'undefined' && DriveHelper.sweepReportExports) {
+        reportSweep.exports = DriveHelper.sweepReportExports();
+        Log.info('backup.reports_export_sweep', reportSweep.exports);
+      }
+    } catch (e) {
+      Log.warn('backup.reports_sweep_failed', { error: String(e) });
+    }
+
     return {
       copyId: copy.getId(),
       copyName: name,
       copyUrl: copy.getUrl(),
       prunedIds: prunedIds,
+      reportSweep: reportSweep,
     };
   }
 
