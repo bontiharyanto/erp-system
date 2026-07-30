@@ -1,0 +1,509 @@
+<script>
+  /**
+   * Reports client controller (Phase 2f).
+   *
+   *   #/reports              → catalogue + form
+   *   #/reports/<TYPE>       → same page, pre-selected report
+   *   #/reports/<TYPE>?...   → same page, pre-filled query-string params
+   *                            (used by "Export" deep-links from Budget /
+   *                             Expense / Cash Advance / Petty Cash views)
+   *
+   * Talks to the server via three RPCs:
+   *   report.list   → available reports for the caller
+   *   report.run    → build spec + preview data (no file)
+   *   report.export → build spec + render + save + return file URL
+   */
+  (function () {
+    'use strict';
+    if (!window.ERP) return;
+
+    var STATE = {
+      catalogue: [],
+      byType: {},
+      selected: null,
+      lastSpec: null,
+      history: [],
+      refs: {
+        projects: [],
+        funds: [],
+        loaded: false,
+        loading: null,
+      },
+    };
+
+    var STATUS_ENUMS = {
+      EXPENSE_STATUS: [
+        { value: 'Draft', label: 'Draft' },
+        { value: 'Submitted', label: 'Submitted' },
+        { value: 'PendingPM', label: 'Pending PM' },
+        { value: 'PendingFinance', label: 'Pending Finance' },
+        { value: 'PendingDirector', label: 'Pending Director' },
+        { value: 'Approved', label: 'Approved' },
+        { value: 'Rejected', label: 'Rejected' },
+        { value: 'Paid', label: 'Paid' },
+      ],
+      CASH_ADVANCE_STATUS: [
+        { value: 'Draft', label: 'Draft' },
+        { value: 'PendingPM', label: 'Pending PM' },
+        { value: 'PendingFinance', label: 'Pending Finance' },
+        { value: 'PendingDirector', label: 'Pending Director' },
+        { value: 'Approved', label: 'Approved' },
+        { value: 'Rejected', label: 'Rejected' },
+        { value: 'Disbursed', label: 'Disbursed' },
+        { value: 'PendingSettlement', label: 'Pending Settlement' },
+        { value: 'Settled', label: 'Settled' },
+      ],
+      BUDGET_REQUEST_STATUS: [
+        { value: 'Draft', label: 'Draft' },
+        { value: 'PendingPM', label: 'Pending PM' },
+        { value: 'PendingFinance', label: 'Pending Finance' },
+        { value: 'PendingDirector', label: 'Pending Director' },
+        { value: 'Approved', label: 'Approved' },
+        { value: 'Rejected', label: 'Rejected' },
+        { value: 'Applied', label: 'Applied' },
+      ],
+      PROJECT_STATUS: [
+        { value: 'Draft', label: 'Draft' },
+        { value: 'Active', label: 'Active' },
+        { value: 'OnHold', label: 'On hold' },
+        { value: 'Completed', label: 'Completed' },
+        { value: 'Cancelled', label: 'Cancelled' },
+      ],
+    };
+
+    // ---- helpers ----
+    function esc(v) { return ERP.escapeHtml(v == null ? '' : v); }
+    function fmtNum(v, fmt) {
+      if (v === null || v === undefined || v === '') return '';
+      var n = Number(v);
+      if (isNaN(n)) return esc(String(v));
+      if (fmt && /%/.test(fmt)) return (n * 100).toLocaleString(undefined, { maximumFractionDigits: 1 }) + '%';
+      return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+    }
+    function fmtCellValue(v, col) {
+      if (v === null || v === undefined || v === '') return '';
+      if (col && col.numberFormat) {
+        var n = Number(v);
+        if (!isNaN(n)) return fmtNum(n, col.numberFormat);
+      }
+      return esc(v);
+    }
+    function todayIso() {
+      var d = new Date();
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+    function monthAgoIso() {
+      var d = new Date();
+      d.setMonth(d.getMonth() - 1);
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+    function rpc(action, payload) {
+      var token = ERP.session.get();
+      return new Promise(function (resolve, reject) {
+        google.script.run
+          .withSuccessHandler(function (env) {
+            if (!env || env.ok !== true) reject((env && env.error) || { message: 'Request failed.' });
+            else resolve(env.data);
+          })
+          .withFailureHandler(function (err) { reject({ message: (err && err.message) || String(err) }); })
+          .api(action, payload || {}, token);
+      });
+    }
+
+    function showAlert(message) {
+      var el = document.getElementById('erp-report-alert');
+      if (!el) return;
+      if (!message) { el.classList.add('d-none'); el.textContent = ''; return; }
+      el.classList.remove('d-none');
+      el.textContent = message;
+    }
+
+    function setStatus(text) {
+      var el = document.getElementById('erp-report-status');
+      if (el) el.textContent = text || '—';
+    }
+
+    function setActionsEnabled(enabled) {
+      ['erp-report-preview-btn', 'erp-report-export-pdf', 'erp-report-export-xlsx', 'erp-report-export-csv']
+        .forEach(function (id) {
+          var el = document.getElementById(id);
+          if (!el) return;
+          if (id === 'erp-report-preview-btn') { el.disabled = !enabled; return; }
+          // Export buttons additionally require report.export permission
+          var canExport = STATE.selected && STATE.selected.canExport;
+          el.disabled = !(enabled && canExport);
+        });
+    }
+
+    function updateScopeLabel() {
+      var el = document.getElementById('erp-report-scope');
+      if (!el) return;
+      if (ERP.can && ERP.can('report', 'read', 'all')) el.textContent = 'organisation-wide';
+      else if (ERP.can && ERP.can('report', 'read', 'team')) el.textContent = 'my projects';
+      else el.textContent = 'own records';
+    }
+
+    // ---- catalogue ----
+    function loadCatalogue() {
+      return rpc('report.list', {}).then(function (data) {
+        STATE.catalogue = (data && data.reports) || [];
+        STATE.byType = {};
+        STATE.catalogue.forEach(function (r) { STATE.byType[r.type] = r; });
+        renderPicker();
+        return STATE.catalogue;
+      });
+    }
+
+    function ensureRefs() {
+      if (STATE.refs.loaded) return Promise.resolve();
+      if (STATE.refs.loading) return STATE.refs.loading;
+      STATE.refs.loading = Promise.all([
+        rpc('project.list', {}).catch(function () { return []; }),
+        rpc('pettyCash.listFunds', {}).catch(function () { return { funds: [] }; }),
+      ]).then(function (arr) {
+        var projects = arr[0] || [];
+        var funds = (arr[1] && arr[1].funds) || arr[1] || [];
+        STATE.refs.projects = projects.slice().sort(function (a, b) {
+          return String(a.name || '').localeCompare(String(b.name || ''));
+        });
+        STATE.refs.funds = funds.slice().sort(function (a, b) {
+          return String(a.name || '').localeCompare(String(b.name || ''));
+        });
+        STATE.refs.loaded = true;
+      }).catch(function () {
+        STATE.refs.loaded = true;
+      });
+      return STATE.refs.loading;
+    }
+
+    function renderPicker() {
+      var list = document.getElementById('erp-report-picker');
+      if (!list) return;
+      if (!STATE.catalogue.length) {
+        list.innerHTML = '<li class="list-group-item text-muted small">You do not have access to any reports.</li>';
+        return;
+      }
+      list.innerHTML = STATE.catalogue.map(function (r) {
+        var active = STATE.selected && STATE.selected.type === r.type;
+        return '<button type="button" data-type="' + esc(r.type) + '" ' +
+          'class="list-group-item list-group-item-action ' + (active ? 'active' : '') + '">' +
+          '<div class="d-flex justify-content-between align-items-start">' +
+            '<div>' +
+              '<div class="fw-semibold">' + esc(r.title) + '</div>' +
+              '<div class="small ' + (active ? 'text-white-50' : 'text-muted') + '">' + esc(r.description) + '</div>' +
+            '</div>' +
+            (r.canExport
+              ? '<span class="material-icons small ' + (active ? 'text-white' : 'text-muted') + '">download</span>'
+              : '<span class="material-icons small ' + (active ? 'text-white' : 'text-muted') + '" title="Preview only — you cannot export">visibility</span>') +
+          '</div>' +
+        '</button>';
+      }).join('');
+      Array.from(list.querySelectorAll('[data-type]')).forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          selectReport(btn.getAttribute('data-type'));
+        });
+      });
+    }
+
+    // ---- report selection + param rendering ----
+    function selectReport(type, prefill) {
+      var r = STATE.byType[type];
+      if (!r) return;
+      STATE.selected = r;
+      STATE.lastSpec = null;
+      document.getElementById('erp-report-title').textContent = r.title;
+      document.getElementById('erp-report-description').textContent = r.description;
+      document.getElementById('erp-report-preview').setAttribute('hidden', '');
+      showAlert('');
+      renderPicker();
+      renderParams(r, prefill || defaultsFor(r));
+      setActionsEnabled(false); // enabled after fields are valid on submit
+      // Fields are effectively "valid" if their required inputs have values.
+      validateForm();
+    }
+
+    function defaultsFor(r) {
+      var d = {};
+      (r.params || []).forEach(function (p) {
+        if (p.type === 'date' && p.key === 'from') d[p.key] = monthAgoIso();
+        else if (p.type === 'date' && p.key === 'to') d[p.key] = todayIso();
+        else if (p.type === 'year') d[p.key] = new Date().getFullYear();
+      });
+      return d;
+    }
+
+    function renderParams(r, prefill) {
+      var container = document.getElementById('erp-report-params');
+      if (!container) return;
+      ensureRefs().then(function () {
+        var html = (r.params || []).map(function (p) {
+          var col = p.type === 'date' ? 'col-md-4' : (p.type === 'projectRef' || p.type === 'pettyCashFundRef' ? 'col-md-8' : 'col-md-4');
+          var input = renderField(p, prefill && prefill[p.key]);
+          return '<div class="' + col + '">' +
+            '<label class="form-label small">' + esc(p.label) + (p.required ? ' <span class="text-danger">*</span>' : '') + '</label>' +
+            input +
+          '</div>';
+        }).join('');
+        container.innerHTML = html || '<div class="col-12 text-muted small">This report has no parameters.</div>';
+        Array.from(container.querySelectorAll('[data-report-param]')).forEach(function (el) {
+          el.addEventListener('input', validateForm);
+          el.addEventListener('change', validateForm);
+        });
+        validateForm();
+      });
+    }
+
+    function renderField(param, value) {
+      var name = param.key;
+      var required = param.required ? 'required' : '';
+      var val = value == null ? '' : value;
+      switch (param.type) {
+        case 'date':
+          return '<input type="date" class="form-control form-control-sm" data-report-param ' +
+            'name="' + esc(name) + '" ' + required + ' value="' + esc(val) + '" />';
+        case 'year':
+          return '<input type="number" class="form-control form-control-sm" data-report-param ' +
+            'name="' + esc(name) + '" ' + required + ' min="2000" max="2100" step="1" value="' + esc(val) + '" />';
+        case 'enum':
+          var opts = STATUS_ENUMS[param.enum] || [];
+          return '<select class="form-select form-select-sm" data-report-param name="' + esc(name) + '" ' + required + '>' +
+            (param.required
+              ? ''
+              : '<option value="">(any)</option>') +
+            opts.map(function (o) {
+              return '<option value="' + esc(o.value) + '" ' + (o.value === val ? 'selected' : '') + '>' + esc(o.label) + '</option>';
+            }).join('') +
+          '</select>';
+        case 'projectRef':
+          return '<select class="form-select form-select-sm" data-report-param name="' + esc(name) + '" ' + required + '>' +
+            (param.required ? '<option value="">Select project…</option>' : '<option value="">(all projects)</option>') +
+            STATE.refs.projects.map(function (p) {
+              return '<option value="' + esc(p.id) + '" ' + (p.id === val ? 'selected' : '') + '>' +
+                esc(p.projectNumber + ' · ' + p.name) + '</option>';
+            }).join('') +
+          '</select>';
+        case 'pettyCashFundRef':
+          return '<select class="form-select form-select-sm" data-report-param name="' + esc(name) + '" ' + required + '>' +
+            '<option value="">Select fund…</option>' +
+            STATE.refs.funds.map(function (f) {
+              return '<option value="' + esc(f.id) + '" ' + (f.id === val ? 'selected' : '') + '>' +
+                esc((f.fundNumber || '') + ' · ' + (f.name || '')) + '</option>';
+            }).join('') +
+          '</select>';
+        default:
+          return '<input type="text" class="form-control form-control-sm" data-report-param name="' + esc(name) + '" ' + required + ' value="' + esc(val) + '" />';
+      }
+    }
+
+    function collectParams() {
+      var out = {};
+      Array.from(document.querySelectorAll('#erp-report-params [data-report-param]')).forEach(function (el) {
+        var val = el.value;
+        if (val === '' || val == null) return;
+        if (el.type === 'number') val = Number(val);
+        out[el.name] = val;
+      });
+      return out;
+    }
+
+    function validateForm() {
+      if (!STATE.selected) return;
+      var params = collectParams();
+      var missing = (STATE.selected.params || []).some(function (p) {
+        return p.required && (params[p.key] === undefined || params[p.key] === '' || params[p.key] === null);
+      });
+      setActionsEnabled(!missing);
+    }
+
+    // ---- preview + export ----
+    function preview() {
+      if (!STATE.selected) return;
+      showAlert('');
+      setStatus('Building preview…');
+      var payload = { type: STATE.selected.type, params: collectParams() };
+      return rpc('report.run', payload).then(function (data) {
+        STATE.lastSpec = data && data.spec;
+        setStatus(data && data.rowCount != null ? (data.rowCount + ' rows in preview') : 'Preview ready');
+        renderPreview(data);
+      }).catch(function (err) {
+        showAlert((err && err.message) || 'Failed to build report.');
+        setStatus('Preview failed.');
+      });
+    }
+
+    function exportAs(format) {
+      if (!STATE.selected) return;
+      showAlert('');
+      setStatus('Rendering ' + format.toUpperCase() + '…');
+      var payload = { type: STATE.selected.type, format: format, params: collectParams() };
+      return rpc('report.export', payload).then(function (data) {
+        if (format === 'csv' && data && data.csv) {
+          triggerCsvDownload(data.csv, data.filename || 'report.csv');
+        }
+        recordHistory(data);
+        setStatus('Exported: ' + esc(data.filename || ''));
+        ERP.toast('Report exported: ' + (data.filename || ''), 'success');
+      }).catch(function (err) {
+        showAlert((err && err.message) || 'Export failed.');
+        setStatus('Export failed.');
+      });
+    }
+
+    function triggerCsvDownload(csv, filename) {
+      try {
+        var blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(function () {
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+        }, 250);
+      } catch (_e) { /* browser blocked; the Drive URL is still surfaced in history */ }
+    }
+
+    function recordHistory(entry) {
+      STATE.history.unshift({
+        type: STATE.selected && STATE.selected.type,
+        title: STATE.selected && STATE.selected.title,
+        format: entry.format,
+        filename: entry.filename,
+        fileUrl: entry.fileUrl,
+        rowCount: entry.rowCount,
+        at: new Date(),
+      });
+      STATE.history = STATE.history.slice(0, 10);
+      renderHistory();
+    }
+
+    function renderHistory() {
+      var card = document.getElementById('erp-report-history');
+      var list = document.getElementById('erp-report-history-list');
+      if (!card || !list) return;
+      if (!STATE.history.length) { card.setAttribute('hidden', ''); return; }
+      card.removeAttribute('hidden');
+      list.innerHTML = STATE.history.map(function (h) {
+        var when = h.at.toLocaleTimeString();
+        return '<li class="list-group-item d-flex justify-content-between align-items-center">' +
+          '<div>' +
+            '<div class="fw-semibold">' + esc(h.filename || h.title) + '</div>' +
+            '<div class="small text-muted">' + esc(h.title) + ' · ' + esc(h.format.toUpperCase()) + ' · ' + esc(when) +
+              (h.rowCount != null ? (' · ' + h.rowCount + ' rows') : '') + '</div>' +
+          '</div>' +
+          (h.fileUrl
+            ? '<a class="btn btn-sm btn-outline-primary" href="' + esc(h.fileUrl) + '" target="_blank" rel="noopener">' +
+                '<span class="material-icons align-middle" style="font-size:16px;">open_in_new</span> Open' +
+              '</a>'
+            : '') +
+        '</li>';
+      }).join('');
+    }
+
+    function renderPreview(data) {
+      var el = document.getElementById('erp-report-preview');
+      var titleEl = document.getElementById('erp-report-preview-title');
+      var subEl = document.getElementById('erp-report-preview-subtitle');
+      var countEl = document.getElementById('erp-report-preview-count');
+      var metaEl = document.getElementById('erp-report-preview-meta');
+      var tablesEl = document.getElementById('erp-report-preview-tables');
+      if (!el || !data || !data.spec) return;
+      var spec = data.spec;
+      el.removeAttribute('hidden');
+      titleEl.textContent = spec.title || 'Preview';
+      subEl.textContent = spec.subtitle || '';
+      countEl.textContent = (data.rowCount || 0) + ' row' + (data.rowCount === 1 ? '' : 's');
+      metaEl.innerHTML = (spec.meta || []).map(function (m) {
+        return '<div class="d-inline-flex me-3 mb-2 small">' +
+          '<span class="text-muted me-1">' + esc(m.label) + ':</span>' +
+          '<span class="fw-semibold">' + esc(m.value == null ? '—' : String(m.value)) + '</span>' +
+        '</div>';
+      }).join('');
+      tablesEl.innerHTML = (spec.sections || []).map(function (section) {
+        return renderSectionTable(section);
+      }).join('');
+    }
+
+    function renderSectionTable(section) {
+      var cols = section.columns || [];
+      var head = '<thead class="table-light"><tr>' +
+        cols.map(function (c) {
+          return '<th ' + (c.align === 'right' ? 'class="text-end"' : '') + '>' + esc(c.label || c.key) + '</th>';
+        }).join('') +
+      '</tr></thead>';
+      var body = (section.rows || []).map(function (r) {
+        return '<tr>' + cols.map(function (c) {
+          var alignClass = c.align === 'right' ? ' class="text-end"' : '';
+          return '<td' + alignClass + '>' + fmtCellValue(r[c.key], c) + '</td>';
+        }).join('') + '</tr>';
+      }).join('');
+      var totalRow = section.totalRow ? ('<tfoot class="table-warning fw-semibold"><tr>' +
+        cols.map(function (c) {
+          var alignClass = c.align === 'right' ? ' class="text-end"' : '';
+          return '<td' + alignClass + '>' + fmtCellValue(section.totalRow[c.key], c) + '</td>';
+        }).join('') +
+      '</tr></tfoot>') : '';
+      var title = section.title
+        ? '<div class="px-3 pt-2 fw-semibold small">' + esc(section.title) + '</div>'
+        : '';
+      return title + '<div class="table-responsive"><table class="table table-sm table-hover align-middle mb-3">' +
+        head + '<tbody>' + (body || '<tr><td colspan="' + cols.length + '" class="text-center text-muted py-3">No rows.</td></tr>') + '</tbody>' + totalRow +
+      '</table></div>';
+    }
+
+    // ---- deep-link parsing ----
+    function parseHashQuery() {
+      var hash = window.location.hash || '';
+      var q = hash.indexOf('?');
+      if (q === -1) return {};
+      var qs = hash.substring(q + 1);
+      var out = {};
+      qs.split('&').forEach(function (pair) {
+        if (!pair) return;
+        var kv = pair.split('=');
+        out[decodeURIComponent(kv[0] || '')] = decodeURIComponent(kv[1] || '');
+      });
+      return out;
+    }
+
+    function applyDeepLink(route) {
+      var type = (route.params && route.params[0])
+        ? decodeURIComponent(route.params[0]).split('?')[0]
+        : null;
+      var query = parseHashQuery();
+      if (!type) return;
+      if (!STATE.byType[type]) return;
+      // Coerce numeric-y params (fiscalYear).
+      if (query.fiscalYear) query.fiscalYear = Number(query.fiscalYear);
+      selectReport(type, Object.assign({}, defaultsFor(STATE.byType[type]), query));
+    }
+
+    // ---- wiring ----
+    function bindActions() {
+      var previewBtn = document.getElementById('erp-report-preview-btn');
+      var pdfBtn = document.getElementById('erp-report-export-pdf');
+      var xlsxBtn = document.getElementById('erp-report-export-xlsx');
+      var csvBtn = document.getElementById('erp-report-export-csv');
+      if (previewBtn) previewBtn.addEventListener('click', preview);
+      if (pdfBtn) pdfBtn.addEventListener('click', function () { exportAs('pdf'); });
+      if (xlsxBtn) xlsxBtn.addEventListener('click', function () { exportAs('xlsx'); });
+      if (csvBtn) csvBtn.addEventListener('click', function () { exportAs('csv'); });
+    }
+
+    // ---- routes ----
+    ERP.registerRoute('reports', function (content, route) {
+      content.innerHTML = document.getElementById('erp-tpl-reports').innerHTML;
+      STATE.selected = null;
+      STATE.lastSpec = null;
+      updateScopeLabel();
+      bindActions();
+      loadCatalogue().then(function () {
+        applyDeepLink(route);
+      }).catch(function (err) {
+        showAlert((err && err.message) || 'Could not load reports catalogue.');
+      });
+    });
+  })();
+</script>

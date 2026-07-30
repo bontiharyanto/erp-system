@@ -584,30 +584,275 @@ Tasks:
       cache hit vs miss, findByUser for notifications). Traceable by
       the `PERF-BENCH` marker so cleanup is safe.
 
-##### 12.9.β Phase 1g-β — Docs, E2E checklist, security audit (upcoming)
+##### 12.9.β Phase 1g-β — Docs, E2E checklist, security audit
 
-Tasks:
-- [ ] End-to-end test scenarios (manual checklist)
-- [ ] Security review self-audit (per doc 05)
-- [ ] Documentation: user manual per role (Google Doc)
-- [ ] Responsive test (mobile, tablet) — checklist
-- [ ] UAT dengan 2-3 real user, gather feedback, iterate
+Sliced into two PRs so the audit + E2E checklist ship first (reviewable and
+actionable), followed by the user-facing manual + UAT template.
+
+###### 12.9.β1 Phase 1g-β1 — E2E checklist + security self-audit ✅ DONE
+
+Deliverables:
+- `docs/07-e2e-test-checklist.md` — sectioned manual test walkthrough
+  covering pre-flight, auth (login/lockout/change/reset/session), master data,
+  employee, client/project/milestone, assignment, budget (planning + threshold
+  chain + grandfathering), expense (draft/attachments/thresholds/overspend/
+  payment/reject), approval inbox, all 4 role dashboards, notifications
+  (bell/email/reminders/preferences), backup + perf, cross-cutting UX, and a
+  regression sign-off matrix. `🔒` marks P0 blockers, `⚠️` marks soft-warning
+  surfaces.
+- `docs/08-security-self-audit.md` — structured checklist mapped to every
+  control in doc 05 § 10, with real code evidence (file + line) per row.
+  Result: 42 PASS, 9 PARTIAL, 1 FAIL, 4 N/A. Zero ship-blockers.
+  Two P1 items surfaced to fix before external users:
+  (a) Drive MIME allow-list on receipt upload,
+  (b) Audit-log every `PERMISSION_DENIED` centrally in Router.api.
+  Four P2 items filed for Phase 2 kickoff.
+
+###### 12.9.β2 Phase 1g-β2 — User manual + responsive checklist + UAT + P1 fixes ✅ DONE
+
+Deliverables:
+- `docs/09-user-manual.md` — sectioned per-role manual (Common concepts,
+  Admin, Director, PM, Finance, Employee, Troubleshooting/FAQ). Walks
+  through provisioning, dashboards, approval flows, expense submission,
+  reminders, and edge cases. Uses the LA ITPS branding and the current
+  support email.
+- `docs/07` §13 — Responsive & cross-device checklist (viewport matrix
+  Mobile-S through Desktop-L, layout + interaction sub-tables, known
+  Apps Script HtmlService limits). Sign-off matrix row added.
+- `docs/10-uat-template.md` — UAT plan-on-one-page, participant roster,
+  top-8 dry-run scripts per role (Director/PM/Finance/Employee),
+  structured feedback form (Q1–Q8 + open-ended + NPS), bug/issue log
+  schema, tracking spreadsheet schema (Roster / Feedback / Bugs /
+  Metrics tabs), retro agenda, and post-UAT sign-off gate.
+- **P1 security-audit fixes** (folded in per user's decision):
+  - `10.3.7` — `ExpenseValidator._mimeRule()` gates attachments to
+    `application/pdf` + `image/*` on both list-based and single-upload
+    paths.
+  - `10.5.3` — `Router._auditPermissionDeniedSafe()` centrally audits
+    every `PERMISSION_DENIED` in the RPC catch-block; wrapped so audit
+    failure never masks the real 4xx to the client.
+  - `10.4.4` re-verified as PASS (auto-mask was already in place via
+    `AuditService.SENSITIVE_KEYS`; original audit was overcautious).
+- `docs/08` updated: final tally **45 PASS / 7 PARTIAL / 0 FAIL / 4 N/A**.
+  Zero ship-blockers; three P2 items filed for Phase 2 kickoff.
+
+Phase 1 is now MVP-complete: install, seed, auth+RBAC, employee, client,
+project + milestones, assignment engine, budget + expense with dynamic
+approval-chain thresholds, role-aware dashboards, in-app + email
+notifications + preferences + reminders, daily backup, performance
+harness, UX polish, and a full documentation set covering setup, E2E
+tests, security audit, user manual, and UAT template.
 
 ### 12.10 Phase 2 — Nice-to-Have (Weeks 15–20)
 
-Prioritas urutan implementasi:
-1. Project Issues (issue register, escalation, resolution tracking)
-2. Petty Cash formal workflow (terpisah dari Expense)
-3. Budget Request formal workflow
-4. Reports export (PDF via HtmlService → Blob, XLSX via Sheets copy)
-5. Advanced Filter builder
-6. Bulk import CSV
-7. Google Calendar sync milestone
-8. Dark mode
+Sliced one-PR-per-feature to keep review focused. Phase 2a is a
+housekeeping warmup that closes the three P2 items left over from the
+Phase 1 security audit; Phase 2b onward each add a nice-to-have feature.
+
+##### 12.10.a Phase 2a — Audit-backlog housekeeping ✅ DONE
+
+Deliverables:
+- **10.1.9 — Session purge on role/status change.** `UserRepository.update()`
+  diffs `roleId` and `status` between old/new records; on `roleId` change
+  or a transition into `Locked` / `Inactive` it calls
+  `SessionStore.destroyForUser(id)` and logs `user.sessions_purged`. All
+  User mutation paths funnel through this method so it's a single
+  choke-point.
+- **10.3.6 — Reconcile Drive upload size caps.** New `Config.EXPENSE`
+  block: `MAX_ATTACHMENT_BYTES = 25 MB`, `MAX_UPLOAD_PAYLOAD_BYTES ≈ 34 MB`,
+  `MAX_ATTACHMENTS_PER_EXPENSE = 20`. `ExpenseValidator` reads from
+  Config; Doc 05 § 10.3 updated to match with reasoning documented.
+- **10.7.4 — `verifyDeployment()` helper.** New
+  `src/07-triggers/DeploymentVerify.gs` runs 6 checks: spreadsheet
+  openable, Drive root openable, Drive share scope safe (fails
+  `ANYONE`/`ANYONE_WITH_LINK`), `PASSWORD_PEPPER` set and long enough,
+  all expected triggers installed, `ENV` script property set. Prints a
+  human-readable checklist and returns a machine-readable envelope so a
+  release script can gate on `result.ok`.
+
+Audit tally after 2a: **48 PASS / 4 PARTIAL / 0 FAIL / 4 N/A** — all
+remaining PARTIAL items are operational (no code work outstanding).
+
+##### 12.10.b Phase 2b — Cash Advance workflow ✅ DONE
+
+Deliverables:
+- **CashAdvance domain**: two new sheets (`CashAdvances`, `CashAdvanceAttachments`) with the same MA-line denormalisation shape as Expenses; new `outstandingAdvanceAmount` column on `BudgetDetails` for advance-aware realization accounting.
+- **State machine**: `Draft → PendingPM → PendingFinance → PendingDirector → Approved → Disbursed → PendingSettlement → Settled` (+ `Rejected`). Overdue is a derived flag, not a stored state.
+- **Approval chain**: `ApprovalService.buildCashAdvanceChain()` mirrors the expense engine with intentionally lower thresholds (PM = IDR 2M, Director = IDR 20M) since advances move money out before receipts are on hand.
+- **Settlement math**: `submitSettlement` records requester's actual spend; `finalizeSettlement` releases the MA outstanding reservation, applies realized (capped at the advance amount), and auto-drafts a linked reimbursement `Expense` when actual > advance so the employee can reclaim the overage through the normal expense flow.
+- **Notifications**: 8 new event types (submit / step / approve / reject / disburse / settlement submit / settle / overdue), fanning out via the existing `NotificationService` and honouring per-user preferences.
+- **Reminder integration**: `ReminderService.runDailyReminders()` now sweeps outstanding-disbursed advances past their `expectedSettlementDate` and pings the requester + project PMs daily (freshness filter keeps re-runs idempotent).
+- **Dashboards**: Finance gets an "Outstanding cash advances" KPI + table (with overdue count); Director gets total outstanding as a top-level card; PM's approval inbox count now includes cash advances awaiting PM step; Employee gets a "Cash advances open" card + settlement-due table.
+- **Approval Inbox**: `approval.inbox` merges cash advances alongside expenses and budgets with an `expectedSettlementDate` hint.
+- **UI**: full list + detail views (`#/cash-advances` and `#/cash-advances/:id`) with role-aware action buttons, disburse / submit-settlement / finalize-settlement modals, receipt gallery, and inline approval-chain visualisation.
+- **RBAC**: `cashAdvance` resource added to `PERMISSION_MATRIX` across all six roles; PM's `approve.pm` is project-scoped; Finance owns `approve.finance`, `disburse`, and `settlement.finalize`.
+- **Migration**: `migrateCashAdvance()` idempotently creates the two new sheets and adds `outstandingAdvanceAmount` to `BudgetDetails` for pre-existing workspaces.
+- **Seed data**: 5 sample advances across Draft / PendingFinance / Approved / Disbursed (overdue) / Settled states so every state's UI and dashboard shows realistic content.
+
+##### 12.10.c Phase 2c — Project Issues ✅ DONE
+
+Deliverables:
+- **Issue domain**: expanded `ProjectIssues` schema (issueNumber, escalation fields, resolution + close markers, reopen markers, root-cause / lessons learned, tags) + new `IssueAttachments` sheet mirroring `ExpenseAttachments`.
+- **State machine**: `Open → InProgress → Resolved → Closed` with orthogonal `escalated` flag. Reopen resets to `Open` and clears the escalation flag so an SLA re-breach can re-fire.
+- **SLA auto-escalation**: `Config.ISSUE.SLA_DAYS_BY_PRIORITY` (Critical 1d, High 3d, Medium 7d, Low 14d). `ReminderService.runDailyReminders()` sweeps every non-closed issue, sets `escalated=true` once, and fires an `ISSUE_ESCALATED` notification to reporter + assignee + project PMs + explicit `escalatedTo` (idempotent by design).
+- **Notifications**: 4 core lifecycle events (`ISSUE_REPORTED`, `ISSUE_ASSIGNED`, `ISSUE_RESOLVED`, `ISSUE_CLOSED`) + `ISSUE_ESCALATED` (manual escalate or SLA sweep). All fan out via `NotificationService` and honour per-user preferences.
+- **Dashboards**: Director gets "Open issues" KPI + escalated table; PM gets "Open issues on my projects" KPI + escalated table for their portfolio; Employee gets "Issues on my plate" KPI + a mixed queue (assigned to me + resolved awaiting my verify).
+- **UI**: full list + detail views (`#/issues` and `#/issues/:id`) with priority + status filters, escalated-only filter, assign / start / resolve / close / reopen / escalate action modals, Drive attachments panel with image thumbnails.
+- **Milestone linkage**: optional `milestoneId` FK on issues; issue title table shows the linked milestone name inline.
+- **RBAC**: `issue` resource added to `PERMISSION_MATRIX` across all six roles. Employees can report + update own + close own; PM/Supervisor scope=team; Finance/Director/OM scope=all.
+- **Migration**: `migrateProjectIssues()` idempotently creates `IssueAttachments` and backfills every new Phase-2c column onto pre-existing `ProjectIssues` sheets.
+- **Seed data**: 8 sample issues across every status (Open unassigned Critical / Open assigned SLA-close / InProgress / Resolved / Closed / pre-escalated Critical / milestone-linked change request / Risk category) so dashboards and filters have realistic content out of the box.
+
+##### 12.10.d Phase 2d — Petty Cash workflow ✅ DONE
+
+Deliverables:
+- **PettyCash domain**: four new sheets — `PettyCashFunds`, `PettyCashEntries`, `PettyCashAttachments`, `PettyCashReconciliations`. Funds carry a live `currentBalance` maintained atomically by the service (never written by callers directly); entries are the ledger; attachments are Drive-backed receipts; reconciliations are periodic sign-offs.
+- **State machines** (owned by `PettyCashService`):
+  - Fund: `Active ↔ Suspended → Closed` (Close requires balance = 0).
+  - Entry: `Draft → Submitted → Approved → Posted` (+ `Rejected`); Submit auto-approves under `Config.APPROVAL.PETTY_CASH_APPROVAL_THRESHOLD` (default IDR 500K); Post is irreversible and only reversible via Adjustment.
+  - Reconciliation: `Draft → Submitted → Approved` (+ `Rejected`); auto-generates an Adjustment entry on Approve when `|variance| > Config.PETTY_CASH.VARIANCE_TOLERANCE`.
+- **Guardrails**: `Config.PETTY_CASH.MAX_SPEND_AMOUNT` (default IDR 5M) hard cap; `RECEIPT_REQUIRED_ABOVE` (default IDR 100K) gates Submit on ≥ 1 attachment; MIME allow-list + size cap + 5 attachments per entry.
+- **Budget realization**: Spend on a project-linked fund realizes against the target `BudgetDetails` line on Post — same accounting flow used by Expense so dashboards stay coherent.
+- **Notifications**: 8 new event types (entry submitted / approved / rejected / posted, replenishment needed low balance, recon submitted / approved / overdue) fanning out via `NotificationService` and honouring per-user preferences.
+- **Reminders**: `ReminderService.runDailyReminders()` now sweeps two new signals — funds below `replenishThreshold` (`PETTY_CASH_REPLENISH_NEEDED` to custodian + Finance) and funds without an Approved recon within `Config.PETTY_CASH.RECON_OVERDUE_DAYS` (default 30) days (`PETTY_CASH_RECON_OVERDUE`).
+- **Dashboards**: Director gets "Petty cash on hand" total; Finance gets "Petty cash to action" (pending approval + pending post) KPI, "Funds below threshold" table, and a full funds table; Employee (custodian) gets "Petty cash I hold" KPI + funds I hold table.
+- **UI**: full list + detail views (`#/petty-cash` and `#/petty-cash/:fundId`) with Funds / Entries tabs, filters (status, type, mine, date range), Open Fund / New Entry / Reject Entry / Reconcile Fund modals, ledger view with balance-after column, receipt gallery, and reconciliation history.
+- **RBAC**: `pettyCash` resource added to `PERMISSION_MATRIX` across all six roles with granular actions (`read`, `create`, `update`, `delete`, `approve`, `post`, `reconcile`, `fund.open`, `fund.close`, `fund.suspend`) and appropriate scopes (`own`, `team`, `all`).
+- **Migration**: `migratePettyCash()` idempotently creates the four new sheets and ensures every column exists on pre-existing workspaces.
+- **Seed data**: 2 sample funds (one project-linked site fund, one HQ office fund) + 15 entries spread across Draft / Submitted / Approved / Rejected / Posted for both types and both funds + 1 completed monthly reconciliation on the site fund so every dashboard card, filter, and role view has realistic content out of the box.
+
+##### 12.10.e Phase 2e — Budget Request formal workflow ✅ DONE
+
+Deliverables:
+- **BudgetRequest domain**: new `BudgetRequests` sheet with denormalised MA columns (source `budgetDetailId` + `categoryId` + `maCode`; optional `target*` triplet for Transfer). Applied requests carry before/after snapshots (`appliedBudgetDetailBefore/After`, `appliedTargetDetailBefore/After`) so the audit trail records the exact planned-figure delta, not just the request amount.
+- **Types**: `Increase` (adds to a single MA), `Decrease` (subtracts; must respect `realized + outstanding + MAX_DECREASE_HEADROOM`), `Transfer` (moves budget between two MAs on the SAME approved budget; net-zero on `Budget.totalPlanned`).
+- **State machine**: `Draft → PendingPM → PendingFinance → PendingDirector → Approved → Applied` (+ `Rejected → revise → Draft`). `Approved → Applied` happens in the same transaction as the final approval so there is no phantom "Approved but not moved" row — the delta lands on `BudgetDetails` (and `Budgets.totalPlanned` for Increase/Decrease) inside the same lock window.
+- **Approval chain**: `ApprovalService.buildBudgetRequestChain()` reuses the shared engine with dedicated thresholds — PM step ≥ `Config.APPROVAL.BUDGET_REQUEST_PM_THRESHOLD` (5M), Director step ≥ `Config.APPROVAL.BUDGET_REQUEST_DIRECTOR_THRESHOLD` (50M). Finance is always in the chain. Self-approval auto-skip applies to the PM step only.
+- **Guardrails** (service-side, needing cross-record lookups): parent Budget must be `Approved` (mid-cycle revisions only); Decrease/Transfer source respects `realized + outstanding + MAX_DECREASE_HEADROOM`; Transfer target must live on the same budget as source.
+- **Soft warnings**: `LARGE_SWING` (amount ≥ 25% of source planned), `MA_OVER_PLAN_HISTORY` (source MA already increased ≥ 2× this cycle), `AUTO_APPROVED_SELF` (chain skipped a step where requester = approver).
+- **Notifications**: 6 new event types (`BUDGET_REQUEST_SUBMITTED`, `_STEP_PENDING`, `_APPROVED`, `_REJECTED`, `_APPLIED`, `_STALE`) fanning out via `NotificationService` and honouring per-user preferences.
+- **Reminders**: `ReminderService.runDailyReminders()` now sweeps pending budget requests older than `Config.BUDGET_REQUEST.STALE_DAYS` (default 4) and pings the current approver + requester (`BUDGET_REQUEST_STALE`), freshness-filtered by `lastNudgeAt` so re-runs don't spam.
+- **Dashboards**: Director gets "Budget requests pending" KPI + applied-YTD delta card; Finance gets "Budget requests to review" KPI + inbox table (project + MA + amount + type); PM's approval inbox count folds in budget requests awaiting the PM step on their projects; Employee gets "My budget requests" KPI + in-flight/closed table.
+- **UI**: full list + detail views (`#/budget-requests` and `#/budget-requests/:id`) with filters (project, status, type, mine, awaiting me), type-aware create/edit modal (Transfer branch renders the target-MA picker limited to the same budget), projected-impact preview that flags floor violations before submit, reject-with-reason modal, applied-delta audit card on completed requests, and inline approval-chain visualisation.
+- **RBAC**: `budgetRequest` resource added to `PERMISSION_MATRIX` across all six roles with granular actions (`read`, `create`, `update`, `delete`, `approve.pm`, `approve.finance`, `approve.director`) and appropriate scopes (`own`, `team`, `all`).
+- **Migration**: `migrateBudgetRequests()` idempotently creates the sheet and ensures every column exists on pre-existing workspaces.
+- **Seed data**: 7 sample requests across Draft / PendingPM / PendingFinance / PendingDirector / Applied Increase / Applied Transfer / Rejected states so every dashboard card, list filter, and detail action has realistic content out of the box.
+
+##### 12.10.f Phase 2f — Reports export ✅ DONE
+
+Deliverables:
+- **Reports catalogue** (6 out of the box): `BudgetVsActual`, `ExpenseRegister`, `CashAdvanceRegister`, `PettyCashStatement`, `ProjectPortfolio`, `BudgetRequestRegister`. Each report is a pure builder `_build<Name>(params, ctx)` in `ReportService.gs` that returns a **structured spec** (headers + rows + optional total row + meta) — no format-specific glue in the builders themselves.
+- **Renderer pipeline** (`ReportRenderer.gs`): shared "structured spec → temp Google Sheet → PDF/XLSX Blob" flow. PDF and XLSX both go through the same code path — a temp Sheet is created under `<DRIVE_ROOT>/reports/_tmp/`, the spec is written with proper cell widths / alignment / number formats / freeze rows, then exported via `docs.google.com/spreadsheets/{id}/export?format=<pdf|xlsx>` with the caller's OAuth token via `UrlFetchApp`. The temp Sheet is trashed immediately after export. CSV is rendered in-memory (no temp Sheet, no `UrlFetchApp` round-trip) for cheap browser downloads.
+- **Output storage**: final files land in `<DRIVE_ROOT>/reports/<YYYY>-<MM>/` with per-file "Anyone with the link — Viewer" sharing (falls back to private if domain policy forbids). Files older than `Config.REPORT.RETENTION_DAYS` (default 30) are trashed by the nightly `runDailyBackup()` sweep, which also reaps any orphaned temp Sheets older than `Config.REPORT.TEMP_SHEET_TTL_MINUTES`.
+- **Guardrails**: `Config.REPORT.MAX_ROWS_PER_REPORT` (default 5000) caps any single export to keep it inside the 30s `UrlFetchApp` deadline; date-range reports additionally reject spans > 366 days at the validator layer so the client is forced to narrow before hitting the row cap.
+- **RBAC**: new `report` resource with `read` + `export` actions. Director / Finance / OM get `all` scope; PM gets `own` scope; Supervisor / Employee get `own` (they can only see their own expenses/CAs/petty-cash entries in the register outputs). Every builder additionally applies the caller's project-visibility scope (assignments + PM'd projects) so scope-team roles never see rows for projects they don't own.
+- **Audit**: `report.EXPORT` action logged for every successful export with `{ type, format, params, rowCount, fileId, fileUrl }`.
+- **RPC surface**:
+  - `report.list` → catalogue of reports the caller can see, with params + defaults + allowed formats
+  - `report.run`  → build the spec + preview data on-screen (no file produced; cheap enough for filter changes)
+  - `report.export` → build + render + save + audit; returns Drive URL (and inline CSV text for the CSV format so the client can trigger an instant download)
+- **UI**: new `#/reports` page with a two-column layout — report picker on the left, dynamic params form on the right (project select, date range, fund select, status enum, year), an on-screen preview table (identical to the PDF/XLSX layout), and Export PDF / XLSX / CSV buttons. Shows a session-scoped export history with "Open" deep-links to the saved Drive files.
+- **Deep-links** ("Export" affordances) from existing modules:
+  - Budget detail → BvA report pre-filled with `projectId` + `fiscalYear`, shown only for Approved budgets
+  - Expense list → Expense Register with last-30-days default
+  - Cash Advance list → Cash Advance Register with last-30-days default
+  - Petty Cash Fund detail → Petty Cash Statement pre-filled with `fundId` + last-30-days
+- **Nightly maintenance**: `BackupService.runDailyBackup()` now also invokes `DriveHelper.sweepReportTemp()` and `.sweepReportExports()` so retention runs on the same trigger.
+- **Feature flag**: `Config.FEATURES.REPORT_EXPORT` flipped to `true`.
+- **Docs**: this section, ERD unchanged (no new sheet), `05-security` updated with the new permission matrix rows + audit action, `07-e2e` §7F test checklist, `09-user-manual` sections for Finance / Director / PM / employee.
+
+##### 12.10.g Phase 2g — Advanced Filter builder ✅ DONE
+
+Deliverables:
+- **New sheet**: `SavedFilters` (16 columns) — one row per user-authored saved filter for one resource. Fields: `id`, `userId`, `resource`, `name`, `description`, `filter` (JSON blob), `shareScope` (`private` / `org`), `isDefault`, `isSystem`, `sortOrder`, `lastUsedAt`, `useCount`, and standard audit columns. `filter` is the compiled DSL — a `{ combinator: 'AND'|'OR', conditions: [{ field, operator, value }] }` structure validated by `SavedFilterValidator`.
+- **Filter DSL & operator library**: 16 operators grouped by field type (`string` → contains/starts/ends/eq/neq/isEmpty/isNotEmpty; `number`/`currency` → gt/gte/lt/lte/between/eq/neq/isEmpty/isNotEmpty; `date` → gt/gte/lt/lte/between + relative `dateWithin` window; `enum` / `ref` → eq/neq/in/notIn/isEmpty/isNotEmpty; `boolean` → eq). Relative date windows (TODAY / YESTERDAY / LAST_7D / LAST_30D / LAST_90D / THIS_MONTH / LAST_MONTH / THIS_QUARTER / THIS_YEAR / LAST_YEAR) always resolve server-side against the ERP timezone. Enums live in `Enums.gs` (`FILTER_COMBINATOR`, `FILTER_OPERATOR`, `FILTER_DATE_WINDOW`, `FILTER_SHARE_SCOPE`).
+- **FilterFieldRegistry** (`src/02-utilities/FilterFieldRegistry.gs`): per-resource whitelist of filterable fields with type + label + enum/ref metadata. Nine resources shipped: `expense`, `cashAdvance`, `budgetRequest`, `project`, `employee`, `client`, `issue`, `pettyCashFund`, `pettyCashEntry`. Field additions are a **single-file diff**.
+- **FilterEngine** (`src/02-utilities/FilterEngine.gs`): pure, side-effect-free evaluator. `FilterEngine.apply(rows, filter, resource)` walks each row and returns the subset that matches; it never touches Sheets, never opens a spreadsheet, and returns `[]` if the resource is unknown (fail-closed). Unknown fields in a stale saved filter can only under-match, never leak rows.
+- **SavedFilterService** (`src/04-services/SavedFilterService.gs`): CRUD + `apply` preview + `setDefault`. Enforces `Config.FILTERS.MAX_FILTERS_PER_USER_PER_RESOURCE` (default 20), `Config.FILTERS.MAX_CONDITIONS_PER_FILTER` (default 20), and `Config.FILTERS.MAX_VALUE_ARRAY_LENGTH` (default 100). Default-filter invariant (≤ 1 default per user per resource) enforced inside a lock. Only owners can edit/delete their private filters; system filters are read-only.
+- **Extended list services**: `ExpenseService.list`, `CashAdvanceService.list`, `BudgetRequestService.list`, `ProjectService.list`, `EmployeeService.list`, `ClientService.list`, `ProjectIssueService.list`, `PettyCashService.listFunds`, `PettyCashService.listEntries` — all accept `payload.advancedFilter` and apply the engine **AFTER** their row-level ACL / visibility scope, so filters can never widen what the caller is authorised to see.
+- **RBAC**: new `savedFilter` resource with `read`/`create`/`update`/`delete` — everyone gets `own` scope; Admin gets `all` implicitly via wildcard. Sharing is limited to seeded `isSystem = true` starter filters (shareScope `org`); user-to-user sharing is deliberately not shipped in v1 to keep the RBAC surface simple.
+- **Audit**: `savedFilter.CREATE` / `savedFilter.UPDATE` / `savedFilter.DELETE` logged on every mutation (including `setDefault`).
+- **RPC surface**:
+  - `filter.metadata`   → static field/operator/date-window catalogue (safe to cache client-side for the session)
+  - `filter.list`       → caller's private filters + org / system starter filters for the resource, dedup'd by id
+  - `filter.get`        → single filter by id (read-scope check)
+  - `filter.upsert`     → create-or-update; setting `isDefault=true` clears any prior default for the pair
+  - `filter.delete`     → soft-delete a user-owned filter (system filters refused)
+  - `filter.setDefault` → pin/unpin as the resource's default
+  - `filter.apply`      → server-side preview `{ count, total, sample }` for the "Preview count" button
+- **UI**: shared components at `src/ui/modules/advancedFilter/`. A single Bootstrap 5 modal + saved-filters offcanvas + chip-strip template live at the app-shell level; every list view invokes them via `ERP.advancedFilter.mount({ resource, container, onChange })`. The mount injects a toolbar (Advanced filter / Saved filters buttons + active-conditions chip strip) into the caller's container and re-runs the list on change. Wired into 5 core modules in this PR: Expenses, Cash Advances, Budget Requests, Projects, Employees.
+- **Starter filter seed**: ten `isSystem=true`, `shareScope=org` starter filters shipped via `OnInstall.seedSavedFilters()` and included in `seedAll()`. Covers "My drafts", "Awaiting approval", "Paid this month", "Disbursed & pending settlement", "Applied this quarter", "Active projects", "Critical or high priority", and "Available now". Seed is idempotent (keyed off `(name, resource)`).
+- **Feature flag**: `Config.FEATURES.ADVANCED_FILTER` set to `true`.
+- **Docs**: this section, `02-db-design` (SavedFilters sheet + JSON DSL notes), `04-architecture-and-api` (`FilterEngine`, `FilterFieldRegistry`, `SavedFilterService`, RPC catalog), `05-security` (RBAC + audit + injection-safety notes), `07-e2e` §7G test checklist, `09-user-manual` sections for every role.
+
+##### 12.10.h Phase 2h — Bulk import CSV ✅ DONE
+
+Deliverables:
+- **New sheet**: `ImportJobs` (20 columns) — one row per bulk-import invocation (`import.run` or `import.dryRun`) with a summary of the outcome. History rows are never mutated by end users; they accrete over time and are read back by the Import page's "Recent imports" strip. Fields: `id`, `userId`, `resource`, `filename`, `params` (JSON), `totalRows`, `okRows`, `errorRows`, `skippedRows`, `status`, `errorFileId`, `errorFileUrl`, `errorMessage`, `startedAt`, `completedAt`, `elapsedMs`, plus standard audit columns. `IMPORT_STATUS` enum: `Pending` / `Running` / `Completed` / `CompletedWithErrors` / `Failed` / `DryRun`.
+- **CsvParser** (`src/02-utilities/CsvParser.gs`): wraps `Utilities.parseCsv` with UTF-8 BOM strip, trailing-blank-row removal, header trim/lowercase for lookup, duplicate/blank-header detection, and an RFC-4180-safe `stringify` used by the template download + error report writer. Pure and side-effect-free.
+- **ImportRegistry** (`src/02-utilities/ImportRegistry.gs`): per-resource whitelist of importable columns with type + required + FK resolver + apply fn. Six resources shipped: `employee`, `client`, `project`, `budget` (per-group), `expense`, `pettyCash`. Adding a new resource is a **single-file diff**. FK resolvers are named strings (`department.byCode`, `employee.byNumber`, `client.byCode`, `project.byNumber`, `user.byEmail`, `pettyCashFund.byNumber`, `budgetCategory.byCode`) mapped to the matching repository lookups.
+- **ImportValidator** (`src/05-validators/ImportValidator.gs`): header check + per-cell coercion (`string`/`email`/`phone`/`number`/`currency`/`integer`/`date`/`enum`/`ref`/`refOpt`/`boolean`/`json`) + FK resolution against the registry. Enum values are matched case-insensitively and coerced to canonical casing. Pure — never touches Sheets.
+- **ImportService** (`src/04-services/ImportService.gs`): CRUD-adjacent orchestrator. `metadata`, `template`, `dryRun` (parse + validate, no writes), `run` (parse + validate + apply per row via the target service's own `create`/`upsert` path so validation + audit + notifications stay intact), `listJobs`, `getJob`, `downloadErrors`. Every `run` writes a `Running` history row first, then updates it to `Completed` / `CompletedWithErrors` / `Failed`. When any row fails, a per-job `<resource>-errors-<jobId>.csv` file is uploaded to `<DRIVE_ROOT>/imports/<YYYY-MM>/` and linked from the history row.
+- **ImportController** RPCs: `import.metadata`, `import.template`, `import.dryRun`, `import.run`, `import.listJobs`, `import.getJob`, `import.downloadErrors`.
+- **RBAC**: new `import` resource with per-target actions. Grants shipped:
+  - **Admin**: wildcard (all imports).
+  - **OM**: `import.employee`, `import.client`, `import.project`, `import.pettyCash` + `import.history.read` (all).
+  - **Finance**: `import.budget`, `import.expense`, `import.pettyCash` + `import.history.read` (all).
+  - **PM**: `import.project` + `import.history.read` (own).
+  - **Director**: `import.history.read` (all).
+  - **Supervisor / Employee**: `import.history.read` (own).
+- **Audit**: `import.CREATE` on job start (`Running`), `import.UPDATE` on completion with per-run tallies.
+- **Retention**: nightly `BackupService.runDailyBackup()` invokes `DriveHelper.sweepImportExports()` to trash error reports older than `Config.IMPORT.RETENTION_DAYS` (default 30). Set to 0 to keep forever.
+- **Guardrails**: `Config.IMPORT.MAX_ROWS_PER_FILE` (500 default) caps a single upload so a per-row service call stays inside the 6-minute deadline; `MAX_FILE_SIZE_BYTES` (5 MB) rejects oversized uploads at the RPC boundary; `MAX_ERRORS_TO_REPORT` (100) trims the preview payload; the Drive-side error CSV is uncapped.
+- **UI** (`src/ui/modules/import/`): new `#/import` (and `#/import/<resource>` deep-link) page with a resource picker on the left, template download + file upload + column reference on the right, dry-run preview panel below, and a "Recent imports" history strip with per-row error CSV download. Client base64-encodes the file, ships raw CSV text over the RPC, and never hits Drive directly.
+- **Migration**: `migrateImportJobs()` idempotently creates the sheet and ensures every column exists on pre-existing workspaces. Wired into `migrateAll()` so upgraders catch up with a single click.
+- **Feature flag**: `Config.FEATURES.BULK_IMPORT` set to `true`.
+- **Docs**: this section, `02-db-design` (ImportJobs sheet + notes), `04-architecture-and-api` (`CsvParser`, `ImportRegistry`, `ImportService`, RPC catalog), `05-security` (RBAC + audit + injection-safety notes), `07-e2e` §7H test checklist, `09-user-manual` sections for OM, Finance, PM, Admin.
+
+##### 12.10.i Phase 2i — Google Calendar sync ✅ DONE
+
+Deliverables:
+- **New sheet**: `CalendarSyncMap` (15 columns) — link table between ERP records (`Projects`, `Milestones`) and the Google Calendar events they map to. One row per `(resourceType, resourceId)`. Never touched by end users — `CalendarService` is the sole author. Fields: `id`, `resourceType` (`project`|`milestone`), `resourceId`, `projectId` (denormalised for milestone rows so scope filters work), `calendarId`, `eventId`, `eventUrl`, `title`, `startDate`, `endDate`, `lastEtag`, `lastSyncedAt`, `status`, `errorMessage`, `retryCount`, plus standard audit columns. `CALENDAR_SYNC_STATUS` enum: `Pending` / `Synced` / `Failed` / `Skipped`.
+- **Projects column added**: `syncCalendar` (boolean, defaults to true) — per-project opt-out toggle exposed in the project wizard.
+- **CalendarHelper** (`src/02-utilities/CalendarHelper.gs`): thin wrapper over Apps Script's `CalendarApp`. Owns calendar bootstrap (`getOrCreateCalendar`) with the id persisted to ScriptProperties, all-day event CRUD (`createAllDayEvent`, `updateAllDayEvent`, `deleteEvent`), Date coercion, attendee sanitisation with capped list (`Config.CALENDAR.MAX_ATTENDEES`), and popup-reminder application.
+- **CalendarService** (`src/04-services/CalendarService.gs`): server-authoritative one-way sync. `bootstrap` (first-time calendar create + persistence), `status` (for the settings UI: feature flag + config + aggregate stats + calendar URL), `listSyncMap` (RBAC-scoped rows), `syncProject` / `syncMilestone` (hook targets — best-effort, never fail the parent write), `deleteProjectEvent` / `deleteMilestoneEvent` (soft-delete cascade), `resyncProject` (manual per-project "Sync now" that pushes the project + every milestone in one lock), `setEnabled` (Admin/OM ScriptProperty override), `runDailySync` (nightly sweep entrypoint). Attendee resolution honours the project manager on the `Project` record plus every active `PROJECT_MANAGER`/`OPERATION_MANAGER` assignment. Emails are deduped + email-regex-validated. Every mutation logs to `AuditService` on module `calendar` with action `sync`/`configure`.
+- **CalendarController** RPCs: `calendar.status`, `calendar.list`, `calendar.resyncProject`, `calendar.setEnabled`, `calendar.runDailySync`.
+- **Hooks**: `ProjectService.create`/`update`/`setStatus`/`remove`/`restore` and `MilestoneService.create`/`update`/`remove` each fire a best-effort `CalendarService.syncProject`/`syncMilestone` call after the audit log write. The call is triple-wrapped (service internal try/catch → `_syncCalendarBestEffort` local guard → Log.warn fallback) so a Google Calendar outage never fails a project/milestone mutation. Cascade on soft-delete: deleting a project also drops every milestone event.
+- **Nightly reconciliation**: `ReminderService.runDailyReminders` now includes a `_runCalendarSweep` step that delegates to `CalendarService.runDailySync`. Pending + failed rows are retried in batches of `Config.CALENDAR.SWEEP_BATCH_SIZE` (100 default), least-retried first. Drift detected via etag comparison is corrected by overwriting with ERP state — Google-side manual edits are NOT re-imported.
+- **RBAC**: new `calendar` resource. Grants shipped:
+  - **Admin**: wildcard.
+  - **Director**: `calendar.read` (all).
+  - **Finance**: `calendar.read` (all).
+  - **OM**: `calendar.read` (all) + `calendar.sync` (all).
+  - **PM**: `calendar.read` (own) + `calendar.sync` (own).
+  - **Supervisor**: `calendar.read` (team).
+  - **Employee**: `calendar.read` (own).
+- **OAuth**: `https://www.googleapis.com/auth/calendar` added to `appsscript.json`. Existing deployments need to re-authorise; the first `runInstall()` or `bootstrap()` call handles the consent prompt.
+- **UI** (`src/ui/modules/calendarSync/`): new `#/calendar` sidebar entry with a status board (Synced / Pending / Failed / Skipped stat cards), a link that opens the org calendar in a new tab, a "Run reconciliation" button (RBAC-gated), a status-filtered sync-map table showing per-row status, error preview + a per-project "Sync" button, and a help-note panel explaining sync semantics. The project wizard now includes a "Sync to Google Calendar" switch on the details step, defaulting to on.
+- **Migration**: `migrateCalendarSync()` idempotently creates the `CalendarSyncMap` sheet and appends the `syncCalendar` column to `Projects` on pre-existing workspaces. Wired into `migrateAll()` so upgraders catch up with a single click. `PropertiesService.CALENDAR_ID` is populated automatically on the first `bootstrap()` call, so no manual step is needed for the calendar itself.
+- **Config**: `Config.CALENDAR` block — `CALENDAR_NAME` (label used on first bootstrap), `CALENDAR_ID` (compile-time constant, falls back to ScriptProperties), `SYNC_PROJECTS` (true), `SYNC_MILESTONES` (true), `SEND_INVITES` (false — most orgs already share the calendar, so invitations are noisy), `REMINDER_MINUTES` ([60, 1440] — popup 1 hour and 1 day before), `MAX_ATTENDEES` (25), `SWEEP_BATCH_SIZE` (100).
+- **Feature flag**: `Config.FEATURES.CALENDAR_SYNC` set to `true`. Runtime override via `ScriptProperties.CALENDAR_SYNC_ENABLED` so admins can silence sync without a redeploy.
+- **Docs**: this section, `02-db-design` (CalendarSyncMap sheet + `syncCalendar` column notes), `04-architecture-and-api` (`CalendarHelper`, `CalendarService`, RPC catalog, OAuth scope), `05-security` (RBAC + audit + attendee-privacy notes), `07-e2e` §7I test checklist, `09-user-manual` sections for Admin, Director, PM, OM.
+
+##### 12.10.j Phase 2j — Dark mode ✅ DONE
+
+Deliverables:
+- **New column**: `Users.theme` — one string per user, one of `light` / `dark` / `auto` (blank cells interpreted as `auto`). `USER_THEME` enum lives on `Enums.gs`. Idempotent migration `migrateUserTheme()` appends the column on pre-existing workspaces and is wired into `migrateAll()`. Storing the choice on `Users` rather than `UserPreferences` (which is category-keyed with `inAppEnabled` / `emailEnabled` booleans) kept the schema surface small and let the login / `auth.me` responses carry the value for free.
+- **AuthService**: `_publicUserView` now includes `theme` on every login / `auth.me` response. New `AuthService.setTheme(payload, ctx)` persists a user's choice through `UserRepository.update` — no permission check beyond "authenticated" since a user can only change their own theme. Every write is audited on module `user` with the `oldValue`/`newValue` pair. `AuthValidator.validateSetTheme` gates the enum.
+- **AuthController**: new `auth.setTheme` RPC.
+- **CSS tokens** (`src/ui/assets/app.css.html`): all hard-coded hex values in the ERP-namespaced classes were replaced with semantic custom properties — `--erp-surface`, `--erp-surface-muted`, `--erp-surface-elevated`, `--erp-border`, `--erp-border-strong`, `--erp-text`, `--erp-text-muted`, `--erp-text-subtle`, `--erp-text-inverse`, `--erp-accent`, `--erp-accent-hover`, `--erp-accent-soft`, `--erp-success`, `--erp-warning`, `--erp-danger`, `--erp-shadow-sm/md/card`, `--erp-auth-gradient`, `--erp-loader-veil`, and a dedicated `--erp-chart-*` block for the Chart.js palette. All tokens have a `[data-bs-theme="dark"]` override that provides a warm near-black surface (`#151a24` / `#1b2130` / `#232a3c`), a lifted-blue accent (`#4c8bff`), and higher-contrast muted text (WCAG AA — text-on-surface ≈ 14.2:1, muted-text-on-surface ≈ 7.3:1). Bootstrap-native components (`.card`, `.table`, `.modal`, `.form-*`, `.btn`, `.alert`, `.badge`, `.dropdown-menu`, `.text-bg-*`) inherit dark variants automatically from Bootstrap 5.3.x's `[data-bs-theme]` hook — no per-component override needed.
+- **FOUC prevention**: a synchronous, dependency-free inline script at the top of `layouts/Head.html` reads the persisted preference from `localStorage.erp.theme` and (on `auto` / unset) falls back to `matchMedia('(prefers-color-scheme: dark)')`. It writes `data-bs-theme` and `data-erp-theme-pref` on `<html>` BEFORE Bootstrap's stylesheet paints, eliminating flash. The `<meta name="theme-color">` is also flipped so the mobile browser chrome matches the palette. Because the auth pages (Login / Forgot / Reset / ChangePassword) render as templates inside the same `AppShell.html`, the early script covers them without any per-page shim.
+- **ERP.theme runtime**: new namespace on the client (`src/ui/assets/app.js.html`) exposing `getPreference`, `getEffective`, `apply(pref, opts)`, `set(pref)`, and `cycle()`. `apply` writes `<html>` attributes, refreshes `<meta name="theme-color">`, sets Chart.js defaults from the current CSS variables, and dispatches a `themechange` event. `set` also fires an `auth.setTheme` RPC (fire-and-forget — failure keeps the local theme applied and toasts a soft warning). `ERP.session.setUser` was wrapped so both the login response and the `auth.me` bootstrap automatically call `ERP.theme.apply(user.theme)`. A `matchMedia('(prefers-color-scheme: dark)')` change listener re-applies the effective theme when the user is on `auto` and the OS toggles.
+- **Navbar toggle**: a single icon button on the navbar cycles `light` → `dark` → `auto`. The icon (`light_mode` / `dark_mode` / `brightness_auto`) and title reflect the *current preference* (not the effective theme) so the `auto` state is discoverable. The button re-renders via the `themechange` listener when the theme changes through other channels (Preferences page, OS toggle).
+- **Preferences page**: a new "Appearance" card slots below the notification-categories card. Three radio buttons (Light / Dark / Auto) preview instantly on click and persist via `ERP.theme.set`.
+- **Chart.js theming** (`src/ui/modules/dashboard/Dashboard.js.html`): line accent + fill are pulled from `--erp-chart-line-1` / `--erp-chart-line-1-fill`, category palette swaps between a light-mode Bootstrap-esque set and a dark-mode brightened set, and `Chart.defaults.color` / `.borderColor` are set from `--erp-chart-tick` / `--erp-chart-grid` before every render. The dashboard now subscribes to `themechange` and rebuilds its Chart.js instances (destroy + recreate) so the palette flip is instant.
+- **Print stylesheet**: a `@media print` block forces the light palette regardless of the runtime theme (dark PDFs are unreadable) and strips shell chrome (sidebar, navbar, toasts, page loader, theme toggle, button rows, modal footers, `.no-print`).
+- **Feature flag**: `Config.FEATURES.DARK_MODE` set to `true`. The theme toggle in the navbar and the Appearance card in Preferences both carry `data-feature="DARK_MODE"` so future gating is one line away.
+- **Docs**: this section, `02-db-design` (Users.theme note), `04-architecture-and-api` (theme flow + token catalog + `auth.setTheme` RPC), `07-e2e` §7J test checklist, `09-user-manual` sections for Admin, Director, PM, Finance, Employee.
 
 ### 12.11 Phase 3 — Future (On Demand)
 
-- Timesheet & billable hours
+- ✅ Timesheet & billable hours (Phase 3a — DONE, see §12.11.a)
 - Client-facing portal
 - Invoice generation
 - Looker Studio dashboard
@@ -617,6 +862,98 @@ Prioritas urutan implementasi:
 - PWA mobile
 - SSO Google OAuth
 - 2FA
+
+#### 12.11.a Phase 3a — Timesheet & billable hours ✅ DONE
+
+Employees log weekly hours by project + milestone; PMs / OMs approve
+so the org finally has a source of truth for actual-vs-billable capacity
+(and a natural feed for the future Invoicing phase).
+
+Deliverables:
+- **New sheets**: `Timesheets` (weekly header, one row per employee × week) and
+  `TimesheetEntries` (per-day, per-project rows). `Timesheets.status` uses
+  `TIMESHEET_STATUS` (`Draft` / `Submitted` / `Approved` / `Rejected` / `Locked`).
+  Totals (`totalHours`, `totalBillableHours`) are recomputed server-side on
+  every save so they can't drift. `primaryProjectId` is auto-set to the
+  project with the most hours for that week and drives PM-scope filtering.
+- **State machine**: `Draft` → `Submitted` (employee) → `Approved` / `Rejected`
+  (PM or OM) → `Locked` (OM / Admin, batch month-end close). Rejections carry
+  a reason and return the row to Draft-editable. `Locked` freezes edits and
+  can only be reversed by an OM / Admin `unlock`.
+- **Approver semantics**: OM / Admin can approve or reject any submitted
+  timesheet (scope `all`). A PM can approve or reject any timesheet whose
+  entries touch a project on which they hold an active
+  `ASSIGNMENT_ROLE.PROJECT_MANAGER` assignment. Timesheets with no project
+  entries at all (internal-only weeks) can only be actioned by scope-`all`
+  approvers.
+- **RBAC**: `timesheet` resource added to all 7 role blocks in
+  `PERMISSION_MATRIX`. ADMIN inherits `*` / `*` / `all`; DIRECTOR & FINANCE
+  get `read.all` (Finance needs it for the future invoicing pipeline); OM
+  gets full org-wide CRUD + `approve.all` + `lock.all`; PM gets `read.team`
+  + `create/update/submit.own` + `approve.team`; SUPERVISOR gets
+  `read.team` + `create/update/submit.own`; EMPLOYEE gets `read.own`
+  + `create/update/submit.own`.
+- **Service** (`TimesheetService`): `upsertWeek` (create-or-full-replace
+  entries), `submit`, `approve`, `reject`, `lock`, `unlock`, `list`, `get`,
+  `myCurrentWeek` (returns an existing header or a virtual draft so the
+  client can render an empty grid), `stats` (dashboard rollup), plus two
+  sweeps `runWeeklyReminderSweep` and `runAutoLockSweep`. Every write goes
+  through `LockHelper.withLock` and is audit-logged.
+- **RPC surface** (`TimesheetController`, `auth`-gated): `timesheet.list`,
+  `timesheet.get`, `timesheet.myCurrentWeek`, `timesheet.upsertWeek`,
+  `timesheet.submit`, `timesheet.approve`, `timesheet.reject`,
+  `timesheet.lock`, `timesheet.unlock`, `timesheet.stats`,
+  `timesheet.runWeeklyReminder` (scope `all` only), `timesheet.runAutoLock`
+  (scope `all` only).
+- **Approval Inbox**: `approval.inbox` now aggregates timesheets alongside
+  expenses / budgets / cash advances. Rows are shaped with
+  `currency: 'h'` so the inbox can render "12.5 h" instead of a currency
+  amount. The sidebar approval-badge automatically picks them up.
+- **Notifications**: new `NOTIFICATION_CATEGORY.TIMESHEET` + five types
+  (`TIMESHEET_SUBMITTED`, `TIMESHEET_APPROVED`, `TIMESHEET_REJECTED`,
+  `TIMESHEET_LOCKED`, `TIMESHEET_WEEKLY_REMINDER`). Recipients are always
+  resolved by `TimesheetService` (PMs of touched projects + OM fallback on
+  submit; the employee on approve / reject / lock; drafters on the Friday
+  nag). `UserPreferencesService.DEFAULTS` gets the new category with
+  in-app AND email defaulting to on.
+- **Reminders**: `ReminderService.runDailyReminders` now calls
+  `TimesheetService.runWeeklyReminderSweep` (guards on
+  `Config.TIMESHEET.REMINDER_DAY` + `REMINDER_HOUR`) and
+  `runAutoLockSweep` (guards on `AUTO_LOCK_AFTER_DAYS`, 0 = off) so no new
+  trigger is needed — the existing 07:00 daily trigger handles both.
+- **Dashboards**:
+  - Employee: "This week timesheet" card (hours so far + status).
+  - PM: pending-timesheet count merged into the "Awaiting my approval"
+    card so PMs see one number for everything.
+  - Finance: "Billable hours · this week" card + a bar chart
+    `view.charts.billableHoursThisWeek` (approved-billable hours per day).
+  - Director: "Timesheets this week" compliance card (draft /
+    submitted / approved counts).
+- **UI** (`src/ui/modules/timesheet/`): new `#/timesheets` list view with
+  quick-metric cards, status + week filters, inline Submit button per
+  Draft/Rejected row, and a "My current week" button that opens a
+  virtual-draft weekly grid. The detail route
+  `#/timesheets/<id | new>` renders a full weekly grid: 7-day columns ×
+  N-project rows with 0.25-step hour inputs, billable toggle per row,
+  add / delete row buttons, day-total tally in the footer, rejection
+  reason banner, and status-aware action buttons (Save / Submit,
+  Approve / Reject for approvers, Lock / Unlock for OM / Admin).
+- **Config**: new `Config.TIMESHEET` block — `WEEK_START` (1 = Monday),
+  `MAX_HOURS_PER_DAY` (24), `HOURS_STEP` (0.25),
+  `SUBMISSION_DEADLINE_DAY` (5 = Friday), `REMINDER_DAY` / `REMINDER_HOUR`
+  (Fri 15:00), `REMINDER_ENABLED` (true), `DEFAULT_BILLABLE` (true),
+  `ALLOW_INTERNAL_HOURS` (true), `AUTO_LOCK_AFTER_DAYS` (0 = disabled).
+- **Feature flag**: `Config.FEATURES.TIMESHEET` set to `true`. Sidebar
+  entry, dashboard cards, and approval-inbox filter all carry
+  `data-feature="TIMESHEET"` so the module can be gated off in a single
+  config flip.
+- **Migration**: idempotent `migrateTimesheet()` creates both sheets and
+  is wired into `migrateAll()`. `DateUtil` gained `startOfWeek`,
+  `endOfWeek`, and `dayOfWeek` helpers.
+- **Docs**: this section, `02-db-design` (both sheet schemas),
+  `04-architecture-and-api` (service + RPC + state machine),
+  `05-security` (RBAC + audit + lock semantics), `07-e2e` §7K test
+  checklist, `09-user-manual` sections for every role.
 
 ### 12.12 Testing Strategy
 

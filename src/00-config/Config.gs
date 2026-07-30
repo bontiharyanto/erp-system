@@ -51,12 +51,28 @@ const Config = Object.freeze({
    * Budget chain: single-step Finance; when totalPlanned exceeds
    * BUDGET_DIRECTOR_THRESHOLD it becomes Finance → Director.
    *
+   * Cash advance chain (Phase 2b) mirrors the Expense shape but with
+   * intentionally lower thresholds — advances are money moving OUT of the
+   * company before a receipt is on hand, so we err toward more approvers.
+   *
    * Chosen profile: CONSERVATIVE.
    */
   APPROVAL: {
     EXPENSE_PM_THRESHOLD: 5000000,       // IDR 5,000,000
     EXPENSE_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
     BUDGET_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
+    CASH_ADVANCE_PM_THRESHOLD: 2000000,       // IDR 2,000,000
+    CASH_ADVANCE_DIRECTOR_THRESHOLD: 20000000, // IDR 20,000,000
+    PETTY_CASH_APPROVAL_THRESHOLD: 200000,     // IDR 200,000 — spends below auto-approve
+    // Phase 2e — Budget Request routing.
+    //   amount < BUDGET_REQUEST_PM_THRESHOLD       → Finance only
+    //   ≤ amount < BUDGET_REQUEST_DIRECTOR_THRESH  → PM → Finance
+    //   ≥ BUDGET_REQUEST_DIRECTOR_THRESHOLD        → PM → Finance → Director
+    //
+    // Thresholds match the Expense ladder because a budget-line increase
+    // effectively pre-approves that much future spend.
+    BUDGET_REQUEST_PM_THRESHOLD: 5000000,      // IDR 5,000,000
+    BUDGET_REQUEST_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
   },
 
   /** Password hashing parameters. */
@@ -117,6 +133,176 @@ const Config = Object.freeze({
   },
 
   /**
+   * Expense-attachment limits (Doc 05 §10.3, audit control 10.3.6).
+   *
+   * `MAX_ATTACHMENT_BYTES` — server-side cap enforced by ExpenseValidator
+   *   for each individual receipt in the attachments[] array. Real-world
+   *   receipts: photo (~2–8 MB), multi-page scanned PDF (up to ~20 MB).
+   *   Default 25 MB gives comfortable headroom without inviting abuse.
+   * `MAX_UPLOAD_PAYLOAD_BYTES` — cap on the base64-encoded upload payload
+   *   accepted by ExpenseController.attachReceipt (base64 is ~1.33× the
+   *   raw file size). Should be at least ⌈MAX_ATTACHMENT_BYTES × 1.33⌉.
+   * `MAX_ATTACHMENTS_PER_EXPENSE` — number of separate receipt files
+   *   allowed per expense.
+   *
+   * Operators can lower these to comply with a stricter policy; raising
+   * them requires an explicit doc-05 update.
+   */
+  EXPENSE: {
+    MAX_ATTACHMENT_BYTES: 25 * 1024 * 1024,       // 25 MB
+    MAX_UPLOAD_PAYLOAD_BYTES: 34 * 1024 * 1024,   // ~25 MB × 1.33 (base64)
+    MAX_ATTACHMENTS_PER_EXPENSE: 20,
+  },
+
+  /**
+   * Project Issues (Phase 2c).
+   *
+   * `SLA_DAYS_BY_PRIORITY` drives the daily escalation sweep in
+   * ReminderService: any issue still in `Open` or `InProgress` past its
+   * priority-defined SLA (measured from `reportedAt`) is marked
+   * `escalated = true`, its `escalatedAt` timestamp set, and the
+   * reporter + project PM(s) + `escalatedTo` user get an
+   * `ISSUE_ESCALATED` notification. The sweep is idempotent — an issue
+   * can only escalate once per lifetime unless it's reopened.
+   *
+   * Attachment caps mirror `EXPENSE` on purpose — same Drive folder
+   * hygiene and MIME allow-list applies (see IssueValidator).
+   */
+  ISSUE: {
+    SLA_DAYS_BY_PRIORITY: {
+      Critical: 1,
+      High: 3,
+      Medium: 7,
+      Low: 14,
+    },
+    MAX_ATTACHMENT_BYTES: 25 * 1024 * 1024,
+    MAX_UPLOAD_PAYLOAD_BYTES: 34 * 1024 * 1024,
+    MAX_ATTACHMENTS_PER_ISSUE: 20,
+  },
+
+  /**
+   * Petty Cash (Phase 2d).
+   *
+   * `MAX_SPEND_AMOUNT` is the hard ceiling per single Spend entry — the
+   * point of a petty-cash float is small values; anything larger belongs
+   * on an Expense with proper approval. Enforced by validator.
+   * `RECEIPT_REQUIRED_ABOVE` — spends over this amount MUST attach a
+   *   receipt before Submit. Below it, receipt is nice-to-have.
+   * `LOW_BALANCE_RATIO` — daily sweep flags `PETTY_CASH_REPLENISH_NEEDED`
+   *   when `currentBalance < openingBalance × ratio`.
+   * `RECON_OVERDUE_DAYS` — days after `periodEnd` a submitted-or-later
+   *   reconciliation is expected; the daily sweep pings the custodian
+   *   + Finance if unreconciled past this.
+   * `VARIANCE_TOLERANCE` — absolute IDR delta between counted-physical
+   *   and ledger balance below which reconciliation auto-passes without
+   *   a written explanation. Above, `varianceReason` is mandatory.
+   *
+   * Attachment caps mirror Expense on purpose.
+   */
+  PETTY_CASH: {
+    MAX_SPEND_AMOUNT: 2000000,           // IDR 2,000,000 hard ceiling per Spend entry
+    RECEIPT_REQUIRED_ABOVE: 100000,      // IDR 100,000
+    LOW_BALANCE_RATIO: 0.2,              // trip at 20 % of opening float
+    RECON_OVERDUE_DAYS: 3,               // days past periodEnd before overdue notification
+    VARIANCE_TOLERANCE: 5000,            // IDR 5,000 auto-pass window
+    MAX_ATTACHMENT_BYTES: 15 * 1024 * 1024,       // 15 MB — receipts, not scans of contracts
+    MAX_UPLOAD_PAYLOAD_BYTES: 20 * 1024 * 1024,   // ~15 MB × 1.33 (base64)
+    MAX_ATTACHMENTS_PER_ENTRY: 5,
+  },
+
+  /**
+   * Budget Request (Phase 2e).
+   *
+   * `STALE_DAYS` — number of days a Pending* request can sit in the chain
+   *   before ReminderService fires a `BUDGET_REQUEST_STALE` daily nudge to
+   *   the current approver + requester (idempotent per fund × day-bucket).
+   * `MAX_DECREASE_HEADROOM` — safety buffer subtracted from
+   *   `realized + outstanding` when validating a Decrease/Transfer source
+   *   line, so a request can't leave a MA line with zero headroom against
+   *   in-flight spend. Set to 0 to disable.
+   * `MIN_JUSTIFICATION_CHARS` — enforced on `justification` field so the
+   *   audit trail carries a real rationale, not "asdf".
+   */
+  BUDGET_REQUEST: {
+    STALE_DAYS: 5,
+    MAX_DECREASE_HEADROOM: 0,
+    MIN_JUSTIFICATION_CHARS: 15,
+    MAX_JUSTIFICATION_CHARS: 2000,
+  },
+
+  /**
+   * Report exports (Phase 2f).
+   *
+   * Rendering pipeline: `ReportService` builds a structured report
+   * (headers + rows + meta), `ReportRenderer` writes it to a **temporary**
+   * Google Sheet under `DRIVE_ROOT_FOLDER_ID / <FOLDER_NAME> / _tmp`, exports
+   * via `docs.google.com/spreadsheets/{id}/export?format=<pdf|xlsx>` using
+   * `UrlFetchApp` with the caller's OAuth token, saves the resulting Blob
+   * under `<FOLDER_NAME> / <YYYY>-<MM>`, and immediately trashes the temp
+   * sheet. CSV bypasses the temp sheet entirely (Blob assembled in-memory).
+   *
+   * `MAX_ROWS_PER_REPORT` guards against wall-clock timeouts (30s Apps
+   * Script hard cap on `UrlFetchApp`). Reports above the cap must be
+   * paginated (fiscal year, month-by-month, or per-project).
+   *
+   * `RETENTION_DAYS` — a nightly sweep trashes report files older than
+   * this. Set to 0 to disable auto-cleanup (files retained forever).
+   *
+   * `TEMP_SHEET_TTL_MINUTES` — if a temp sheet is orphaned by a crash mid
+   * render, the same sweep trashes it after this age.
+   */
+  REPORT: {
+    FOLDER_NAME: 'reports',
+    TEMP_SUBFOLDER: '_tmp',
+    MAX_ROWS_PER_REPORT: 5000,
+    RETENTION_DAYS: 30,
+    TEMP_SHEET_TTL_MINUTES: 60,
+    PDF_PAGE_SIZE: 'A4',
+    PDF_ORIENTATION_DEFAULT: 'portrait',
+    PDF_MARGINS_INCHES: { top: 0.5, bottom: 0.5, left: 0.5, right: 0.5 },
+    NAME_PREFIX: 'Report',
+  },
+
+  /**
+   * Advanced Filter builder (Phase 2g).
+   *
+   * The saved-filter engine is a pure JavaScript walker over each list
+   * service's already-scoped result set — it never opens a fresh Sheet
+   * connection and never bypasses `PermissionService.require()`. Rows are
+   * matched in memory by `FilterEngine.apply(rows, filter, fields, ctx)`
+   * *after* the service's row-level ACL has trimmed the list.
+   *
+   * `MAX_CONDITIONS_PER_FILTER` — hard cap enforced in
+   * `SavedFilterValidator.validate()`. Users hitting the cap should split
+   * the query into two saved filters instead of nesting deeper. This also
+   * bounds the per-row eval cost when a list is large.
+   *
+   * `MAX_FILTERS_PER_USER_PER_RESOURCE` — soft cap enforced when creating
+   * a new filter. Users trying to save the 21st filter for the same
+   * resource must delete an existing one first. Prevents unbounded sidebar
+   * clutter and one-user-fills-the-sheet abuse.
+   *
+   * `MAX_VALUE_ARRAY_LENGTH` — hard cap on the `value` array for `in` /
+   * `notIn` operators. A user selecting 500 projects in an `in` picker is
+   * almost certainly abuse.
+   *
+   * `NAME_MAX_LENGTH` / `DESCRIPTION_MAX_LENGTH` — display safety caps.
+   *
+   * `SYSTEM_FILTER_MARKER` — seed filters are marked with
+   * `isSystem = true` so they appear for every user in the "Starter
+   * filters" section of the sidebar, and cannot be edited/deleted from
+   * the UI (only re-seeded).
+   */
+  FILTERS: {
+    MAX_CONDITIONS_PER_FILTER: 20,
+    MAX_FILTERS_PER_USER_PER_RESOURCE: 20,
+    MAX_VALUE_ARRAY_LENGTH: 100,
+    NAME_MAX_LENGTH: 100,
+    DESCRIPTION_MAX_LENGTH: 500,
+    SYSTEM_FILTER_MARKER: '__system__',
+  },
+
+  /**
    * Daily backup policy — Phase 1g-α.
    *
    * `runDailyBackup()` copies the primary spreadsheet into a "Backups"
@@ -128,6 +314,127 @@ const Config = Object.freeze({
     FOLDER_NAME: 'backups',
     RETENTION_DAYS: 14,
     NAME_PREFIX: 'ERP DB backup',
+  },
+
+  /**
+   * Bulk import CSV (Phase 2h).
+   *
+   * `MAX_ROWS_PER_FILE` caps a single upload so a run stays comfortably
+   * inside the 6-minute execution deadline — each row calls the target
+   * service's create/upsert path (validation + audit + notifications
+   * intact), so headroom is important. 500 is generous for master data,
+   * conservative for transactional rows.
+   *
+   * `MAX_FILE_SIZE_BYTES` caps the base64 payload the client can POST.
+   * At 5 MB pre-base64, a typical CSV comfortably holds ~30–40 kB of
+   * text, or ~1000 rows of 40-char cells.
+   *
+   * `MAX_ERRORS_TO_REPORT` limits the size of the errors preview kept
+   * in memory during dry-run. The full errors CSV written to Drive on
+   * an actual run is uncapped.
+   *
+   * `DRIVE_FOLDER_NAME` is where per-job error reports and stale CSV
+   * uploads land under DRIVE_ROOT_FOLDER_ID.
+   *
+   * `RETENTION_DAYS` — nightly `runDailyBackup()` trashes error reports
+   * older than this window. Set to 0 to keep forever.
+   */
+  IMPORT: {
+    MAX_ROWS_PER_FILE: 500,
+    MAX_FILE_SIZE_BYTES: 5 * 1024 * 1024,
+    MAX_ERRORS_TO_REPORT: 100,
+    DRIVE_FOLDER_NAME: 'imports',
+    RETENTION_DAYS: 30,
+  },
+
+  /**
+   * Google Calendar sync (Phase 2i).
+   *
+   * The ERP maintains a **single org-level secondary calendar** owned by
+   * the deployer account. `CALENDAR_ID` is auto-populated on first
+   * `runInstall()` (or from a manual "Sync now" click) via
+   * `CalendarService.bootstrap()` — the id is written back to
+   * ScriptProperties (`CALENDAR_ID`) so subsequent boots pick it up
+   * without recreating the calendar. Leave the constant blank; runtime
+   * reads the property first.
+   *
+   * Sync is **server-authoritative & one-way**: the ERP writes events
+   * to the calendar and reconciles on the nightly sweep. Manual edits
+   * users make on the Google Calendar side are overwritten on the next
+   * reconciliation for the fields the ERP owns (title, start/end,
+   * description, attendees). Users can still add their own reminders
+   * on their personal-calendar copy of the invite — those live on the
+   * attendee's calendar and are unaffected.
+   *
+   * `SYNC_PROJECTS` / `SYNC_MILESTONES` are per-type kill switches on
+   * top of `Config.FEATURES.CALENDAR_SYNC`.
+   *
+   * `SEND_INVITES` toggles whether attendees receive Google's email
+   * invitation on event create. If the org already lives inside the
+   * calendar (shared with everyone), invitations are noisy — turn off.
+   *
+   * `REMINDER_MINUTES` — popup reminder offsets applied to every event
+   * the ERP creates. Empty array → no popup reminders.
+   *
+   * `MAX_ATTENDEES` — soft cap so a project with hundreds of assignees
+   * doesn't blow past Google's per-event limits.
+   *
+   * `SWEEP_BATCH_SIZE` — the nightly reconciliation walks pending +
+   * failed map rows in batches to stay inside the trigger's execution
+   * budget.
+   */
+  CALENDAR: {
+    CALENDAR_NAME: 'ERP — Projects & Milestones',
+    CALENDAR_ID: '', // resolved at runtime from ScriptProperties.CALENDAR_ID
+    SYNC_PROJECTS: true,
+    SYNC_MILESTONES: true,
+    SEND_INVITES: false,
+    REMINDER_MINUTES: [60, 1440], // 1 hour and 1 day before, in popup form
+    MAX_ATTENDEES: 25,
+    SWEEP_BATCH_SIZE: 100,
+  },
+
+  /**
+   * Weekly timesheet (Phase 3a).
+   *
+   * Every knob here can be tuned without a code change.
+   *
+   *   WEEK_START:                 1 (Monday) — ISO week convention.
+   *   MAX_HOURS_PER_DAY:          Cap on any single day's hours. Guards
+   *                               against typos (e.g. "80" for a shift).
+   *   SUBMISSION_DEADLINE_DAY:    Day-of-week (0=Sun..6=Sat) after which
+   *                               a draft is considered "late" and the
+   *                               dashboard highlights it. NOT enforced
+   *                               server-side — late submissions are
+   *                               allowed, just flagged.
+   *   REMINDER_DAY / _HOUR:       When the weekly nag runs. Default is
+   *                               Friday 15:00 local. Fires from
+   *                               `runDailyReminders` on the matching
+   *                               weekday so no separate trigger is
+   *                               needed.
+   *   REMINDER_ENABLED:           Kill switch for the nag if the org
+   *                               doesn't want the extra email cadence.
+   *   DEFAULT_BILLABLE:           New entries default this flag; user
+   *                               can override per entry.
+   *   ALLOW_INTERNAL_HOURS:       When true, entries with a blank
+   *                               `projectId` are permitted (recorded as
+   *                               internal / overhead). When false, all
+   *                               entries must attach to a project.
+   *   AUTO_LOCK_AFTER_DAYS:       Days after `weekEndDate` where any
+   *                               Approved timesheet is auto-Locked by
+   *                               the daily sweep. 0 disables the sweep.
+   */
+  TIMESHEET: {
+    WEEK_START: 1,
+    MAX_HOURS_PER_DAY: 24,
+    HOURS_STEP: 0.25,
+    SUBMISSION_DEADLINE_DAY: 5, // Friday
+    REMINDER_DAY: 5,
+    REMINDER_HOUR: 15,
+    REMINDER_ENABLED: true,
+    DEFAULT_BILLABLE: true,
+    ALLOW_INTERNAL_HOURS: true,
+    AUTO_LOCK_AFTER_DAYS: 0,
   },
 
   /** Audit log retention (days). Set to 0 for indefinite. */
@@ -149,12 +456,18 @@ const Config = Object.freeze({
     ASSIGNMENT: true,
     BUDGET: true,
     EXPENSE: true,
+    CASH_ADVANCE: true, // Phase 2b
     DASHBOARD: true,
     NOTIFICATION: true,
-    ISSUES: false, // Phase 2
-    PETTY_CASH: false, // Phase 2
-    REPORT_EXPORT: false, // Phase 2
-    DARK_MODE: false, // Phase 2
+    ISSUES: true, // Phase 2c
+    PETTY_CASH: true, // Phase 2d
+    BUDGET_REQUEST: true, // Phase 2e
+    REPORT_EXPORT: true, // Phase 2f
+    ADVANCED_FILTER: true, // Phase 2g
+    BULK_IMPORT: true, // Phase 2h
+    CALENDAR_SYNC: true, // Phase 2i
+    DARK_MODE: true, // Phase 2j
+    TIMESHEET: true, // Phase 3a
   },
 
   /** Environment: 'dev' | 'staging' | 'prod'. Read from ScriptProperties at boot. */

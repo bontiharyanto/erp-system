@@ -1,0 +1,225 @@
+<!--
+  Budget Request module — list view + modals (Phase 2e).
+
+  Actions available depend on both status and permissions:
+    Draft            → owner: edit, delete, submit
+    Pending*         → approver: approve, reject; owner: view
+    Approved         → auto-applied by the service; this state is only
+                        visible if the automatic apply failed (rare;
+                        needs Finance retry)
+    Applied          → view only (audit trail)
+    Rejected         → owner: revise (reopens as Draft)
+
+  Types: Increase / Decrease / Transfer. Transfer picks a second MA line
+  on the same budget.
+-->
+<div id="erp-brq-list-view">
+  <div class="d-flex align-items-center justify-content-between mb-3">
+    <div>
+      <h4 class="mb-1">Budget requests</h4>
+      <p class="text-muted small mb-0">
+        Mid-cycle revisions to an Approved budget. Draft &rarr; PM &rarr; Finance &rarr; Director (gated by amount) &rarr; Applied to the MA line.
+      </p>
+    </div>
+    <button class="btn btn-primary" id="erp-brq-new-btn">
+      <span class="material-icons align-middle me-1" style="font-size:18px;">edit_note</span>
+      New budget request
+    </button>
+  </div>
+
+  <div class="card mb-3">
+    <div class="card-body py-3">
+      <div class="row g-2">
+        <div class="col-md-3">
+          <label class="form-label small text-muted mb-1">Project</label>
+          <select class="form-select form-select-sm" id="erp-brq-filter-project">
+            <option value="">All projects</option>
+          </select>
+        </div>
+        <div class="col-md-2">
+          <label class="form-label small text-muted mb-1">Status</label>
+          <select class="form-select form-select-sm" id="erp-brq-filter-status">
+            <option value="">All statuses</option>
+            <option value="Draft">Draft</option>
+            <option value="PendingPM">Pending PM</option>
+            <option value="PendingFinance">Pending Finance</option>
+            <option value="PendingDirector">Pending Director</option>
+            <option value="Approved">Approved</option>
+            <option value="Applied">Applied</option>
+            <option value="Rejected">Rejected</option>
+          </select>
+        </div>
+        <div class="col-md-2">
+          <label class="form-label small text-muted mb-1">Type</label>
+          <select class="form-select form-select-sm" id="erp-brq-filter-type">
+            <option value="">All types</option>
+            <option value="Increase">Increase</option>
+            <option value="Decrease">Decrease</option>
+            <option value="Transfer">Transfer</option>
+          </select>
+        </div>
+        <div class="col-md-2 d-flex align-items-end">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="erp-brq-filter-mine" />
+            <label class="form-check-label small" for="erp-brq-filter-mine">Only mine</label>
+          </div>
+        </div>
+        <div class="col-md-2 d-flex align-items-end">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="erp-brq-filter-awaiting" />
+            <label class="form-check-label small" for="erp-brq-filter-awaiting">Awaiting me</label>
+          </div>
+        </div>
+        <div class="col-md-1 d-flex align-items-end">
+          <button class="btn btn-outline-secondary btn-sm w-100" id="erp-brq-filter-clear">Clear</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Phase 2g — Advanced Filter builder mount point. -->
+  <div id="erp-brq-af-mount"></div>
+
+  <div class="card">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th style="width:60px;">No.</th>
+            <th style="width:140px;">Number</th>
+            <th>Project · MA</th>
+            <th style="width:110px;">Type</th>
+            <th class="text-end" style="width:150px;">Amount</th>
+            <th>Justification</th>
+            <th style="width:140px;">Status</th>
+            <th style="width:150px;">Requester</th>
+            <th style="width:70px;" class="text-end">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="erp-brq-tbody">
+          <tr><td colspan="9" class="text-center text-muted py-5">Loading&hellip;</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card-footer bg-white text-muted small" id="erp-brq-footer">&mdash;</div>
+  </div>
+</div>
+
+<div id="erp-brq-detail-view" hidden></div>
+
+<!-- ============================================================
+     Create / edit modal — Draft-only.
+============================================================= -->
+<div class="modal fade" tabindex="-1" id="erp-brq-form-modal" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+    <form class="modal-content" id="erp-brq-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title" id="erp-brq-form-title">New budget request</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" name="id" />
+        <div class="alert alert-danger d-none" id="erp-brq-form-alert" role="alert"></div>
+        <div class="alert alert-warning d-none" id="erp-brq-form-warnings" role="alert"></div>
+        <div class="alert alert-info small mb-3">
+          <strong>How this works.</strong> Pick a project with an <em>Approved</em> budget,
+          the MA line to change, and the amount. Increase adds to the line, Decrease
+          subtracts (respecting realized+outstanding), Transfer moves budget to another
+          MA on the same budget.
+        </div>
+
+        <div class="row g-3">
+          <div class="col-md-8">
+            <label class="form-label">Project <span class="text-danger">*</span></label>
+            <select class="form-select" name="projectId" required id="erp-brq-form-project">
+              <option value="">Select project&hellip;</option>
+            </select>
+            <div class="invalid-feedback d-block" data-field-error="projectId"></div>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label">Type <span class="text-danger">*</span></label>
+            <select class="form-select" name="type" required id="erp-brq-form-type">
+              <option value="Increase">Increase</option>
+              <option value="Decrease">Decrease</option>
+              <option value="Transfer">Transfer</option>
+            </select>
+            <div class="invalid-feedback d-block" data-field-error="type"></div>
+          </div>
+
+          <div class="col-md-6">
+            <label class="form-label" id="erp-brq-form-source-label">Source MA (budget line) <span class="text-danger">*</span></label>
+            <select class="form-select" name="budgetDetailId" required id="erp-brq-form-ma" disabled>
+              <option value="">Pick a project first&hellip;</option>
+            </select>
+            <div class="form-text small" id="erp-brq-form-source-hint">Only shown for Approved budgets.</div>
+            <div class="invalid-feedback d-block" data-field-error="budgetDetailId"></div>
+          </div>
+          <div class="col-md-6" id="erp-brq-form-target-wrap" hidden>
+            <label class="form-label">Target MA <span class="text-danger">*</span></label>
+            <select class="form-select" name="targetBudgetDetailId" id="erp-brq-form-target" disabled>
+              <option value="">Pick source MA first&hellip;</option>
+            </select>
+            <div class="form-text small">The line that receives the moved budget.</div>
+            <div class="invalid-feedback d-block" data-field-error="targetBudgetDetailId"></div>
+          </div>
+
+          <div class="col-md-4">
+            <label class="form-label">Amount <span class="text-danger">*</span></label>
+            <div class="input-group">
+              <span class="input-group-text">IDR</span>
+              <input type="number" min="0" step="0.01" class="form-control" name="amount" required />
+            </div>
+            <div class="invalid-feedback d-block" data-field-error="amount"></div>
+          </div>
+          <div class="col-md-8">
+            <label class="form-label small text-muted">Projected impact</label>
+            <div class="alert alert-secondary mb-0 py-2 small" id="erp-brq-form-preview">
+              Fill in the source MA + amount to see the projected planned figure.
+            </div>
+          </div>
+
+          <div class="col-12">
+            <label class="form-label">Justification <span class="text-danger">*</span></label>
+            <textarea class="form-control" name="justification" rows="3" required maxlength="2000"
+              placeholder="Why is this change needed? Reference change orders, scope updates, cost overruns, etc."></textarea>
+            <div class="form-text small">Minimum 15 characters.</div>
+            <div class="invalid-feedback d-block" data-field-error="justification"></div>
+          </div>
+
+          <div class="col-12">
+            <label class="form-label small text-muted">Notes</label>
+            <textarea class="form-control" name="notes" rows="2" maxlength="2000" placeholder="Extra context for reviewers&hellip;"></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <div class="me-auto text-muted small" id="erp-brq-form-meta"></div>
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="erp-brq-form-save">Save draft</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Reject prompt -->
+<div class="modal fade" tabindex="-1" id="erp-brq-reject-modal" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="erp-brq-reject-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title">Reject budget request</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" name="id" />
+        <div class="alert alert-danger d-none" data-alert></div>
+        <label class="form-label">Reason for rejection <span class="text-danger">*</span></label>
+        <textarea class="form-control" name="reason" rows="3" required maxlength="500" placeholder="Tell the requester what to fix or reconsider."></textarea>
+        <div class="form-text small">Requester will see this and can revise the request.</div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-danger">Reject &amp; return to author</button>
+      </div>
+    </form>
+  </div>
+</div>

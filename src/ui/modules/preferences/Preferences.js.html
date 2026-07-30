@@ -162,6 +162,36 @@
     // Routing
     // -----------------------------------------------------------------
 
+    /*
+     * Phase 2j — Appearance section.
+     *
+     * The three-radio group lives alongside notification preferences.
+     * We apply the choice locally the instant it's clicked (so users
+     * see the preview immediately) and fire-and-forget the persistence
+     * through `auth.setTheme`. On failure ERP.theme.set already toasts
+     * a warning and keeps the local theme applied.
+     */
+    function bindThemePicker() {
+      var group = document.querySelectorAll('input[name="erp-pref-theme"]');
+      if (!group || !group.length) return;
+      var status = document.getElementById('erp-pref-theme-status');
+      var current = ERP.theme.getPreference();
+      group.forEach(function (input) {
+        input.checked = (input.value === current);
+        input.addEventListener('change', function () {
+          if (!input.checked) return;
+          ERP.theme.set(input.value);
+          if (status) {
+            status.textContent = 'Theme set to ' + input.value + '. Saved to your account.';
+          }
+        });
+      });
+      document.addEventListener('themechange', function () {
+        var pref = ERP.theme.getPreference();
+        group.forEach(function (i) { i.checked = (i.value === pref); });
+      });
+    }
+
     ERP.registerRoute('preferences', function (content /*, route */) {
       content.innerHTML = document.getElementById('erp-tpl-preferences').innerHTML;
       var save = document.getElementById('erp-pref-save');
@@ -169,6 +199,7 @@
       var reset = document.getElementById('erp-pref-reset');
       if (reset) reset.addEventListener('click', resetPrefs);
       loadPrefs();
+      bindThemePicker();
     });
   })();
 </script>

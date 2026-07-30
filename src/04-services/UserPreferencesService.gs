@@ -25,6 +25,7 @@ const UserPreferencesService = (function () {
     [NOTIFICATION_CATEGORY.MILESTONE]: { inAppEnabled: true, emailEnabled: false },
     [NOTIFICATION_CATEGORY.ASSIGNMENT]:{ inAppEnabled: true, emailEnabled: false },
     [NOTIFICATION_CATEGORY.ISSUE]:     { inAppEnabled: true, emailEnabled: false },
+    [NOTIFICATION_CATEGORY.TIMESHEET]: { inAppEnabled: true, emailEnabled: true  },
     [NOTIFICATION_CATEGORY.SYSTEM]:    { inAppEnabled: true, emailEnabled: true  },
   });
 
@@ -36,6 +37,7 @@ const UserPreferencesService = (function () {
     NOTIFICATION_CATEGORY.BUDGET,
     NOTIFICATION_CATEGORY.MILESTONE,
     NOTIFICATION_CATEGORY.ASSIGNMENT,
+    NOTIFICATION_CATEGORY.TIMESHEET,
     NOTIFICATION_CATEGORY.SYSTEM,
   ];
 
@@ -44,6 +46,7 @@ const UserPreferencesService = (function () {
     [NOTIFICATION_CATEGORY.BUDGET]:    { title: 'Budgets',      subtitle: 'Budget submissions and chain progress.' },
     [NOTIFICATION_CATEGORY.MILESTONE]: { title: 'Milestones',   subtitle: 'Upcoming and overdue milestone reminders.' },
     [NOTIFICATION_CATEGORY.ASSIGNMENT]:{ title: 'Assignments',  subtitle: 'Assignment ending or already ended.' },
+    [NOTIFICATION_CATEGORY.TIMESHEET]: { title: 'Timesheets',   subtitle: 'Submit / approve / reject events + weekly reminder.' },
     [NOTIFICATION_CATEGORY.SYSTEM]:    { title: 'System',       subtitle: 'Account and infrastructure notices.' },
   });
 

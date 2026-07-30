@@ -1,18 +1,26 @@
 /**
  * Bootstrap the ERP database and Drive folder structure.
  *
- * Run each of these functions ONCE from the Apps Script editor after a fresh
- * clasp push. The order below is intentional; each step logs its output ID
- * to the execution log so you can paste it into Config.gs.
+ * FRESH INSTALL — run each of these ONCE from the Apps Script editor
+ * after a fresh clasp push. The order below is intentional; each step
+ * logs its output ID so you can paste it into Config.gs.
  *
- *   1. OnInstall.setupSpreadsheet()  → creates the DB spreadsheet + 18 sheets
- *   2. OnInstall.setupDriveRoot()    → creates root Drive folder
+ *   1. setupSpreadsheet()   → creates the DB spreadsheet + all sheets
+ *   2. setupDriveRoot()     → creates root Drive folder
  *   3. Paste the two IDs into src/00-config/Config.gs and clasp push again.
- *   4. OnInstall.setupScriptProperties({ pepper: '...' }) → set PASSWORD_PEPPER
- *   5. OnInstall.seedAll()           → seeds roles, permissions, categories,
- *                                       and creates the default admin user.
+ *   4. setupScriptProperties({ pepper: '...' }) → set PASSWORD_PEPPER
+ *   5. seedAll()            → runs every migration then seeds roles,
+ *                              permissions, categories, default admin,
+ *                              and starter saved filters.
  *
- * The seed is idempotent — running it twice will not duplicate rows.
+ * UPGRADE (existing workspace that pre-dates a new phase) — after
+ * clasp push simply run:
+ *
+ *   migrateAll()             → idempotent; creates any missing sheets
+ *                              and backfills columns for every phase.
+ *
+ * Every migration and every seed helper is idempotent — running them
+ * twice will not duplicate rows or overwrite user-authored data.
  */
 
 const OnInstall = (function () {
@@ -26,6 +34,7 @@ const OnInstall = (function () {
       'id', 'email', 'passwordHash', 'roleId', 'employeeId',
       'status', 'lastLoginAt', 'failedLoginCount',
       'passwordResetToken', 'passwordResetExpiry',
+      'theme', // Phase 2j — 'light' | 'dark' | 'auto' (blank = 'auto')
     ],
     [SHEETS.ROLES]: ['id', 'code', 'name', 'description', 'isSystem'],
     [SHEETS.PERMISSIONS]: ['id', 'roleId', 'resource', 'action', 'scope'],
@@ -53,6 +62,7 @@ const OnInstall = (function () {
       'status', 'location', 'startDate', 'endDate',
       'contractValue', 'currency', 'progress', 'managerId',
       'driveFolderId', 'description', 'notes',
+      'syncCalendar', // Phase 2i — per-project Google Calendar sync opt-out
     ],
     [SHEETS.MILESTONES]: [
       'id', 'projectId', 'name', 'description', 'dueDate',
@@ -62,11 +72,30 @@ const OnInstall = (function () {
       'id', 'projectId', 'employeeId', 'role', 'assignmentStatus',
       'allocationPercentage', 'startDate', 'endDate', 'remarks',
     ],
+    // Phase 2c — Project Issues (issue register + SLA escalation).
+    // Kept a compact-but-complete layout; new columns after the initial
+    // Phase-0 stub live behind `migrateProjectIssues()`.
     [SHEETS.ISSUES]: [
-      'id', 'projectId', 'title', 'description', 'category',
-      'priority', 'riskLevel', 'status',
-      'reportedBy', 'assignedTo', 'dueDate', 'resolvedAt',
-      'resolution', 'rootCause', 'lessonsLearned', 'escalatedTo',
+      'id', 'issueNumber',
+      'projectId', 'milestoneId',
+      'title', 'description',
+      'category', 'priority', 'riskLevel',
+      'status',
+      'reportedBy', 'reportedAt',
+      'assignedTo', 'assignedAt', 'assignedBy',
+      'startedAt',
+      'dueDate',
+      'resolvedAt', 'resolvedBy', 'resolution',
+      'closedAt', 'closedBy',
+      'reopenedAt', 'reopenedBy', 'reopenReason',
+      'rootCause', 'lessonsLearned',
+      'escalated', 'escalatedAt', 'escalatedBy', 'escalatedTo', 'escalationReason',
+      'tags', 'notes',
+    ],
+    [SHEETS.ISSUE_ATTACHMENTS]: [
+      'id', 'issueId',
+      'driveFileId', 'filename', 'mimeType', 'sizeBytes', 'thumbnailUrl',
+      'uploadedBy', 'uploadedAt',
     ],
 
     [SHEETS.BUDGET_CATEGORIES]: ['id', 'code', 'name', 'description', 'isSystem'],
@@ -77,7 +106,9 @@ const OnInstall = (function () {
     ],
     [SHEETS.BUDGET_DETAILS]: [
       'id', 'budgetId', 'categoryId', 'maCode',
-      'plannedAmount', 'realizedAmount', 'remainingAmount', 'notes',
+      'plannedAmount', 'realizedAmount', 'remainingAmount',
+      'outstandingAdvanceAmount', // Phase 2b — disbursed cash advances awaiting settle
+      'notes',
     ],
     [SHEETS.EXPENSES]: [
       'id', 'expenseNumber',
@@ -96,6 +127,287 @@ const OnInstall = (function () {
       'id', 'expenseId',
       'driveFileId', 'filename', 'mimeType', 'sizeBytes', 'thumbnailUrl',
       'uploadedBy', 'uploadedAt',
+    ],
+
+    // Phase 2b — Cash advances (advance-before-spend workflow).
+    // Shares approval-chain shape with expenses so ApprovalService can
+    // route both. Settlement fields fill in after Disbursed.
+    [SHEETS.CASH_ADVANCES]: [
+      'id', 'advanceNumber',
+      'projectId', 'budgetId', 'budgetDetailId', 'categoryId', 'maCode',
+      'requesterId',
+      'amount', 'currency',
+      'purpose', 'expectedSettlementDate',
+      'status', 'approvalChain',
+      'submittedAt',
+      'approvedBy', 'approvedAt',
+      'rejectedBy', 'rejectedAt', 'rejectReason',
+      'disbursedBy', 'disbursedAt', 'paymentMethod', 'paymentReference',
+      'settlementSubmittedAt',
+      'settlementActualAmount', 'settlementExcessAmount', 'settlementShortAmount',
+      'settledBy', 'settledAt',
+      'linkedExpenseId',
+      'notes',
+    ],
+    [SHEETS.CASH_ADVANCE_ATTACHMENTS]: [
+      'id', 'cashAdvanceId',
+      'driveFileId', 'filename', 'mimeType', 'sizeBytes', 'thumbnailUrl',
+      'uploadedBy', 'uploadedAt',
+    ],
+
+    // Phase 2d — Petty cash (custodian-held floats + entries + monthly recon).
+    // See PettyCashService for the state machine and MA realization pipeline.
+    [SHEETS.PETTY_CASH_FUNDS]: [
+      'id', 'fundNumber',
+      'name',
+      'custodianUserId',
+      'departmentId', 'projectId',
+      'openingBalance', 'currentBalance',
+      'replenishThreshold',
+      'currency',
+      'status',
+      'openedAt', 'openedBy',
+      'suspendedAt', 'suspendedBy', 'suspendReason',
+      'closedAt', 'closedBy', 'closeReason',
+      'lastReconciledAt',
+      'notes',
+    ],
+    [SHEETS.PETTY_CASH_ENTRIES]: [
+      'id', 'entryNumber',
+      'fundId',
+      'type', 'status',
+      'amount', 'amountSigned', 'currency',
+      'entryDate',
+      'description',
+      'categoryId',
+      'projectId', 'budgetId', 'budgetDetailId', 'maCode',
+      'vendor',
+      'submittedBy', 'submittedAt',
+      'approvedBy', 'approvedAt',
+      'rejectedBy', 'rejectedAt', 'rejectReason',
+      'postedBy', 'postedAt',
+      'balanceAfter',
+      'sourceExpenseId',
+      'reconciliationId',
+      'notes',
+    ],
+    [SHEETS.PETTY_CASH_ATTACHMENTS]: [
+      'id', 'entryId',
+      'driveFileId', 'filename', 'mimeType', 'sizeBytes', 'thumbnailUrl',
+      'uploadedBy', 'uploadedAt',
+    ],
+    [SHEETS.PETTY_CASH_RECONS]: [
+      'id', 'reconciliationNumber',
+      'fundId',
+      'periodStart', 'periodEnd',
+      'openingBalance', 'ledgerBalance', 'physicalBalance', 'variance',
+      'varianceReason',
+      'status',
+      'submittedBy', 'submittedAt',
+      'approvedBy', 'approvedAt',
+      'adjustmentEntryId',
+      'notes',
+    ],
+
+    // Phase 2e — Budget Request (mid-cycle revision to an Approved budget).
+    // For Transfer, `targetBudgetDetailId` names the receiving MA line.
+    // For Increase/Decrease, `targetBudgetDetailId` stays blank.
+    [SHEETS.BUDGET_REQUESTS]: [
+      'id', 'requestNumber',
+      'projectId', 'budgetId',
+      'budgetDetailId', 'categoryId', 'maCode',
+      'targetBudgetDetailId', 'targetCategoryId', 'targetMaCode',
+      'type', 'amount', 'currency',
+      'justification',
+      'status', 'approvalChain',
+      'requesterId',
+      'submittedAt',
+      'approvedBy', 'approvedAt',
+      'rejectedBy', 'rejectedAt', 'rejectReason',
+      'appliedAt', 'appliedBy',
+      'appliedBudgetDetailBefore', 'appliedBudgetDetailAfter',
+      'appliedTargetDetailBefore', 'appliedTargetDetailAfter',
+      'lastNudgeAt',
+      'notes',
+    ],
+
+    // Phase 2g — Advanced Filter builder.
+    //
+    // Each row is one user-authored saved filter for one resource. The
+    // `filter` column stores the compiled DSL as a JSON blob (see
+    // FILTER_COMBINATOR / FILTER_OPERATOR / FILTER_DATE_WINDOW enums for
+    // the accepted shape). Rows are private by default (shareScope =
+    // 'private'); `shareScope = 'org'` makes them visible to everyone
+    // (used exclusively by seeded "Starter" filters, isSystem=true).
+    //
+    // `isDefault` is scoped per (userId, resource). At most one row per
+    // pair may carry isDefault=true; SavedFilterService.setDefault()
+    // enforces the invariant by clearing prior defaults inside a lock.
+    //
+    // `sortOrder` orders filters in the sidebar; ties break by name.
+    //
+    // `lastUsedAt` / `useCount` are updated by the .apply RPC so the
+    // sidebar can offer "recently used" hints in a future revision.
+    [SHEETS.SAVED_FILTERS]: [
+      'id',
+      'userId',
+      'resource',
+      'name',
+      'description',
+      'filter',
+      'shareScope',
+      'isDefault',
+      'isSystem',
+      'sortOrder',
+      'lastUsedAt',
+      'useCount',
+      'createdAt', 'createdBy',
+      'updatedAt', 'updatedBy',
+      'isDeleted',
+    ],
+
+    // Phase 2h — Bulk import CSV.
+    //
+    // One row per import invocation (`import.run` OR `import.dryRun`)
+    // with a summary of the outcome. Rows are NEVER deleted so the
+    // history table on the Import page can walk them chronologically.
+    //
+    // `status` values live in the IMPORT_STATUS enum (Pending / Running /
+    // Completed / CompletedWithErrors / Failed / DryRun). `DryRun` is a
+    // terminal status — no rows were persisted, but the parse/validate
+    // pass is recorded so the caller can compare an actual run to its
+    // dry-run precursor.
+    //
+    // `resource` matches a key in `ImportRegistry.RESOURCES` (employee,
+    // client, project, budget, expense, pettyCash). The value must be
+    // stable — the UI reads it back to render the resource label.
+    //
+    // `params` holds the JSON-stringified additional parameters the
+    // caller supplied (for budget imports: the target `(projectNumber,
+    // fiscalYear)` context; for petty cash: the target `fundNumber`).
+    // Kept as text so we can extend the shape without a migration.
+    //
+    // `errorFileId` / `errorFileUrl` point to the per-job errors CSV
+    // written to `<DRIVE_ROOT>/imports/<YYYY-MM>/`. Empty when there
+    // were no errors.
+    //
+    // `startedAt` / `completedAt` are ISO timestamps; `elapsedMs` is a
+    // pre-computed integer for the history table's sort/filter.
+    [SHEETS.IMPORT_JOBS]: [
+      'id',
+      'userId',
+      'resource',
+      'filename',
+      'params',
+      'totalRows',
+      'okRows',
+      'errorRows',
+      'skippedRows',
+      'status',
+      'errorFileId',
+      'errorFileUrl',
+      'errorMessage',
+      'startedAt',
+      'completedAt',
+      'elapsedMs',
+      'createdAt', 'createdBy',
+      'updatedAt', 'updatedBy',
+      'isDeleted',
+    ],
+
+    // Phase 2i — Google Calendar sync.
+    //
+    // Link table between ERP records (projects, milestones) and the
+    // Google Calendar events the server pushed to represent them. One
+    // row per (resourceType, resourceId). The event id is stored so
+    // subsequent updates patch instead of duplicating; if a manual
+    // Google Calendar edit is detected via etag drift, the ERP still
+    // owns the event — the sweep re-applies ERP state on the next run.
+    //
+    // `status` values live in the CALENDAR_SYNC_STATUS enum:
+    //
+    //   Pending  — a mutation was recorded, the push has not run yet
+    //              (or is queued for the nightly sweep after a failure).
+    //   Synced   — last push succeeded; `lastSyncedAt` is fresh and
+    //              `errorMessage` is blank.
+    //   Failed   — last push threw. `errorMessage` captures the reason
+    //              for operator visibility. Nightly sweep retries.
+    //   Skipped  — per-project `syncCalendar=false` was toggled after
+    //              a Synced event already existed. The event has been
+    //              deleted from Google Calendar but the row is kept for
+    //              audit continuity.
+    //
+    // `calendarId` snapshots the target calendar at the time of the
+    // last push. If an admin later moves the org to a new calendar,
+    // stale rows are trashed and rewritten on the next sweep.
+    //
+    // `lastEtag` is the etag / lastUpdated timestamp Google returned
+    // for the most recent push, used to short-circuit no-op updates.
+    [SHEETS.CALENDAR_SYNC_MAP]: [
+      'id',
+      'resourceType', // 'project' | 'milestone'
+      'resourceId',
+      'projectId', // denormalised for milestone rows so scope filters work
+      'calendarId',
+      'eventId',
+      'eventUrl',
+      'title',
+      'startDate',
+      'endDate',
+      'lastEtag',
+      'lastSyncedAt',
+      'status',
+      'errorMessage',
+      'retryCount',
+    ],
+
+    // Phase 3a — Timesheet header (one row per employee × week).
+    // The `weekStartDate` is always the Monday of the week (ISO week
+    // convention, `Config.TIMESHEET.WEEK_START` = 1). `weekEndDate` is
+    // derived (Sunday) but stored so lookups can filter without date
+    // arithmetic. `totalHours` and `totalBillableHours` are recomputed
+    // by `TimesheetService` on every save and are the source of truth
+    // for dashboard rollups — do NOT edit them by hand.
+    [SHEETS.TIMESHEETS]: [
+      'id',
+      'number',            // TS-YYYY-Wnn-#### e.g. TS-2026-W31-0001
+      'employeeId',
+      'weekStartDate',     // ISO date, always a Monday
+      'weekEndDate',       // ISO date, always a Sunday, derived
+      'weekLabel',         // '2026-W31' — for grouping / display
+      'status',            // TIMESHEET_STATUS enum
+      'totalHours',        // sum(entries.hours)
+      'totalBillableHours',
+      'notes',             // free-form weekly note by employee
+      'primaryProjectId',  // project with the most hours; used for approver routing
+      'submittedAt',
+      'submittedBy',
+      'approvedAt',
+      'approvedBy',
+      'rejectedAt',
+      'rejectedBy',
+      'rejectionReason',
+      'lockedAt',
+      'lockedBy',
+    ],
+
+    // Phase 3a — one row per (timesheet, date, project?, milestone?).
+    // `employeeId` is denormalised so scope filters can hit this sheet
+    // directly without joining Timesheets. `hours` is stored in the
+    // `Config.TIMESHEET.HOURS_STEP` (default 0.25) grid — validation
+    // enforces the step. `billable` is copied from
+    // `Config.TIMESHEET.DEFAULT_BILLABLE` on insert but can be
+    // overridden per row.
+    [SHEETS.TIMESHEET_ENTRIES]: [
+      'id',
+      'timesheetId',
+      'employeeId',
+      'date',           // ISO date; must fall within [weekStartDate, weekEndDate]
+      'projectId',      // nullable when Config.TIMESHEET.ALLOW_INTERNAL_HOURS=true
+      'milestoneId',    // nullable
+      'hours',          // number, multiple of HOURS_STEP
+      'billable',       // boolean
+      'description',    // free-form, per-entry
     ],
 
     [SHEETS.NOTIFICATIONS]: [
@@ -380,6 +692,115 @@ const OnInstall = (function () {
     console.log('BudgetCategories seeded: ' + created.join(', ') || '(no new categories)');
   }
 
+  /**
+   * Seed "starter" saved filters (Phase 2g).
+   *
+   * These rows live in `SavedFilters` with `isSystem = true` and
+   * `shareScope = 'org'` so every user sees them in their sidebar. The
+   * seeded set covers the five most common on-boarding tasks per
+   * resource: "My drafts", "Pending my approval", "This month",
+   * "Recently paid", etc.
+   *
+   * Idempotent: keyed off (name, resource). If a filter with the same
+   * (name, resource) already exists, we skip; we never mutate an
+   * existing row here so administrators can safely tweak or delete
+   * starter filters in the sheet without them coming back on next
+   * install. To *reset* starters, delete them and re-run this function.
+   */
+  function seedSavedFilters() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName(SHEETS.SAVED_FILTERS);
+    if (!sheet) {
+      console.log('SavedFilters sheet missing — run migrateSavedFilters() first.');
+      return { created: 0 };
+    }
+
+    const starters = [
+      // Expenses
+      { resource: 'expense', name: 'My drafts', description: 'Draft expenses I have not yet submitted.',
+        filter: { combinator: 'AND', conditions: [{ field: 'status', operator: 'eq', value: 'Draft' }] } },
+      { resource: 'expense', name: 'Awaiting approval', description: 'Expenses moving through the chain.',
+        filter: { combinator: 'AND', conditions: [{ field: 'status', operator: 'in', value: ['PendingPM', 'PendingFinance', 'PendingDirector'] }] } },
+      { resource: 'expense', name: 'Paid this month',
+        filter: { combinator: 'AND', conditions: [
+          { field: 'status', operator: 'eq', value: 'Paid' },
+          { field: 'expenseDate', operator: 'dateWithin', value: 'THIS_MONTH' },
+        ] } },
+
+      // Cash advances
+      { resource: 'cashAdvance', name: 'Awaiting approval',
+        filter: { combinator: 'AND', conditions: [{ field: 'status', operator: 'in', value: ['PendingPM', 'PendingFinance', 'PendingDirector'] }] } },
+      { resource: 'cashAdvance', name: 'Disbursed & pending settlement',
+        filter: { combinator: 'AND', conditions: [{ field: 'status', operator: 'in', value: ['Disbursed', 'PendingSettlement'] }] } },
+
+      // Budget requests
+      { resource: 'budgetRequest', name: 'Awaiting approval',
+        filter: { combinator: 'AND', conditions: [{ field: 'status', operator: 'in', value: ['PendingPM', 'PendingFinance', 'PendingDirector'] }] } },
+      { resource: 'budgetRequest', name: 'Applied this quarter',
+        filter: { combinator: 'AND', conditions: [
+          { field: 'status', operator: 'eq', value: 'Applied' },
+          { field: 'appliedAt', operator: 'dateWithin', value: 'THIS_QUARTER' },
+        ] } },
+
+      // Projects
+      { resource: 'project', name: 'Active projects',
+        filter: { combinator: 'AND', conditions: [{ field: 'status', operator: 'eq', value: 'Active' }] } },
+      { resource: 'project', name: 'Critical or high priority',
+        filter: { combinator: 'AND', conditions: [{ field: 'priority', operator: 'in', value: ['Critical', 'High'] }] } },
+
+      // Employees
+      { resource: 'employee', name: 'Available now',
+        filter: { combinator: 'AND', conditions: [
+          { field: 'availabilityStatus', operator: 'eq', value: 'Available' },
+          { field: 'employmentStatus', operator: 'eq', value: 'Active' },
+        ] } },
+    ];
+
+    const now = DateUtil.nowIso();
+    let created = 0;
+
+    // Load existing (name, resource) pairs once for idempotency.
+    const existing = {};
+    if (sheet.getLastRow() > 1) {
+      const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+      const iName = headers.indexOf('name');
+      const iRes = headers.indexOf('resource');
+      const iSys = headers.indexOf('isSystem');
+      if (iName >= 0 && iRes >= 0) {
+        const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, sheet.getLastColumn()).getValues();
+        rows.forEach(function (r) {
+          if (iSys >= 0 && r[iSys] !== true && r[iSys] !== 'true') return;
+          existing[r[iRes] + '::' + r[iName]] = true;
+        });
+      }
+    }
+
+    starters.forEach(function (s) {
+      const key = s.resource + '::' + s.name;
+      if (existing[key]) return;
+      const id = IdGenerator.generate(ID_PREFIX.SAVED_FILTER);
+      sheet.appendRow([
+        id,
+        'system',                    // userId
+        s.resource,
+        s.name,
+        s.description || '',
+        JSON.stringify(s.filter),
+        'org',                       // shareScope
+        false,                       // isDefault
+        true,                        // isSystem
+        0,                           // sortOrder
+        '',                          // lastUsedAt
+        0,                           // useCount
+        now, 'system', now, 'system', false,
+      ]);
+      created++;
+    });
+
+    console.log('SavedFilters starter set: ' + created + ' new (starters covered: ' + starters.length + ').');
+    return { created: created };
+  }
+
   function seedDefaultAdmin() {
     const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
     const userSheet = ss.getSheetByName(SHEETS.USERS);
@@ -450,12 +871,28 @@ const OnInstall = (function () {
         'Config.SPREADSHEET_ID not set. Run setupSpreadsheet() and paste the ID into Config.gs.'
       );
     }
+
+    // Belt-and-braces: run every idempotent migration first so that a
+    // workspace created against an earlier phase catches up to the
+    // current schema before any seed helper touches those sheets.
+    try {
+      migrateAll();
+    } catch (e) {
+      console.log('migrateAll during seedAll failed: ' + String(e));
+    }
+
     seedRoles();
     seedPermissions();
     seedDepartments();
     seedPositions();
     seedBudgetCategories();
     seedDefaultAdmin();
+
+    try {
+      seedSavedFilters();
+    } catch (e) {
+      console.log('Skipping seedSavedFilters: ' + String(e));
+    }
     console.log('----------------------------------------------------------');
     console.log('SEED COMPLETE. Deploy the Web App and log in with the admin.');
     console.log('----------------------------------------------------------');
@@ -1022,6 +1459,394 @@ const OnInstall = (function () {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // migrateCashAdvance — Phase 2b retrofit
+  //
+  // Ensures the two CashAdvance sheets exist and that BudgetDetails has the
+  // new `outstandingAdvanceAmount` column. Idempotent — safe to run on a
+  // fresh workspace (nothing to migrate) or on an existing workspace that
+  // pre-dates Phase 2b (creates sheets + backfills columns).
+  //
+  // No row-level data mutation is performed: existing budgets/expenses
+  // don't need touching, and there are no CashAdvance rows yet to migrate.
+  // -------------------------------------------------------------------------
+  function migrateCashAdvance() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.CASH_ADVANCES, [], result);
+    _ensureSheet(ss, SHEETS.CASH_ADVANCE_ATTACHMENTS, [], result);
+
+    // Backfill BudgetDetails with the new outstanding-advance column so
+    // BudgetService can compute MA remaining correctly on old workspaces.
+    _ensureColumns(ss, SHEETS.BUDGET_DETAILS, ['outstandingAdvanceAmount'], result);
+
+    console.log('CashAdvance migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // migrateProjectIssues — Phase 2c retrofit
+  //
+  // Ensures the ProjectIssues sheet has the expanded Phase-2c schema
+  // (issueNumber, escalation fields, resolution/close fields, etc.) and
+  // creates the new IssueAttachments sheet. Idempotent — safe to run on
+  // a fresh workspace (nothing to add) or on a workspace that pre-dates
+  // Phase 2c (backfills missing columns onto the existing ProjectIssues
+  // sheet without touching row data).
+  //
+  // No row-level data mutation. Existing issue rows (if any) will simply
+  // have empty cells for the new columns — that's fine because
+  // ProjectIssueRepository treats missing values as defaults.
+  // -------------------------------------------------------------------------
+  function migrateProjectIssues() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.ISSUES, [], result);
+    _ensureSheet(ss, SHEETS.ISSUE_ATTACHMENTS, [], result);
+
+    // Backfill the ProjectIssues sheet with any Phase-2c columns that
+    // weren't part of the original Phase-0 stub schema.
+    _ensureColumns(ss, SHEETS.ISSUES, [
+      'issueNumber', 'milestoneId',
+      'reportedAt', 'assignedAt', 'assignedBy',
+      'startedAt',
+      'resolvedBy',
+      'closedAt', 'closedBy',
+      'reopenedAt', 'reopenedBy', 'reopenReason',
+      'escalated', 'escalatedAt', 'escalatedBy', 'escalationReason',
+      'tags', 'notes',
+    ], result);
+
+    console.log('ProjectIssue migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // migratePettyCash — Phase 2d retrofit
+  //
+  // Creates the four petty-cash sheets (funds, entries, attachments, recons)
+  // on workspaces that pre-date Phase 2d. Idempotent — safe to run repeatedly.
+  //
+  // No row-level data touched. Because the module is green-field, there is
+  // no legacy schema to reconcile — just make sure the sheets and headers
+  // exist so PettyCashRepository stops throwing "sheet not found".
+  // -------------------------------------------------------------------------
+  function migratePettyCash() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.PETTY_CASH_FUNDS, SCHEMA[SHEETS.PETTY_CASH_FUNDS], result);
+    _ensureSheet(ss, SHEETS.PETTY_CASH_ENTRIES, SCHEMA[SHEETS.PETTY_CASH_ENTRIES], result);
+    _ensureSheet(ss, SHEETS.PETTY_CASH_ATTACHMENTS, SCHEMA[SHEETS.PETTY_CASH_ATTACHMENTS], result);
+    _ensureSheet(ss, SHEETS.PETTY_CASH_RECONS, SCHEMA[SHEETS.PETTY_CASH_RECONS], result);
+
+    // Belt-and-braces: backfill columns on workspaces where the sheet
+    // already existed with an earlier column set.
+    _ensureColumns(ss, SHEETS.PETTY_CASH_FUNDS, SCHEMA[SHEETS.PETTY_CASH_FUNDS], result);
+    _ensureColumns(ss, SHEETS.PETTY_CASH_ENTRIES, SCHEMA[SHEETS.PETTY_CASH_ENTRIES], result);
+    _ensureColumns(ss, SHEETS.PETTY_CASH_ATTACHMENTS, SCHEMA[SHEETS.PETTY_CASH_ATTACHMENTS], result);
+    _ensureColumns(ss, SHEETS.PETTY_CASH_RECONS, SCHEMA[SHEETS.PETTY_CASH_RECONS], result);
+
+    console.log('PettyCash migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // migrateBudgetRequests — Phase 2e retrofit
+  //
+  // Creates the single BudgetRequests sheet if missing and backfills any
+  // Phase-2e columns onto existing sheets (belt-and-braces for workspaces
+  // that pre-date the release). Idempotent — safe to re-run.
+  //
+  // No row-level mutation. There is no legacy schema — Phase 2e is
+  // green-field and reuses BudgetDetails as the target of Applied changes.
+  // -------------------------------------------------------------------------
+  function migrateBudgetRequests() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.BUDGET_REQUESTS, SCHEMA[SHEETS.BUDGET_REQUESTS], result);
+    _ensureColumns(ss, SHEETS.BUDGET_REQUESTS, SCHEMA[SHEETS.BUDGET_REQUESTS], result);
+
+    console.log('BudgetRequest migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // migrateSavedFilters — Phase 2g retrofit
+  //
+  // Creates the single SavedFilters sheet if missing and backfills every
+  // Phase-2g column onto existing sheets (belt-and-braces for workspaces
+  // that pre-date the release). Idempotent — safe to re-run.
+  //
+  // No row-level mutation. Seeded starter filters are written separately
+  // by `SavedFilterSeed.seed()` so callers can re-seed without affecting
+  // user-authored rows.
+  // -------------------------------------------------------------------------
+  function migrateSavedFilters() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.SAVED_FILTERS, SCHEMA[SHEETS.SAVED_FILTERS], result);
+    _ensureColumns(ss, SHEETS.SAVED_FILTERS, SCHEMA[SHEETS.SAVED_FILTERS], result);
+
+    console.log('SavedFilter migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // migrateImportJobs — Phase 2h retrofit
+  //
+  // Creates the single ImportJobs sheet if missing and backfills every
+  // Phase-2h column onto existing sheets (belt-and-braces for workspaces
+  // that pre-date the release). Idempotent — safe to re-run.
+  //
+  // No row-level mutation. History rows written by ImportService accrete
+  // over time and are only touched via `softDelete` when an admin cleans
+  // out ancient runs.
+  // -------------------------------------------------------------------------
+  function migrateImportJobs() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.IMPORT_JOBS, SCHEMA[SHEETS.IMPORT_JOBS], result);
+    _ensureColumns(ss, SHEETS.IMPORT_JOBS, SCHEMA[SHEETS.IMPORT_JOBS], result);
+
+    console.log('ImportJob migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // migrateCalendarSync — Phase 2i retrofit
+  //
+  // Creates the CalendarSyncMap sheet if missing and appends the
+  // `syncCalendar` column to Projects (default cell value stays blank →
+  // treated as truthy opt-in by ProjectService.create defaulting). Idempotent.
+  // -------------------------------------------------------------------------
+  function migrateCalendarSync() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.CALENDAR_SYNC_MAP, SCHEMA[SHEETS.CALENDAR_SYNC_MAP], result);
+    _ensureColumns(ss, SHEETS.CALENDAR_SYNC_MAP, SCHEMA[SHEETS.CALENDAR_SYNC_MAP], result);
+    _ensureColumns(ss, SHEETS.PROJECTS, SCHEMA[SHEETS.PROJECTS], result);
+
+    console.log('CalendarSync migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // migrateTimesheet — Phase 3a retrofit
+  //
+  // Ensures the two Timesheet sheets exist. Idempotent — safe to run on
+  // a fresh workspace (creates the sheets) or on an existing workspace
+  // that pre-dates Phase 3a. Also re-runs the seed of the new
+  // `timesheet` permission rows since role permissions are frozen in
+  // the sheet and won't pick up matrix additions until re-seeded.
+  // -------------------------------------------------------------------------
+  function migrateTimesheet() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = { sheetsCreated: [], columnsAdded: {} };
+
+    _ensureSheet(ss, SHEETS.TIMESHEETS, SCHEMA[SHEETS.TIMESHEETS], result);
+    _ensureColumns(ss, SHEETS.TIMESHEETS, SCHEMA[SHEETS.TIMESHEETS], result);
+    _ensureSheet(ss, SHEETS.TIMESHEET_ENTRIES, SCHEMA[SHEETS.TIMESHEET_ENTRIES], result);
+    _ensureColumns(ss, SHEETS.TIMESHEET_ENTRIES, SCHEMA[SHEETS.TIMESHEET_ENTRIES], result);
+
+    console.log('Timesheet migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // migrateUserTheme — Phase 2j retrofit
+  //
+  // Appends the `theme` column to `Users`. Blank cells are interpreted
+  // by the client as `auto` (follow OS `prefers-color-scheme`), so no
+  // row-level backfill is needed. Idempotent — the underlying
+  // `_ensureColumns` no-ops when the column already exists.
+  // -------------------------------------------------------------------------
+  function migrateUserTheme() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = { sheetsCreated: [], columnsAdded: {} };
+    _ensureColumns(ss, SHEETS.USERS, SCHEMA[SHEETS.USERS], result);
+    console.log('User theme migration:');
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // migrateAll — one-shot upgrade for existing workspaces.
+  //
+  // Runs every per-phase migration in chronological order. Every step is
+  // idempotent, so this is safe to re-run: sheets that already exist stay
+  // untouched and only missing sheets/columns are added. No row-level data
+  // is mutated.
+  //
+  // Use this after a `clasp push` when a new phase ships. Fresh installs
+  // should still start with `setupSpreadsheet()` — this function only
+  // catches up an existing spreadsheet to the current schema.
+  // -------------------------------------------------------------------------
+  function migrateAll() {
+    const steps = [
+      ['migrateBudgetAddMaCode', migrateBudgetAddMaCode],
+      ['migrateExpenseSheets',   migrateExpenseSheets],
+      ['migrateApprovalChain',   migrateApprovalChain],
+      ['migrateNotifications',   migrateNotifications],
+      ['migrateCashAdvance',     migrateCashAdvance],
+      ['migrateProjectIssues',   migrateProjectIssues],
+      ['migratePettyCash',       migratePettyCash],
+      ['migrateBudgetRequests',  migrateBudgetRequests],
+      ['migrateSavedFilters',    migrateSavedFilters],
+      ['migrateImportJobs',      migrateImportJobs],
+      ['migrateCalendarSync',    migrateCalendarSync],
+      ['migrateUserTheme',       migrateUserTheme],
+      ['migrateTimesheet',       migrateTimesheet],
+    ];
+    const summary = { ok: [], failed: [] };
+    steps.forEach(function (pair) {
+      const name = pair[0];
+      const fn = pair[1];
+      try {
+        console.log('---- ' + name + ' ----');
+        fn();
+        summary.ok.push(name);
+      } catch (e) {
+        console.log(name + ' FAILED: ' + String(e));
+        summary.failed.push({ name: name, error: String(e) });
+      }
+    });
+    console.log('==========================================================');
+    console.log('migrateAll COMPLETE');
+    console.log('  ok:     ' + summary.ok.join(', '));
+    console.log('  failed: ' + (summary.failed.map(function (f) { return f.name; }).join(', ') || '(none)'));
+    console.log('==========================================================');
+    return summary;
+  }
+
+  /**
+   * Force-authorize every OAuth scope declared in appsscript.json.
+   *
+   * Apps Script consent is scoped: even when the manifest lists a
+   * scope, the *deploying user* only actually consents to it the
+   * first time a function invokes an API in that scope from the
+   * editor. If a phase adds a brand-new scope (e.g. Phase 2i added
+   * Calendar), the deployed web app will fail with
+   *   "The script does not have permission to perform that action.
+   *    Required permissions: (…/calendar || …/feeds)"
+   * until the deployer runs *some* function that statically references
+   * that API — because Apps Script's scope detection is static
+   * per-invocation.
+   *
+   * This helper touches every sensitive service the ERP declares
+   * so that a single run from the editor (Run → authorizeAllScopes)
+   * covers everything at once and the deployed web app immediately
+   * regains full functionality. All calls are read-only and safe.
+   *
+   * Idempotent — safe to re-run after any future scope addition.
+   */
+  function authorizeAllScopes() {
+    const results = { ok: [], failed: [] };
+
+    function step(name, fn) {
+      try {
+        fn();
+        results.ok.push(name);
+        console.log('authorize.ok: ' + name);
+      } catch (e) {
+        results.failed.push({ name: name, err: String(e && e.message ? e.message : e) });
+        console.warn('authorize.failed: ' + name + ' — ' + e.message);
+      }
+    }
+
+    step('spreadsheets', function () {
+      SpreadsheetApp.openById(Config.SPREADSHEET_ID).getName();
+    });
+    step('drive', function () {
+      DriveApp.getRootFolder().getName();
+    });
+    step('gmail.send', function () {
+      MailApp.getRemainingDailyQuota();
+    });
+    step('script.scriptapp', function () {
+      ScriptApp.getProjectTriggers().length;
+    });
+    step('script.container.ui', function () {
+      HtmlService.createHtmlOutput('<b>ok</b>').getContent();
+    });
+    step('userinfo.email', function () {
+      Session.getActiveUser().getEmail();
+    });
+    step('script.storage', function () {
+      PropertiesService.getScriptProperties().getKeys();
+    });
+    step('script.locale', function () {
+      Session.getScriptTimeZone();
+    });
+    step('calendar', function () {
+      CalendarApp.getAllOwnedCalendars();
+    });
+
+    console.log('authorizeAllScopes summary: ' + JSON.stringify(results));
+    return results;
+  }
+
   return {
     setupSpreadsheet: setupSpreadsheet,
     setupDriveRoot: setupDriveRoot,
@@ -1031,12 +1856,24 @@ const OnInstall = (function () {
     seedDepartments: seedDepartments,
     seedPositions: seedPositions,
     seedBudgetCategories: seedBudgetCategories,
+    seedSavedFilters: seedSavedFilters,
     seedDefaultAdmin: seedDefaultAdmin,
     seedAll: seedAll,
     migrateBudgetAddMaCode: migrateBudgetAddMaCode,
     migrateExpenseSheets: migrateExpenseSheets,
     migrateApprovalChain: migrateApprovalChain,
     migrateNotifications: migrateNotifications,
+    migrateCashAdvance: migrateCashAdvance,
+    migrateProjectIssues: migrateProjectIssues,
+    migratePettyCash: migratePettyCash,
+    migrateBudgetRequests: migrateBudgetRequests,
+    migrateSavedFilters: migrateSavedFilters,
+    migrateImportJobs: migrateImportJobs,
+    migrateCalendarSync: migrateCalendarSync,
+    migrateUserTheme: migrateUserTheme,
+    migrateTimesheet: migrateTimesheet,
+    migrateAll: migrateAll,
+    authorizeAllScopes: authorizeAllScopes,
     installNotificationTriggers: installNotificationTriggers,
     uninstallNotificationTriggers: uninstallNotificationTriggers,
     installBackupTrigger: installBackupTrigger,
@@ -1086,6 +1923,10 @@ function seedBudgetCategories() {
   return OnInstall.seedBudgetCategories();
 }
 
+function seedSavedFilters() {
+  return OnInstall.seedSavedFilters();
+}
+
 function seedDefaultAdmin() {
   return OnInstall.seedDefaultAdmin();
 }
@@ -1116,6 +1957,63 @@ function uninstallNotificationTriggers() {
 
 function migrateApprovalChain() {
   return OnInstall.migrateApprovalChain();
+}
+
+function migrateCashAdvance() {
+  return OnInstall.migrateCashAdvance();
+}
+
+function migrateProjectIssues() {
+  return OnInstall.migrateProjectIssues();
+}
+
+function migrateBudgetRequests() {
+  return OnInstall.migrateBudgetRequests();
+}
+
+function migrateSavedFilters() {
+  return OnInstall.migrateSavedFilters();
+}
+
+function migratePettyCash() {
+  return OnInstall.migratePettyCash();
+}
+
+function migrateImportJobs() {
+  return OnInstall.migrateImportJobs();
+}
+
+function migrateCalendarSync() {
+  return OnInstall.migrateCalendarSync();
+}
+
+function migrateUserTheme() {
+  return OnInstall.migrateUserTheme();
+}
+
+function migrateTimesheet() {
+  return OnInstall.migrateTimesheet();
+}
+
+function migrateAll() {
+  return OnInstall.migrateAll();
+}
+
+/**
+ * Force-authorize every OAuth scope declared in appsscript.json.
+ *
+ * Run this ONCE from the Apps Script editor (Run → authorizeAllScopes)
+ * as the deploying user whenever a new phase adds a scope that the
+ * deployer has not previously consented to (e.g. Phase 2i's Calendar
+ * scope). Without it the deployed web app hits
+ *   "The script does not have permission to perform that action.
+ *    Required permissions: (…/calendar || …/feeds)"
+ * when RPC handlers actually call the new API.
+ *
+ * All calls inside are read-only and side-effect-free.
+ */
+function authorizeAllScopes() {
+  return OnInstall.authorizeAllScopes();
 }
 
 function installBackupTrigger() {

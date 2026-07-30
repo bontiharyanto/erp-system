@@ -17,7 +17,9 @@ const BudgetDetailRepository = (function () {
     idPrefix: ID_PREFIX.BUDGET_DETAIL,
     columns: [
       'id', 'budgetId', 'categoryId', 'maCode',
-      'plannedAmount', 'realizedAmount', 'remainingAmount', 'notes',
+      'plannedAmount', 'realizedAmount', 'remainingAmount',
+      'outstandingAdvanceAmount', // Phase 2b — disbursed but not yet settled
+      'notes',
     ],
   });
 
@@ -78,6 +80,9 @@ const BudgetDetailRepository = (function () {
     if (clean.plannedAmount !== undefined) clean.plannedAmount = Number(clean.plannedAmount) || 0;
     if (clean.realizedAmount !== undefined) clean.realizedAmount = Number(clean.realizedAmount) || 0;
     if (clean.remainingAmount !== undefined) clean.remainingAmount = Number(clean.remainingAmount) || 0;
+    if (clean.outstandingAdvanceAmount !== undefined) {
+      clean.outstandingAdvanceAmount = Number(clean.outstandingAdvanceAmount) || 0;
+    }
     const result = base.update(id, clean, ctx);
     invalidate(result.oldRecord);
     invalidate(result.newRecord);
@@ -103,9 +108,11 @@ const BudgetDetailRepository = (function () {
   function _normalize(data) {
     const planned = Number(data.plannedAmount) || 0;
     const realized = Number(data.realizedAmount) || 0;
+    const outstanding = Number(data.outstandingAdvanceAmount) || 0;
     return Object.assign({}, data, {
       plannedAmount: planned,
       realizedAmount: realized,
+      outstandingAdvanceAmount: outstanding,
       remainingAmount: data.remainingAmount !== undefined
         ? (Number(data.remainingAmount) || 0)
         : (planned - realized),

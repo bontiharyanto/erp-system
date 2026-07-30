@@ -62,6 +62,9 @@
     </div>
   </div>
 
+  <!-- Phase 2g — Advanced Filter builder mount point. -->
+  <div id="erp-prj-af-mount"></div>
+
   <div class="card">
     <div class="table-responsive">
       <table class="table table-hover align-middle mb-0" id="erp-prj-table">
@@ -200,6 +203,16 @@
             <div class="col-md-12">
               <label class="form-label">Notes</label>
               <textarea class="form-control" name="notes" rows="2" maxlength="2000"></textarea>
+            </div>
+
+            <div class="col-md-12" data-feature="CALENDAR_SYNC">
+              <div class="form-check form-switch">
+                <input class="form-check-input" type="checkbox" role="switch" id="erp-prj-sync-calendar" name="syncCalendar" checked>
+                <label class="form-check-label" for="erp-prj-sync-calendar">
+                  Sync to Google Calendar
+                  <span class="text-muted small d-block">Pushes the project (and every milestone) to the org calendar. Turn off for confidential engagements or personal reference projects.</span>
+                </label>
+              </div>
             </div>
           </div>
         </section>

@@ -1,0 +1,789 @@
+<script>
+  /**
+   * Advanced Filter builder — shared client controller (Phase 2g).
+   *
+   * Exposes `ERP.advancedFilter` for list modules to consume:
+   *
+   *   var af = ERP.advancedFilter.mount({
+   *     resource: 'expense',            // FilterFieldRegistry key
+   *     container: someElement,         // where the toolbar mounts
+   *     onChange: function (filter) {},
+   *   });
+   *
+   *   af.getActiveFilter()  → current filter object or null
+   *   af.setActiveFilter(f) → apply programmatically
+   *   af.clear()            → drop active filter, refresh chips + emit onChange
+   *
+   * Under the hood the module owns:
+   *
+   *   - a single Bootstrap modal instance (#erp-af-modal), reused across
+   *     every list view;
+   *   - a single offcanvas drawer (#erp-af-offcanvas) for the saved-
+   *     filter sidebar, likewise reused;
+   *   - a cache of `filter.metadata` (field types + operators + date
+   *     windows) keyed off resource — one server round-trip per session;
+   *   - a per-resource cache of saved filters, invalidated on
+   *     save/delete;
+   *   - light ref caches (projects, clients, users, categories,
+   *     budgetCategories, pettyCashFunds, departments, positions) so
+   *     `ref` fields render pickers instead of raw ID inputs.
+   */
+  (function () {
+    'use strict';
+    if (!window.ERP) return;
+
+    // ---------------------------------------------------------------
+    // Static enum labels — mirrors src/00-config/Enums.gs.
+    //
+    // Only enums referenced by FilterFieldRegistry are listed here.
+    // Values MUST stay in sync with the server-side enum table; adding
+    // a new value on the server without touching this map means the
+    // filter builder shows the raw code instead of a friendly label —
+    // functionally correct but ugly.
+    // ---------------------------------------------------------------
+    var ENUM_VALUES = {
+      EXPENSE_STATUS: [
+        'Draft', 'Submitted', 'PendingPM', 'PendingFinance', 'PendingDirector',
+        'Approved', 'Rejected', 'Paid',
+      ],
+      CASH_ADVANCE_STATUS: [
+        'Draft', 'PendingPM', 'PendingFinance', 'PendingDirector',
+        'Approved', 'Rejected', 'Disbursed', 'PendingSettlement', 'Settled',
+      ],
+      BUDGET_REQUEST_STATUS: [
+        'Draft', 'PendingPM', 'PendingFinance', 'PendingDirector',
+        'Approved', 'Rejected', 'Applied',
+      ],
+      BUDGET_REQUEST_TYPE: ['Increase', 'Decrease', 'Transfer'],
+      PROJECT_STATUS: ['Draft', 'Active', 'OnHold', 'Completed', 'Cancelled'],
+      PROJECT_TYPE: ['Fixed', 'TimeAndMaterial', 'Retainer', 'Internal'],
+      PROJECT_PRIORITY: ['Low', 'Medium', 'High', 'Critical'],
+      EMPLOYMENT_STATUS: ['Active', 'OnLeave', 'Terminated'],
+      AVAILABILITY_STATUS: ['Available', 'PartiallyAssigned', 'FullyAssigned', 'Unavailable'],
+      PAYMENT_METHOD: ['Cash', 'Transfer', 'CorporateCard', 'PettyCash'],
+      ISSUE_STATUS: ['Open', 'InProgress', 'Resolved', 'Closed'],
+      ISSUE_PRIORITY: ['Low', 'Medium', 'High', 'Critical'],
+      ISSUE_CATEGORY: ['Technical', 'Resource', 'Scope', 'Client', 'Budget', 'Timeline', 'Other'],
+      ISSUE_RISK_LEVEL: ['Low', 'Medium', 'High'],
+      PETTY_CASH_FUND_STATUS: ['Active', 'Suspended', 'Closed'],
+      PETTY_CASH_ENTRY_TYPE: ['Disbursement', 'FloatOpen', 'Replenish', 'ReturnToOffice'],
+      PETTY_CASH_ENTRY_STATUS: ['Draft', 'Submitted', 'Approved', 'Rejected', 'Posted', 'Cancelled'],
+    };
+
+    var DATE_WINDOW_LABELS = [
+      { value: 'TODAY',        label: 'Today' },
+      { value: 'YESTERDAY',    label: 'Yesterday' },
+      { value: 'LAST_7D',      label: 'Last 7 days' },
+      { value: 'LAST_30D',     label: 'Last 30 days' },
+      { value: 'LAST_90D',     label: 'Last 90 days' },
+      { value: 'THIS_MONTH',   label: 'This month' },
+      { value: 'LAST_MONTH',   label: 'Last month' },
+      { value: 'THIS_QUARTER', label: 'This quarter' },
+      { value: 'THIS_YEAR',    label: 'This year' },
+      { value: 'LAST_YEAR',    label: 'Last year' },
+    ];
+
+    var OPERATOR_LABELS = {
+      eq:           'equals',
+      neq:          'not equals',
+      in:           'is any of',
+      notIn:        'is none of',
+      contains:     'contains',
+      notContains:  'does not contain',
+      startsWith:   'starts with',
+      endsWith:     'ends with',
+      gt:           '>',
+      gte:          '≥',
+      lt:           '<',
+      lte:          '≤',
+      between:      'between',
+      isEmpty:      'is empty',
+      isNotEmpty:   'is not empty',
+      dateWithin:   'in the',
+    };
+
+    var STATE = {
+      metadata: null,
+      metadataPromise: null,
+      savedByResource: {},        // { resource: [filters] }
+      activeByResource: {},       // { resource: activeFilterObject|null }
+      mounts: [],                 // per-container instances
+      currentResource: null,      // resource driving the open modal
+      currentMount: null,         // mount that opened the modal
+      currentDraft: null,         // conditions being edited in the modal
+      currentEditingId: null,     // saved-filter id being edited (or null)
+      refs: {
+        loaded: {},               // { resource: true } once loaded
+        cache: {},                // { resource: [ { id, label } ] }
+      },
+    };
+
+    var $ = function (id) { return document.getElementById(id); };
+    var esc = function (v) { return ERP.escapeHtml(v == null ? '' : v); };
+
+    // ---------------------------------------------------------------
+    // Metadata loader — one round-trip per session.
+    // ---------------------------------------------------------------
+    function loadMetadata() {
+      if (STATE.metadata) return Promise.resolve(STATE.metadata);
+      if (STATE.metadataPromise) return STATE.metadataPromise;
+      STATE.metadataPromise = ERP.api('filter.metadata', {}).then(function (data) {
+        STATE.metadata = data;
+        return data;
+      });
+      return STATE.metadataPromise;
+    }
+
+    function loadSavedFilters(resource, force) {
+      if (!force && STATE.savedByResource[resource]) {
+        return Promise.resolve(STATE.savedByResource[resource]);
+      }
+      return ERP.api('filter.list', { resource: resource }).then(function (data) {
+        STATE.savedByResource[resource] = data || [];
+        return STATE.savedByResource[resource];
+      });
+    }
+
+    // ---------------------------------------------------------------
+    // Ref-picker cache: resolve project / user / etc. IDs → labels.
+    // We load each resource lazily on first filter that needs it.
+    // ---------------------------------------------------------------
+    function loadRefs(kind) {
+      if (STATE.refs.loaded[kind]) return Promise.resolve(STATE.refs.cache[kind]);
+
+      function store(list, mapper) {
+        var mapped = (list || []).map(mapper).filter(function (r) { return !!r.id; });
+        STATE.refs.cache[kind] = mapped;
+        STATE.refs.loaded[kind] = true;
+        return mapped;
+      }
+
+      switch (kind) {
+        case 'project':
+          return ERP.api('project.list', {}).then(function (list) {
+            return store(list, function (p) { return { id: p.id, label: (p.projectNumber ? p.projectNumber + ' — ' : '') + p.name }; });
+          });
+        case 'client':
+          return ERP.api('client.list', {}).then(function (list) {
+            return store(list, function (c) { return { id: c.id, label: c.companyName }; });
+          });
+        case 'user':
+          return ERP.api('employee.list', {}).then(function (list) {
+            return store(list, function (u) {
+              return {
+                id: u.userId || u.id,
+                label: [u.firstName, u.lastName].filter(Boolean).join(' ') || u.email || u.id,
+              };
+            });
+          });
+        case 'department':
+          return ERP.api('department.list', {}).then(function (list) {
+            return store(list, function (d) { return { id: d.id, label: d.name }; });
+          });
+        case 'position':
+          return ERP.api('position.list', {}).then(function (list) {
+            return store(list, function (p) { return { id: p.id, label: p.name }; });
+          });
+        case 'budgetCategory':
+          return ERP.api('budgetCategory.list', {}).then(function (list) {
+            return store(list, function (c) { return { id: c.id, label: c.name }; });
+          });
+        case 'pettyCashFund':
+          return ERP.api('pettyCash.listFunds', {}).then(function (list) {
+            return store(list, function (f) { return { id: f.id, label: (f.fundNumber ? f.fundNumber + ' — ' : '') + f.name }; });
+          });
+        default:
+          STATE.refs.cache[kind] = [];
+          STATE.refs.loaded[kind] = true;
+          return Promise.resolve([]);
+      }
+    }
+
+    // ---------------------------------------------------------------
+    // Public: mount a toolbar into a list view.
+    // ---------------------------------------------------------------
+    function mount(opts) {
+      if (!opts || !opts.resource || !opts.container) {
+        console.warn('ERP.advancedFilter.mount requires { resource, container }');
+        return null;
+      }
+      loadMetadata();
+
+      var container = opts.container;
+      var resource = opts.resource;
+      var onChange = typeof opts.onChange === 'function' ? opts.onChange : function () {};
+
+      // Clone the toolbar template into the container.
+      var tpl = $('erp-af-tpl-toolbar');
+      if (!tpl) {
+        console.warn('AdvancedFilter template not found — did AppShell include AdvancedFilter.html?');
+        return null;
+      }
+      var toolbar = tpl.content.firstElementChild.cloneNode(true);
+      container.appendChild(toolbar);
+
+      var mountRef = {
+        id: 'af-' + Math.random().toString(36).slice(2, 8),
+        resource: resource,
+        container: container,
+        toolbar: toolbar,
+        onChange: onChange,
+      };
+      STATE.mounts.push(mountRef);
+
+      toolbar.querySelector('[data-af-role="open-builder"]').addEventListener('click', function () {
+        openModal(mountRef);
+      });
+      toolbar.querySelector('[data-af-role="open-saved"]').addEventListener('click', function () {
+        openSaved(mountRef);
+      });
+      toolbar.querySelector('[data-af-role="clear"]').addEventListener('click', function () {
+        setActive(mountRef, null);
+      });
+
+      // If we already have an active filter for this resource (e.g. mount
+      // is being re-invoked after a route re-render) restore the chips.
+      renderChips(mountRef);
+
+      return {
+        getActiveFilter: function () { return STATE.activeByResource[resource] || null; },
+        setActiveFilter: function (f) { setActive(mountRef, f); },
+        openBuilder: function () { openModal(mountRef); },
+        clear: function () { setActive(mountRef, null); },
+        destroy: function () {
+          var idx = STATE.mounts.indexOf(mountRef);
+          if (idx >= 0) STATE.mounts.splice(idx, 1);
+          if (toolbar && toolbar.parentNode) toolbar.parentNode.removeChild(toolbar);
+        },
+      };
+    }
+
+    // ---------------------------------------------------------------
+    // Modal — open, wire up, save.
+    // ---------------------------------------------------------------
+    function openModal(mountRef) {
+      loadMetadata().then(function (meta) {
+        STATE.currentMount = mountRef;
+        STATE.currentResource = mountRef.resource;
+        var existing = STATE.activeByResource[mountRef.resource];
+        STATE.currentDraft = existing
+          ? JSON.parse(JSON.stringify(existing))
+          : { combinator: 'AND', conditions: [] };
+        STATE.currentEditingId = null;
+
+        $('erp-af-modal-title').innerHTML =
+          '<span class="material-icons align-middle me-1">filter_alt</span>' +
+          'Advanced filter — ' + esc(meta.resources[mountRef.resource].label);
+
+        $('erp-af-name').value = '';
+        $('erp-af-desc').value = '';
+        $('erp-af-default').checked = false;
+        $('erp-af-preview-result').textContent = '';
+
+        $('erp-af-and').checked = STATE.currentDraft.combinator !== 'OR';
+        $('erp-af-or').checked = STATE.currentDraft.combinator === 'OR';
+
+        renderRows();
+        wireModalOnce();
+        showModal();
+      });
+    }
+
+    var _modalWired = false;
+    function wireModalOnce() {
+      if (_modalWired) return;
+      _modalWired = true;
+      $('erp-af-add-row').addEventListener('click', function () {
+        STATE.currentDraft.conditions.push({ field: '', operator: '', value: '' });
+        renderRows();
+      });
+      $('erp-af-clear').addEventListener('click', function () {
+        STATE.currentDraft.conditions = [];
+        renderRows();
+      });
+      $('erp-af-and').addEventListener('change', function () {
+        STATE.currentDraft.combinator = 'AND';
+      });
+      $('erp-af-or').addEventListener('change', function () {
+        STATE.currentDraft.combinator = 'OR';
+      });
+      $('erp-af-preview').addEventListener('click', doPreview);
+      $('erp-af-apply-only').addEventListener('click', function () { applyDraft(false); });
+      $('erp-af-save-apply').addEventListener('click', function () { applyDraft(true); });
+    }
+
+    function showModal() {
+      var m = new bootstrap.Modal($('erp-af-modal'));
+      m.show();
+    }
+    function hideModal() {
+      var el = $('erp-af-modal');
+      var m = bootstrap.Modal.getInstance(el);
+      if (m) m.hide();
+    }
+
+    function renderRows() {
+      var host = $('erp-af-rows');
+      var meta = STATE.metadata.resources[STATE.currentResource];
+      var conditions = STATE.currentDraft.conditions;
+      if (!conditions.length) {
+        host.innerHTML =
+          '<div class="text-muted small py-3">No conditions yet — click <em>Add condition</em> to start.</div>';
+        return;
+      }
+      var html = conditions.map(function (cond, idx) {
+        return renderRow(cond, idx, meta);
+      }).join('');
+      host.innerHTML = html;
+
+      // Wire events on freshly-rendered rows.
+      Array.prototype.forEach.call(host.querySelectorAll('[data-role="field"]'), function (el) {
+        el.addEventListener('change', function (e) {
+          var idx = Number(e.target.dataset.idx);
+          conditions[idx].field = e.target.value;
+          conditions[idx].operator = '';
+          conditions[idx].value = '';
+          renderRows();
+        });
+      });
+      Array.prototype.forEach.call(host.querySelectorAll('[data-role="operator"]'), function (el) {
+        el.addEventListener('change', function (e) {
+          var idx = Number(e.target.dataset.idx);
+          conditions[idx].operator = e.target.value;
+          conditions[idx].value = _defaultValueFor(conditions[idx], meta);
+          renderRows();
+        });
+      });
+      Array.prototype.forEach.call(host.querySelectorAll('[data-role="value"]'), function (el) {
+        el.addEventListener('change', function (e) {
+          var idx = Number(e.target.dataset.idx);
+          conditions[idx].value = _readValue(e.target, conditions[idx], meta);
+        });
+        el.addEventListener('input', function (e) {
+          var idx = Number(e.target.dataset.idx);
+          conditions[idx].value = _readValue(e.target, conditions[idx], meta);
+        });
+      });
+      Array.prototype.forEach.call(host.querySelectorAll('[data-role="value-max"]'), function (el) {
+        el.addEventListener('input', function (e) {
+          var idx = Number(e.target.dataset.idx);
+          var v = conditions[idx].value;
+          if (!Array.isArray(v)) v = [null, null];
+          v[1] = e.target.value;
+          conditions[idx].value = v;
+        });
+      });
+      Array.prototype.forEach.call(host.querySelectorAll('[data-role="value-min"]'), function (el) {
+        el.addEventListener('input', function (e) {
+          var idx = Number(e.target.dataset.idx);
+          var v = conditions[idx].value;
+          if (!Array.isArray(v)) v = [null, null];
+          v[0] = e.target.value;
+          conditions[idx].value = v;
+        });
+      });
+      Array.prototype.forEach.call(host.querySelectorAll('[data-role="remove"]'), function (el) {
+        el.addEventListener('click', function (e) {
+          var idx = Number(e.target.closest('[data-role="remove"]').dataset.idx);
+          conditions.splice(idx, 1);
+          renderRows();
+        });
+      });
+
+      // Kick off any missing ref-picker loads.
+      Array.prototype.forEach.call(host.querySelectorAll('[data-ref-kind]'), function (el) {
+        var kind = el.dataset.refKind;
+        var idx = Number(el.dataset.idx);
+        loadRefs(kind).then(function () { _fillRefSelect(el, kind, conditions[idx].value); });
+      });
+    }
+
+    function renderRow(cond, idx, meta) {
+      var fieldOpts = meta.fields.map(function (f) {
+        return '<option value="' + esc(f.key) + '"' + (f.key === cond.field ? ' selected' : '') + '>' + esc(f.label) + '</option>';
+      }).join('');
+      var fieldMeta = _fieldMeta(cond.field, meta);
+      var operatorOpts = '<option value="">— operator —</option>';
+      if (fieldMeta) {
+        var allowed = STATE.metadata.operators[fieldMeta.type] || [];
+        operatorOpts += allowed.map(function (op) {
+          return '<option value="' + esc(op) + '"' + (op === cond.operator ? ' selected' : '') + '>' + esc(OPERATOR_LABELS[op] || op) + '</option>';
+        }).join('');
+      }
+
+      return (
+        '<div class="row g-2 align-items-start mb-2 pb-2 border-bottom">' +
+          '<div class="col-md-3">' +
+            '<select class="form-select form-select-sm" data-role="field" data-idx="' + idx + '">' +
+              '<option value="">— field —</option>' + fieldOpts +
+            '</select>' +
+          '</div>' +
+          '<div class="col-md-3">' +
+            '<select class="form-select form-select-sm" data-role="operator" data-idx="' + idx + '" ' + (fieldMeta ? '' : 'disabled') + '>' +
+              operatorOpts +
+            '</select>' +
+          '</div>' +
+          '<div class="col-md-5">' +
+            _renderValueInput(cond, idx, fieldMeta) +
+          '</div>' +
+          '<div class="col-md-1 text-end">' +
+            '<button type="button" class="btn btn-outline-danger btn-sm" data-role="remove" data-idx="' + idx + '" title="Remove condition">' +
+              '<span class="material-icons" style="font-size:16px;">close</span>' +
+            '</button>' +
+          '</div>' +
+        '</div>'
+      );
+    }
+
+    function _fieldMeta(key, resourceMeta) {
+      if (!key) return null;
+      for (var i = 0; i < resourceMeta.fields.length; i++) {
+        if (resourceMeta.fields[i].key === key) return resourceMeta.fields[i];
+      }
+      return null;
+    }
+
+    function _renderValueInput(cond, idx, fm) {
+      if (!fm || !cond.operator) {
+        return '<input type="text" class="form-control form-control-sm" disabled placeholder="—">';
+      }
+      if (cond.operator === 'isEmpty' || cond.operator === 'isNotEmpty') {
+        return '<input type="text" class="form-control form-control-sm" disabled placeholder="(no value)">';
+      }
+      if (cond.operator === 'dateWithin') {
+        var opts = DATE_WINDOW_LABELS.map(function (w) {
+          return '<option value="' + esc(w.value) + '"' + (w.value === cond.value ? ' selected' : '') + '>' + esc(w.label) + '</option>';
+        }).join('');
+        return '<select class="form-select form-select-sm" data-role="value" data-idx="' + idx + '"><option value="">— window —</option>' + opts + '</select>';
+      }
+      if (cond.operator === 'between') {
+        var v = Array.isArray(cond.value) ? cond.value : [null, null];
+        var t = (fm.type === 'date') ? 'date' : (fm.type === 'currency' || fm.type === 'number') ? 'number' : 'text';
+        return (
+          '<div class="row g-1">' +
+            '<div class="col"><input type="' + t + '" class="form-control form-control-sm" data-role="value-min" data-idx="' + idx + '" value="' + esc(v[0] == null ? '' : v[0]) + '" placeholder="min"></div>' +
+            '<div class="col"><input type="' + t + '" class="form-control form-control-sm" data-role="value-max" data-idx="' + idx + '" value="' + esc(v[1] == null ? '' : v[1]) + '" placeholder="max"></div>' +
+          '</div>'
+        );
+      }
+      if (fm.type === 'enum') {
+        var enumVals = ENUM_VALUES[fm.enum] || [];
+        if (cond.operator === 'in' || cond.operator === 'notIn') {
+          var active = Array.isArray(cond.value) ? cond.value : [];
+          var eopts = enumVals.map(function (v) {
+            return '<option value="' + esc(v) + '"' + (active.indexOf(v) !== -1 ? ' selected' : '') + '>' + esc(v) + '</option>';
+          }).join('');
+          return '<select multiple class="form-select form-select-sm" data-role="value" data-idx="' + idx + '" data-multi="1" size="4">' + eopts + '</select>';
+        }
+        var opts = enumVals.map(function (v) {
+          return '<option value="' + esc(v) + '"' + (v === cond.value ? ' selected' : '') + '>' + esc(v) + '</option>';
+        }).join('');
+        return '<select class="form-select form-select-sm" data-role="value" data-idx="' + idx + '"><option value="">— pick —</option>' + opts + '</select>';
+      }
+      if (fm.type === 'ref') {
+        var multi = cond.operator === 'in' || cond.operator === 'notIn';
+        return (
+          '<select ' + (multi ? 'multiple size="4"' : '') + ' class="form-select form-select-sm" ' +
+          'data-role="value" data-idx="' + idx + '" data-multi="' + (multi ? '1' : '0') + '" data-ref-kind="' + esc(fm.ref) + '">' +
+          '<option value="">Loading…</option></select>'
+        );
+      }
+      if (fm.type === 'date') {
+        return '<input type="date" class="form-control form-control-sm" data-role="value" data-idx="' + idx + '" value="' + esc(cond.value || '') + '">';
+      }
+      if (fm.type === 'currency' || fm.type === 'number') {
+        return '<input type="number" class="form-control form-control-sm" data-role="value" data-idx="' + idx + '" value="' + esc(cond.value == null ? '' : cond.value) + '">';
+      }
+      if (fm.type === 'boolean') {
+        var b = String(cond.value) === 'true';
+        return (
+          '<select class="form-select form-select-sm" data-role="value" data-idx="' + idx + '">' +
+          '<option value="true"' + (b ? ' selected' : '') + '>true</option>' +
+          '<option value="false"' + (!b ? ' selected' : '') + '>false</option>' +
+          '</select>'
+        );
+      }
+      return '<input type="text" class="form-control form-control-sm" data-role="value" data-idx="' + idx + '" value="' + esc(cond.value == null ? '' : cond.value) + '">';
+    }
+
+    function _defaultValueFor(cond, meta) {
+      var fm = _fieldMeta(cond.field, meta);
+      if (!fm) return '';
+      if (cond.operator === 'in' || cond.operator === 'notIn') return [];
+      if (cond.operator === 'between') return ['', ''];
+      if (cond.operator === 'dateWithin') return 'LAST_30D';
+      if (cond.operator === 'isEmpty' || cond.operator === 'isNotEmpty') return '';
+      return '';
+    }
+
+    function _readValue(el, cond, meta) {
+      if (el.dataset.multi === '1') {
+        var out = [];
+        for (var i = 0; i < el.options.length; i++) {
+          if (el.options[i].selected && el.options[i].value !== '') out.push(el.options[i].value);
+        }
+        return out;
+      }
+      return el.value;
+    }
+
+    function _fillRefSelect(el, kind, value) {
+      var list = STATE.refs.cache[kind] || [];
+      var multi = el.dataset.multi === '1';
+      var selectedSet = {};
+      var arr = multi ? (Array.isArray(value) ? value : []) : [];
+      arr.forEach(function (v) { selectedSet[String(v)] = true; });
+      var opts = '<option value="">' + (multi ? '— pick one or more —' : '— pick —') + '</option>' +
+        list.map(function (r) {
+          var sel = multi ? !!selectedSet[String(r.id)] : String(r.id) === String(value || '');
+          return '<option value="' + esc(r.id) + '"' + (sel ? ' selected' : '') + '>' + esc(r.label) + '</option>';
+        }).join('');
+      el.innerHTML = opts;
+    }
+
+    // ---------------------------------------------------------------
+    // Preview / apply / save
+    // ---------------------------------------------------------------
+    function doPreview() {
+      var cleaned = _cleanForServer(STATE.currentDraft);
+      if (!cleaned.conditions.length) {
+        $('erp-af-preview-result').textContent = 'Add at least one condition.';
+        return;
+      }
+      $('erp-af-preview-result').textContent = 'Running…';
+      ERP.api('filter.apply', {
+        resource: STATE.currentResource,
+        filter: cleaned,
+      }).then(function (res) {
+        $('erp-af-preview-result').textContent =
+          res.count + ' of ' + res.total + ' rows match.';
+      }).catch(function (err) {
+        $('erp-af-preview-result').textContent =
+          'Error: ' + (err && err.message ? err.message : String(err));
+      });
+    }
+
+    function applyDraft(save) {
+      var cleaned = _cleanForServer(STATE.currentDraft);
+      if (!cleaned.conditions.length) {
+        ERP.toast('Add at least one condition first.', 'warning');
+        return;
+      }
+      if (save) {
+        var name = ($('erp-af-name').value || '').trim();
+        if (!name) {
+          ERP.toast('Give the filter a name to save it, or use "Apply once".', 'warning');
+          return;
+        }
+        ERP.api('filter.upsert', {
+          resource: STATE.currentResource,
+          name: name,
+          description: $('erp-af-desc').value || '',
+          filter: cleaned,
+          isDefault: $('erp-af-default').checked,
+        }).then(function (saved) {
+          delete STATE.savedByResource[STATE.currentResource];
+          setActive(STATE.currentMount, saved.filter);
+          hideModal();
+          ERP.toast('Filter saved.', 'success');
+        }).catch(function (err) {
+          ERP.toast('Save failed: ' + (err && err.message ? err.message : String(err)), 'danger');
+        });
+        return;
+      }
+      setActive(STATE.currentMount, cleaned);
+      hideModal();
+    }
+
+    function _cleanForServer(draft) {
+      var out = { combinator: draft.combinator === 'OR' ? 'OR' : 'AND', conditions: [] };
+      (draft.conditions || []).forEach(function (c) {
+        if (!c.field || !c.operator) return;
+        var v = c.value;
+        if (c.operator === 'in' || c.operator === 'notIn') {
+          v = Array.isArray(v) ? v.filter(function (x) { return x !== '' && x != null; }) : [];
+          if (!v.length) return;
+        } else if (c.operator === 'between') {
+          v = Array.isArray(v) ? v.slice() : [null, null];
+          if (v[0] === '' || v[0] == null || v[1] === '' || v[1] == null) return;
+        } else if (c.operator !== 'isEmpty' && c.operator !== 'isNotEmpty') {
+          if (v === '' || v == null) return;
+        }
+        out.conditions.push({ field: c.field, operator: c.operator, value: v });
+      });
+      return out;
+    }
+
+    function setActive(mountRef, filter) {
+      var resource = mountRef ? mountRef.resource : (filter && filter.resource);
+      if (!resource) return;
+      STATE.activeByResource[resource] = filter && filter.conditions && filter.conditions.length ? filter : null;
+
+      // Notify every mounted toolbar for this resource so multiple copies
+      // stay in sync (e.g. Approvals tab has its own toolbar).
+      STATE.mounts.forEach(function (m) {
+        if (m.resource === resource) {
+          renderChips(m);
+          try { m.onChange(STATE.activeByResource[resource]); } catch (e) { /* isolate */ }
+        }
+      });
+    }
+
+    function renderChips(mountRef) {
+      var chips = mountRef.toolbar.querySelector('.erp-af-chips');
+      var clearBtn = mountRef.toolbar.querySelector('[data-af-role="clear"]');
+      var filter = STATE.activeByResource[mountRef.resource];
+      chips.innerHTML = '';
+      if (!filter || !filter.conditions || !filter.conditions.length) {
+        clearBtn.hidden = true;
+        return;
+      }
+      clearBtn.hidden = false;
+      var meta = STATE.metadata ? STATE.metadata.resources[mountRef.resource] : null;
+      filter.conditions.forEach(function (cond, idx) {
+        var chip = $('erp-af-tpl-chip').content.firstElementChild.cloneNode(true);
+        chip.querySelector('.erp-af-chip-label').textContent = _chipLabel(cond, meta);
+        chip.querySelector('[data-af-role="remove-chip"]').addEventListener('click', function () {
+          var next = { combinator: filter.combinator, conditions: filter.conditions.slice() };
+          next.conditions.splice(idx, 1);
+          setActive(mountRef, next.conditions.length ? next : null);
+        });
+        chips.appendChild(chip);
+      });
+    }
+
+    function _chipLabel(cond, meta) {
+      var fm = meta ? _fieldMeta(cond.field, meta) : null;
+      var label = fm ? fm.label : cond.field;
+      var op = OPERATOR_LABELS[cond.operator] || cond.operator;
+      var v = cond.value;
+      if (Array.isArray(v)) v = v.join(', ');
+      if (cond.operator === 'isEmpty' || cond.operator === 'isNotEmpty') return label + ' ' + op;
+      return label + ' ' + op + ' ' + (v == null ? '' : v);
+    }
+
+    // ---------------------------------------------------------------
+    // Saved-filters drawer
+    // ---------------------------------------------------------------
+    function openSaved(mountRef) {
+      STATE.currentMount = mountRef;
+      STATE.currentResource = mountRef.resource;
+      var list = $('erp-af-saved-list');
+      list.innerHTML = '<li class="list-group-item text-center text-muted py-4">Loading…</li>';
+      var oc = new bootstrap.Offcanvas($('erp-af-offcanvas'));
+      oc.show();
+
+      loadSavedFilters(mountRef.resource, true).then(function (rows) {
+        if (!rows.length) {
+          list.innerHTML = '<li class="list-group-item text-center text-muted py-4">No saved filters yet.<br><small>Build one via <em>Advanced filter</em> then click <em>Save &amp; apply</em>.</small></li>';
+          return;
+        }
+        list.innerHTML = rows.map(function (r) {
+          return (
+            '<li class="list-group-item">' +
+              '<div class="d-flex align-items-center">' +
+                '<div class="flex-grow-1">' +
+                  '<div class="fw-semibold">' +
+                    esc(r.name) +
+                    (r.isSystem ? ' <span class="badge text-bg-secondary ms-1">Starter</span>' : '') +
+                    (r.isDefault ? ' <span class="badge text-bg-warning ms-1">Default</span>' : '') +
+                  '</div>' +
+                  (r.description ? '<div class="small text-muted">' + esc(r.description) + '</div>' : '') +
+                  '<div class="small text-muted">' + (r.filter.conditions || []).length + ' conditions</div>' +
+                '</div>' +
+                '<div class="btn-group btn-group-sm">' +
+                  '<button type="button" class="btn btn-outline-primary" data-af-apply="' + esc(r.id) + '" title="Apply">' +
+                    '<span class="material-icons" style="font-size:16px;">play_arrow</span>' +
+                  '</button>' +
+                  (!r.isSystem
+                    ? '<button type="button" class="btn btn-outline-secondary" data-af-star="' + esc(r.id) + '" title="' + (r.isDefault ? 'Unset default' : 'Set as default') + '">' +
+                        '<span class="material-icons" style="font-size:16px;">' + (r.isDefault ? 'star' : 'star_border') + '</span>' +
+                      '</button>' +
+                      '<button type="button" class="btn btn-outline-danger" data-af-del="' + esc(r.id) + '" title="Delete">' +
+                        '<span class="material-icons" style="font-size:16px;">delete</span>' +
+                      '</button>'
+                    : '') +
+                '</div>' +
+              '</div>' +
+            '</li>'
+          );
+        }).join('');
+
+        Array.prototype.forEach.call(list.querySelectorAll('[data-af-apply]'), function (el) {
+          el.addEventListener('click', function () {
+            var id = el.dataset.afApply;
+            var rec = rows.filter(function (r) { return r.id === id; })[0];
+            if (rec) {
+              setActive(mountRef, rec.filter);
+              oc.hide();
+            }
+          });
+        });
+        Array.prototype.forEach.call(list.querySelectorAll('[data-af-star]'), function (el) {
+          el.addEventListener('click', function () {
+            var id = el.dataset.afStar;
+            var rec = rows.filter(function (r) { return r.id === id; })[0];
+            if (!rec) return;
+            ERP.api('filter.setDefault', { id: id, isDefault: !rec.isDefault }).then(function () {
+              openSaved(mountRef);
+            }).catch(function (err) {
+              ERP.toast('Failed: ' + (err && err.message ? err.message : String(err)), 'danger');
+            });
+          });
+        });
+        Array.prototype.forEach.call(list.querySelectorAll('[data-af-del]'), function (el) {
+          el.addEventListener('click', function () {
+            var id = el.dataset.afDel;
+            if (!window.confirm('Delete this filter? This cannot be undone.')) return;
+            ERP.api('filter.delete', { id: id }).then(function () {
+              delete STATE.savedByResource[mountRef.resource];
+              openSaved(mountRef);
+              ERP.toast('Filter deleted.', 'success');
+            }).catch(function (err) {
+              ERP.toast('Delete failed: ' + (err && err.message ? err.message : String(err)), 'danger');
+            });
+          });
+        });
+      }).catch(function (err) {
+        list.innerHTML = '<li class="list-group-item text-danger">Failed to load: ' + esc(err && err.message ? err.message : String(err)) + '</li>';
+      });
+    }
+
+    // ---------------------------------------------------------------
+    // Apply default on first list load. Modules call this after
+    // mounting, before the first fetch, if they want the user's saved
+    // default to be applied automatically.
+    // ---------------------------------------------------------------
+    function applyDefaultIfAny(mountRef) {
+      return loadSavedFilters(mountRef.resource).then(function (rows) {
+        var def = rows.filter(function (r) { return r.isDefault; })[0];
+        if (def) {
+          STATE.activeByResource[mountRef.resource] = def.filter;
+          renderChips(mountRef);
+          try { mountRef.onChange(def.filter); } catch (e) { /* isolate */ }
+          return def.filter;
+        }
+        return null;
+      });
+    }
+
+    // Expose module API.
+    ERP.advancedFilter = {
+      mount: function (opts) {
+        var api = mount(opts);
+        if (api) {
+          // Optional deep-link: if the caller passed initialFilter, apply it
+          // before the default filter kicks in.
+          if (opts.initialFilter) api.setActiveFilter(opts.initialFilter);
+          else if (opts.applyDefault !== false) {
+            var mountRef = STATE.mounts[STATE.mounts.length - 1];
+            applyDefaultIfAny(mountRef);
+          }
+        }
+        return api;
+      },
+      loadMetadata: loadMetadata,
+      loadSavedFilters: loadSavedFilters,
+    };
+  })();
+</script>
