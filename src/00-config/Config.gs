@@ -394,6 +394,49 @@ const Config = Object.freeze({
     SWEEP_BATCH_SIZE: 100,
   },
 
+  /**
+   * Weekly timesheet (Phase 3a).
+   *
+   * Every knob here can be tuned without a code change.
+   *
+   *   WEEK_START:                 1 (Monday) — ISO week convention.
+   *   MAX_HOURS_PER_DAY:          Cap on any single day's hours. Guards
+   *                               against typos (e.g. "80" for a shift).
+   *   SUBMISSION_DEADLINE_DAY:    Day-of-week (0=Sun..6=Sat) after which
+   *                               a draft is considered "late" and the
+   *                               dashboard highlights it. NOT enforced
+   *                               server-side — late submissions are
+   *                               allowed, just flagged.
+   *   REMINDER_DAY / _HOUR:       When the weekly nag runs. Default is
+   *                               Friday 15:00 local. Fires from
+   *                               `runDailyReminders` on the matching
+   *                               weekday so no separate trigger is
+   *                               needed.
+   *   REMINDER_ENABLED:           Kill switch for the nag if the org
+   *                               doesn't want the extra email cadence.
+   *   DEFAULT_BILLABLE:           New entries default this flag; user
+   *                               can override per entry.
+   *   ALLOW_INTERNAL_HOURS:       When true, entries with a blank
+   *                               `projectId` are permitted (recorded as
+   *                               internal / overhead). When false, all
+   *                               entries must attach to a project.
+   *   AUTO_LOCK_AFTER_DAYS:       Days after `weekEndDate` where any
+   *                               Approved timesheet is auto-Locked by
+   *                               the daily sweep. 0 disables the sweep.
+   */
+  TIMESHEET: {
+    WEEK_START: 1,
+    MAX_HOURS_PER_DAY: 24,
+    HOURS_STEP: 0.25,
+    SUBMISSION_DEADLINE_DAY: 5, // Friday
+    REMINDER_DAY: 5,
+    REMINDER_HOUR: 15,
+    REMINDER_ENABLED: true,
+    DEFAULT_BILLABLE: true,
+    ALLOW_INTERNAL_HOURS: true,
+    AUTO_LOCK_AFTER_DAYS: 0,
+  },
+
   /** Audit log retention (days). Set to 0 for indefinite. */
   AUDIT_LOG_RETENTION_DAYS: 0,
 
@@ -424,6 +467,7 @@ const Config = Object.freeze({
     BULK_IMPORT: true, // Phase 2h
     CALENDAR_SYNC: true, // Phase 2i
     DARK_MODE: true, // Phase 2j
+    TIMESHEET: true, // Phase 3a
   },
 
   /** Environment: 'dev' | 'staging' | 'prod'. Read from ScriptProperties at boot. */

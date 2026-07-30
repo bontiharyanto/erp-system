@@ -73,6 +73,36 @@ const DateUtil = (function () {
     return tmp.getUTCFullYear() + '-W' + ('0' + weekNum).slice(-2);
   }
 
+  /**
+   * Returns the Date object for the *start* of the week that `d`
+   * belongs to. `weekStart` is 0 (Sunday) through 6 (Saturday); default
+   * 1 (Monday) matches `Config.TIMESHEET.WEEK_START` and ISO 8601.
+   * Time-of-day is preserved from the input — call `formatDate` if you
+   * want the plain ISO date.
+   */
+  function startOfWeek(input, weekStart) {
+    const d = parse(input) || new Date();
+    const ws = (weekStart == null) ? 1 : weekStart;
+    const dow = d.getDay();
+    const delta = (dow - ws + 7) % 7;
+    return addDays(d, -delta);
+  }
+
+  /** Returns the Date object for the *end* of the week (start + 6 days). */
+  function endOfWeek(input, weekStart) {
+    return addDays(startOfWeek(input, weekStart), 6);
+  }
+
+  /**
+   * Returns 0-based weekday number where 0 = configured week start.
+   * With WEEK_START=1 (Monday), Monday=0, Sunday=6.
+   */
+  function dayOfWeek(input, weekStart) {
+    const d = parse(input) || new Date();
+    const ws = (weekStart == null) ? 1 : weekStart;
+    return (d.getDay() - ws + 7) % 7;
+  }
+
   return {
     nowIso: nowIso,
     todayIso: todayIso,
@@ -85,5 +115,8 @@ const DateUtil = (function () {
     isBeforeOrEqual: isBeforeOrEqual,
     isBetween: isBetween,
     isoWeekLabel: isoWeekLabel,
+    startOfWeek: startOfWeek,
+    endOfWeek: endOfWeek,
+    dayOfWeek: dayOfWeek,
   };
 })();

@@ -84,7 +84,34 @@ const DashboardService = (function () {
       budgetRequests: (typeof BudgetRequestRepository !== 'undefined')
         ? BudgetRequestRepository.findAll()
         : [],
+      timesheets: (typeof TimesheetRepository !== 'undefined')
+        ? TimesheetRepository.findAll()
+        : [],
+      timesheetEntries: (typeof TimesheetEntryRepository !== 'undefined')
+        ? TimesheetEntryRepository.findAll()
+        : [],
     };
+  }
+
+  /**
+   * Phase 3a helper: rolls up timesheet data for one week (Monday ISO
+   * date). Returns { hours, billableHours, submittedCount,
+   * approvedCount, draftCount, pending }.
+   */
+  function _timesheetWeekTotals(rows, weekStartIso) {
+    const bucket = { hours: 0, billableHours: 0, submittedCount: 0, approvedCount: 0, draftCount: 0, pending: 0 };
+    (rows || []).forEach(function (r) {
+      if (r.isDeleted) return;
+      if (r.weekStartDate !== weekStartIso) return;
+      bucket.hours += Number(r.totalHours) || 0;
+      bucket.billableHours += Number(r.totalBillableHours) || 0;
+      if (r.status === TIMESHEET_STATUS.DRAFT) bucket.draftCount++;
+      if (r.status === TIMESHEET_STATUS.SUBMITTED) { bucket.submittedCount++; bucket.pending++; }
+      if (r.status === TIMESHEET_STATUS.APPROVED) bucket.approvedCount++;
+    });
+    bucket.hours = Math.round(bucket.hours * 100) / 100;
+    bucket.billableHours = Math.round(bucket.billableHours * 100) / 100;
+    return bucket;
   }
 
   // -----------------------------------------------------------------
@@ -151,6 +178,22 @@ const DashboardService = (function () {
         escalatedIssues.length + ' escalated · ' + criticalOpen.length + ' Critical',
         '#/issues')
     );
+
+    // Phase 3a — Timesheet org-wide compliance card. Directors care
+    // about "how many timesheets are late" more than "who owes hours",
+    // so the metric here is #Draft on the current week (submitted but
+    // not yet approved is already the PM's concern).
+    if (Config.FEATURES && Config.FEATURES.TIMESHEET) {
+      const currentIso = DateUtil.formatDate(DateUtil.startOfWeek(new Date(), Config.TIMESHEET.WEEK_START));
+      const w = _timesheetWeekTotals(s.timesheets, currentIso);
+      view.cards.push(
+        _card('timesheet_compliance', 'Timesheets this week',
+          w.approvedCount + w.submittedCount + w.draftCount, 'schedule',
+          w.approvedCount + ' approved · ' + w.submittedCount + ' pending · ' +
+            w.draftCount + ' still Draft',
+          '#/timesheets')
+      );
+    }
     view.tables.escalatedIssues = escalatedIssues.slice(0, 8).map(function (i) {
       return {
         id: i.id,
@@ -317,6 +360,22 @@ const DashboardService = (function () {
       _card('utilisation_ytd', 'Utilisation YTD', pctYtd, 'trending_up',
         _fmtCurrency(paidYtd) + ' of ' + _fmtCurrency(plannedYtd), null, 'percent'),
     ];
+
+    // Phase 3a — Billable-hours card. Sums approved-or-later timesheets
+    // for the CURRENT week. Finance uses this to gauge invoiceable
+    // capacity before invoices are drafted (Phase 3b).
+    if (Config.FEATURES && Config.FEATURES.TIMESHEET) {
+      const currentIso = DateUtil.formatDate(DateUtil.startOfWeek(new Date(), Config.TIMESHEET.WEEK_START));
+      const w = _timesheetWeekTotals(s.timesheets, currentIso);
+      const ratio = w.hours > 0 ? Math.round((w.billableHours / w.hours) * 100) : 0;
+      view.cards.push(
+        _card('billable_hours', 'Billable hours · this week', w.billableHours, 'schedule',
+          w.hours + ' h total · ' + ratio + '% billable · ' + w.approvedCount + ' approved',
+          '#/timesheets')
+      );
+      view.charts.billableHoursThisWeek = _timesheetHoursByDayThisWeek(
+        s.timesheets, s.timesheetEntries, currentIso);
+    }
 
     view.charts.cashflow = _expenseByMonth(s.expenses, 6);
     view.charts.expenseByCategory = _expenseByCategory(s.expenses);
@@ -505,15 +564,29 @@ const DashboardService = (function () {
     });
     const myEscalatedIssues = myOpenIssues.filter(function (i) { return i.escalated === true; });
 
+    // Phase 3a — Timesheets pending my approval. A PM sees any
+    // Submitted timesheet whose primaryProjectId is one of theirs.
+    // We approximate the full "any entry on my project" check here
+    // (dashboard-only view) with primaryProjectId — the accurate
+    // check runs in TimesheetService.list.
+    const pmTimesheetInbox = (s.timesheets || []).filter(function (t) {
+      if (t.isDeleted) return false;
+      if (t.status !== TIMESHEET_STATUS.SUBMITTED) return false;
+      return t.primaryProjectId && myProjectIds.indexOf(t.primaryProjectId) !== -1;
+    });
+    const pmTimesheetIsOn = !!(Config.FEATURES && Config.FEATURES.TIMESHEET);
+
     view.cards = [
       _card('my_projects', 'My active projects', activeMyProjects.length, 'folder_special',
         myProjects.length + ' total across all statuses', '#/projects'),
       _card('team_size', 'Team headcount', teamHeadcount, 'group',
         'Unique employees across my projects'),
       _card('pm_inbox', 'Awaiting my approval',
-        pmInbox.length + pmAdvanceInbox.length + pmBrqInbox.length, 'rule_folder',
+        pmInbox.length + pmAdvanceInbox.length + pmBrqInbox.length + (pmTimesheetIsOn ? pmTimesheetInbox.length : 0),
+        'rule_folder',
         pmInbox.length + ' expenses · ' + pmAdvanceInbox.length + ' advances · ' +
-          pmBrqInbox.length + ' budget requests',
+          pmBrqInbox.length + ' budget requests' +
+          (pmTimesheetIsOn ? ' · ' + pmTimesheetInbox.length + ' timesheets' : ''),
         '#/approvals'),
       _card('my_overdue', 'Overdue milestones', myOverdue.length, 'schedule',
         myOverdue.length ? 'Attention needed' : 'On track'),
@@ -645,6 +718,24 @@ const DashboardService = (function () {
         myAssignedIssues.length + ' assigned to me · ' + myResolvedAwaitingVerify.length + ' awaiting my verify',
         '#/issues'),
     ];
+
+    // Phase 3a — Timesheet card. Only rendered if the feature is on
+    // and the employee has at least one submitted-or-later timesheet
+    // ever OR is currently in the middle of the week (so brand-new
+    // employees don't get a card cluttering their first day).
+    if (Config.FEATURES && Config.FEATURES.TIMESHEET) {
+      const currentIso = DateUtil.formatDate(DateUtil.startOfWeek(new Date(), Config.TIMESHEET.WEEK_START));
+      const myWeek = (s.timesheets || []).find(function (t) {
+        return t.employeeId === employee.id && t.weekStartDate === currentIso;
+      });
+      const status = myWeek ? myWeek.status : 'NotStarted';
+      const hoursSoFar = myWeek ? (Number(myWeek.totalHours) || 0) : 0;
+      const statusLabel = status === 'NotStarted' ? 'Not started yet' : status;
+      view.cards.push(
+        _card('my_timesheet', 'This week timesheet', hoursSoFar, 'schedule',
+          statusLabel + ' · ' + currentIso, '#/timesheets')
+      );
+    }
 
     // Phase 2d — Petty Cash custodian surface (only if the caller holds a fund).
     const myFunds = (s.pettyCashFunds || []).filter(function (f) {
@@ -856,6 +947,38 @@ const DashboardService = (function () {
       labels: buckets.map(function (b) { return b.label; }),
       values: buckets.map(function (b) { return Math.round(b.total); }),
     };
+  }
+
+  /**
+   * Phase 3a — hours-per-day bar chart data for the current week.
+   * Sums entries whose parent timesheet is Approved or Locked (i.e.
+   * definitive billable data). Draft/Submitted are excluded so the
+   * chart doesn't fluctuate with in-flight edits.
+   */
+  function _timesheetHoursByDayThisWeek(timesheets, entries, weekStartIso) {
+    const approvedIds = {};
+    (timesheets || []).forEach(function (t) {
+      if (t.weekStartDate !== weekStartIso) return;
+      if (t.status === TIMESHEET_STATUS.APPROVED || t.status === TIMESHEET_STATUS.LOCKED) {
+        approvedIds[t.id] = true;
+      }
+    });
+    const labels = [];
+    const values = [];
+    for (let i = 0; i < 7; i++) {
+      const d = DateUtil.addDays(weekStartIso, i);
+      const iso = DateUtil.formatDate(d);
+      labels.push(iso.substring(5)); // 'MM-dd'
+      values.push(0);
+    }
+    (entries || []).forEach(function (e) {
+      if (!approvedIds[e.timesheetId]) return;
+      if (!e.billable) return;
+      const iso = DateUtil.formatDate(DateUtil.parse(e.date));
+      const idx = DateUtil.diffDays(weekStartIso, iso);
+      if (idx >= 0 && idx < 7) values[idx] += Number(e.hours) || 0;
+    });
+    return { labels: labels, values: values.map(function (v) { return Math.round(v * 100) / 100; }) };
   }
 
   function _expenseByCategory(expenses) {

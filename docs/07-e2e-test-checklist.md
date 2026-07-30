@@ -928,6 +928,107 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 
 ---
 
+## 7K. Timesheet & billable hours (Phase 3a)
+
+### 7K.1 Migration
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7K.1.1 | Fresh install (`runInstall()`) | `Timesheets` + `TimesheetEntries` sheets are created with the columns from `SCHEMA` (§3.4.17h / §3.4.17i) plus the standard audit columns |
+| 7K.1.2 | Upgrading an existing workspace (`migrateAll()` or `migrateTimesheet()`) | Both sheets are created idempotently; running again is a no-op |
+| 7K.1.3 | `Config.FEATURES.TIMESHEET` OFF | Sidebar `#/timesheets` link is hidden; server RPCs (`timesheet.*`) throw `Timesheet feature is disabled.` |
+| 7K.1.4 | Toggle feature ON without a migration | If sheets don't exist yet, first save fails cleanly (repository throws sheet-not-found) — run `migrateTimesheet()` and retry |
+
+### 7K.2 Employee — Draft / Save / Submit
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7K.2.1 | Login as Employee → sidebar → Timesheets → "My current week" | Weekly grid opens with 7 day columns headed by short-day label + date; one empty project row; Total = 0 |
+| 7K.2.2 | Pick a project on the first row + enter 4 hours on Monday | Row total → 4, Day-total row → 4, Total card → 4, Billable card → 4 (billable defaults on) |
+| 7K.2.3 | Add row → different project → 4 hours on Tuesday | Both rows visible; totals recompute |
+| 7K.2.4 | Try to enter 25 hours on any day | Save is refused with "Total hours on YYYY-MM-DD (25) exceed the daily cap of 24" |
+| 7K.2.5 | Enter 4.10 hours | Save is refused with "Hours must be a multiple of 0.25" |
+| 7K.2.6 | Click Save draft | Toast "Saved."; URL becomes `#/timesheets/<id>`; status badge stays Draft |
+| 7K.2.7 | Reload the page → same URL | Grid is restored from the server; totals match |
+| 7K.2.8 | Click Submit for approval | Toast "Submitted for approval."; status badge → Submitted; Save / Submit / Delete buttons hidden |
+| 7K.2.9 | List view now shows the row with Submitted badge | Metric card "This week · submitted" += 1 |
+
+### 7K.3 Employee — Edit gates
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7K.3.1 | Open a Submitted week | Grid inputs are disabled; "Add project row" is disabled |
+| 7K.3.2 | Try `timesheet.upsertWeek` on a Submitted week from the console | Throws `StateTransitionError` — "Cannot transition Submitted to edit." |
+| 7K.3.3 | Open an Approved week | Grid inputs are disabled; only the "Save" button is absent (or disabled) |
+| 7K.3.4 | Open a Locked week | No action buttons rendered; grid is read-only |
+
+### 7K.4 PM — Approve / Reject
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7K.4.1 | Login as PM who owns Project X; Employee submitted a week with Project X entries | List view → filter "Awaiting my approval" → row appears |
+| 7K.4.2 | Sidebar Approvals badge count includes the timesheet | Number matches |
+| 7K.4.3 | Approval Inbox → filter "Timesheets" → the row is present with "12.5 h" amount cell | Approve inline button works |
+| 7K.4.4 | Approve from the detail view | Status → Approved; employee gets an in-app notification and email |
+| 7K.4.5 | Reject from the detail view with reason "Please split the Wed hours between projects" | Status → Rejected; employee sees a red banner "Rejected — please revise: …" on next open |
+| 7K.4.6 | PM tries to approve another employee's timesheet whose entries touch NO PM-managed project | RPC throws `You cannot approve this timesheet.` (403) |
+
+### 7K.5 OM / Admin — Approve / Lock
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7K.5.1 | Login as OM; open any Submitted timesheet | Approve / Reject buttons are visible regardless of which projects the entries touch |
+| 7K.5.2 | Open an Approved timesheet | "Lock" button visible; click → status → Locked; employee gets the "Timesheet locked" notification |
+| 7K.5.3 | Open the Locked timesheet | "Unlock" button visible for OM; regular Employee sees no editing controls |
+| 7K.5.4 | Unlock → Approved | Status transitions back; audit log records both CLOSE (lock) and REOPEN (unlock) rows on module `timesheet` |
+| 7K.5.5 | `timesheet.lock` with `ids: [id1, id2, badId, alreadyLockedId]` | `results[]` returns per-id status: `ok:true`, `ok:true`, `ok:false, error:'not-found'`, `ok:false, error:'invalid-state', status:'Locked'` |
+
+### 7K.6 Finance — Read + billable-hours dashboard
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7K.6.1 | Login as Finance; open Dashboard | New "Billable hours · this week" card shows the sum from Approved-or-Locked timesheets |
+| 7K.6.2 | Chart `billableHoursThisWeek` renders per-day bars (Mon..Sun) | Values match the sum of `entries.billable * hours` for Approved/Locked rows |
+| 7K.6.3 | Finance cannot approve / reject a timesheet | Detail view hides those buttons |
+
+### 7K.7 Director — Compliance card
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7K.7.1 | Login as Director; open Dashboard | "Timesheets this week" card shows Draft / Submitted / Approved counts |
+| 7K.7.2 | Director cannot approve or edit | Only Read access; RPCs return 403 on attempts |
+
+### 7K.8 Weekly reminder
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7K.8.1 | Simulate Friday 15:00 with `TimesheetService.runWeeklyReminderSweep()` while employees have Draft rows | Each employee with a Draft week receives a `TIMESHEET_WEEKLY_REMINDER` notification |
+| 7K.8.2 | Run on any other day / time | Sweep no-ops (`skipped++`) |
+| 7K.8.3 | `Config.TIMESHEET.REMINDER_ENABLED = false` | Sweep no-ops even on Friday |
+
+### 7K.9 Auto-lock
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7K.9.1 | `Config.TIMESHEET.AUTO_LOCK_AFTER_DAYS = 0` (default) | `runAutoLockSweep()` no-ops |
+| 7K.9.2 | Set to 14 → run against a workspace with Approved timesheets whose `weekEndDate` was > 14 days ago | Rows transition to Locked; `lockedBy = 'system'`; audit log records CLOSE with `reason: 'auto-lock'` |
+
+### 7K.10 Feature flag
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7K.10.1 | `Config.FEATURES.TIMESHEET = false` | Sidebar entry hidden (via `data-feature="TIMESHEET"`); Approval-inbox filter chip hidden; RPC calls throw the disabled error |
+| 7K.10.2 | Approval Inbox aggregator | Skips timesheet fanout when flag is off; other kinds still work |
+
+### 7K.11 Notifications
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7K.11.1 | Preferences → Timesheet category | Toggle in-app + email; both default ON |
+| 7K.11.2 | Turn email off, submit a new week | Approvers still see the bell notification; no email is sent to them for TIMESHEET_SUBMITTED |
+
+---
+
 ## 8. Approval Inbox
 
 | # | Step | ✅ Expected |

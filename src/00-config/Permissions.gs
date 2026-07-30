@@ -12,7 +12,8 @@
  *   approve.pm | approve.finance | approve.director | markPaid | cancel |
  *   export | history.read | employee | client | project | budget |
  *   expense | pettyCash (import.<resource>) |
- *   sync | configure (calendar.<action>)
+ *   sync | configure (calendar.<action>) |
+ *   submit | approve | reject | lock | unlock (timesheet.<action>)
  *
  * Note on `expense.approve`:
  *   Phase 1e-β1 ships single-step approval — any user with `expense.approve`
@@ -77,6 +78,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'savedFilter', action: 'delete', scope: 'own' },
     { resource: 'import', action: 'history.read', scope: 'all' },
     { resource: 'calendar', action: 'read', scope: 'all' },
+    { resource: 'timesheet', action: 'read', scope: 'all' },
   ],
 
   FINANCE: [
@@ -136,6 +138,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'import', action: 'pettyCash', scope: 'all' },
     { resource: 'import', action: 'history.read', scope: 'all' },
     { resource: 'calendar', action: 'read', scope: 'all' },
+    { resource: 'timesheet', action: 'read', scope: 'all' },
   ],
 
   PM: [
@@ -196,6 +199,12 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'import', action: 'history.read', scope: 'own' },
     { resource: 'calendar', action: 'read', scope: 'own' },
     { resource: 'calendar', action: 'sync', scope: 'own' },
+    { resource: 'timesheet', action: 'read', scope: 'team' },
+    { resource: 'timesheet', action: 'create', scope: 'own' },
+    { resource: 'timesheet', action: 'update', scope: 'own' },
+    { resource: 'timesheet', action: 'submit', scope: 'own' },
+    { resource: 'timesheet', action: 'approve', scope: 'team' },
+    { resource: 'timesheet', action: 'reject', scope: 'team' },
   ],
 
   OM: [
@@ -253,6 +262,14 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'import', action: 'history.read', scope: 'all' },
     { resource: 'calendar', action: 'read', scope: 'all' },
     { resource: 'calendar', action: 'sync', scope: 'all' },
+    { resource: 'timesheet', action: 'read', scope: 'all' },
+    { resource: 'timesheet', action: 'create', scope: 'own' },
+    { resource: 'timesheet', action: 'update', scope: 'own' },
+    { resource: 'timesheet', action: 'submit', scope: 'own' },
+    { resource: 'timesheet', action: 'approve', scope: 'all' },
+    { resource: 'timesheet', action: 'reject', scope: 'all' },
+    { resource: 'timesheet', action: 'lock', scope: 'all' },
+    { resource: 'timesheet', action: 'unlock', scope: 'all' },
   ],
 
   SUPERVISOR: [
@@ -286,6 +303,10 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'savedFilter', action: 'delete', scope: 'own' },
     { resource: 'import', action: 'history.read', scope: 'own' },
     { resource: 'calendar', action: 'read', scope: 'team' },
+    { resource: 'timesheet', action: 'read', scope: 'team' },
+    { resource: 'timesheet', action: 'create', scope: 'own' },
+    { resource: 'timesheet', action: 'update', scope: 'own' },
+    { resource: 'timesheet', action: 'submit', scope: 'own' },
   ],
 
   EMPLOYEE: [
@@ -318,6 +339,10 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'savedFilter', action: 'delete', scope: 'own' },
     { resource: 'import', action: 'history.read', scope: 'own' },
     { resource: 'calendar', action: 'read', scope: 'own' },
+    { resource: 'timesheet', action: 'read', scope: 'own' },
+    { resource: 'timesheet', action: 'create', scope: 'own' },
+    { resource: 'timesheet', action: 'update', scope: 'own' },
+    { resource: 'timesheet', action: 'submit', scope: 'own' },
   ],
 });
 

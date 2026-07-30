@@ -636,12 +636,75 @@ Retention: never — map rows are cheap and form the audit trail.
 
 **Related column on `Projects`**: `syncCalendar` (boolean, defaults to true). Setting this to `false` opts the project (and all its milestones) out of sync. Existing map rows are switched to `Skipped` and their calendar events deleted on the next mutation or on manual resync.
 
+#### 3.4.17h `Timesheets` (Phase 3a)
+
+Weekly timesheet header. One row per (employeeId × weekStartDate). Every write recomputes `totalHours` and `totalBillableHours` from the entry rows below — do NOT edit them by hand.
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `TS_*` |
+| number | string | Unique, `TS-YYYY-Wnn-####` |
+| employeeId | string | FK → Employees.id |
+| weekStartDate | date | Always a Monday (ISO week convention, `Config.TIMESHEET.WEEK_START`) |
+| weekEndDate | date | Derived; always weekStartDate + 6 |
+| weekLabel | string | ISO week label, e.g. `2026-W31` |
+| status | enum | `Draft` \| `Submitted` \| `Approved` \| `Rejected` \| `Locked` |
+| totalHours | number | Recomputed from entries every write |
+| totalBillableHours | number | Recomputed from entries every write |
+| notes | text | Optional weekly note (≤ 2000 chars) |
+| primaryProjectId | string | FK → Projects.id (nullable). Auto-set to the project with the most hours in the week; used for PM approver routing |
+| submittedAt | datetime | Set on `submit` |
+| submittedBy | string | FK → Users.id |
+| approvedAt | datetime | Set on `approve` |
+| approvedBy | string | FK → Users.id |
+| rejectedAt | datetime | Set on `reject` (cleared on next submit) |
+| rejectedBy | string | FK → Users.id |
+| rejectionReason | text | Required on reject, ≤ 500 chars |
+| lockedAt | datetime | Set on `lock` (batch, OM/Admin only) |
+| lockedBy | string | FK → Users.id (may be `'system'` when the auto-lock sweep is enabled) |
+| createdAt / createdBy / updatedAt / updatedBy / isDeleted | (audit columns) | |
+
+Invariants:
+- `weekStartDate` matches `Config.TIMESHEET.WEEK_START` (default Monday). Server-normalised on every upsert.
+- `weekEndDate = weekStartDate + 6 days`.
+- `status` transitions follow the state machine documented in §12.11.a and `04-architecture-and-api`. Approve / Reject only fire from `Submitted`; Lock only from `Approved`.
+
+Retention: never — timesheets are part of the operational record.
+
+**Related sheet**: `TimesheetEntries` (one-to-many by `timesheetId`).
+
+#### 3.4.17i `TimesheetEntries` (Phase 3a)
+
+Per-day, per-project line items. `employeeId` is denormalised so scope filters can hit this sheet directly. Writes are always full-replace per timesheet (i.e. `TimesheetService.upsertWeek` deletes every existing entry for the timesheet then re-inserts) — this keeps the client-side model as "send the whole grid" without a diff protocol.
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `TSE_*` |
+| timesheetId | string | FK → Timesheets.id (parent) |
+| employeeId | string | FK → Employees.id (denormalised for scope filters) |
+| date | date | Must fall within [weekStartDate, weekEndDate] of the parent |
+| projectId | string | FK → Projects.id (nullable when `Config.TIMESHEET.ALLOW_INTERNAL_HOURS` is true) |
+| milestoneId | string | FK → ProjectMilestones.id (nullable) |
+| hours | number | > 0, ≤ `Config.TIMESHEET.MAX_HOURS_PER_DAY`, integer multiple of `HOURS_STEP` (default 0.25) |
+| billable | boolean | Default from `Config.TIMESHEET.DEFAULT_BILLABLE` (true) |
+| description | text | Optional (≤ 500 chars) |
+| createdAt / createdBy / updatedAt / updatedBy / isDeleted | (audit columns) | |
+
+Invariants:
+- Sum of hours per (timesheetId, date) is ≤ `Config.TIMESHEET.MAX_HOURS_PER_DAY`. Enforced by `TimesheetValidator.validateEntries` — service will refuse the save.
+- Multiple rows per (day, project) are allowed — same project, different milestones or billable flags coexist. The dashboard rollups treat them as siblings.
+- Zero-hour rows are refused. The client is expected to drop empty cells before sending.
+
+Retention: mirrors the parent — never auto-purged.
+
+**Related enum**: `TIMESHEET_STATUS` (`Draft` / `Submitted` / `Approved` / `Rejected` / `Locked`). **Related Config**: `Config.TIMESHEET` block (see §12.11.a). **Feature flag**: `Config.FEATURES.TIMESHEET`.
+
 #### 3.4.18 `Notifications`
 | Column | Type | Constraint |
 |---|---|---|
 | id | string | PK, `NTF_*` |
 | userId | string | FK → Users.id (recipient) |
-| category | enum | Assignment, Approval, Milestone, Budget, CashAdvance, Issue, PettyCash, BudgetRequest, System |
+| category | enum | Assignment, Approval, Milestone, Budget, CashAdvance, Issue, PettyCash, BudgetRequest, Timesheet, System |
 | title | string | |
 | body | text | |
 | link | string | in-app deep link |

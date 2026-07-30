@@ -852,7 +852,7 @@ Deliverables:
 
 ### 12.11 Phase 3 — Future (On Demand)
 
-- Timesheet & billable hours
+- ✅ Timesheet & billable hours (Phase 3a — DONE, see §12.11.a)
 - Client-facing portal
 - Invoice generation
 - Looker Studio dashboard
@@ -862,6 +862,98 @@ Deliverables:
 - PWA mobile
 - SSO Google OAuth
 - 2FA
+
+#### 12.11.a Phase 3a — Timesheet & billable hours ✅ DONE
+
+Employees log weekly hours by project + milestone; PMs / OMs approve
+so the org finally has a source of truth for actual-vs-billable capacity
+(and a natural feed for the future Invoicing phase).
+
+Deliverables:
+- **New sheets**: `Timesheets` (weekly header, one row per employee × week) and
+  `TimesheetEntries` (per-day, per-project rows). `Timesheets.status` uses
+  `TIMESHEET_STATUS` (`Draft` / `Submitted` / `Approved` / `Rejected` / `Locked`).
+  Totals (`totalHours`, `totalBillableHours`) are recomputed server-side on
+  every save so they can't drift. `primaryProjectId` is auto-set to the
+  project with the most hours for that week and drives PM-scope filtering.
+- **State machine**: `Draft` → `Submitted` (employee) → `Approved` / `Rejected`
+  (PM or OM) → `Locked` (OM / Admin, batch month-end close). Rejections carry
+  a reason and return the row to Draft-editable. `Locked` freezes edits and
+  can only be reversed by an OM / Admin `unlock`.
+- **Approver semantics**: OM / Admin can approve or reject any submitted
+  timesheet (scope `all`). A PM can approve or reject any timesheet whose
+  entries touch a project on which they hold an active
+  `ASSIGNMENT_ROLE.PROJECT_MANAGER` assignment. Timesheets with no project
+  entries at all (internal-only weeks) can only be actioned by scope-`all`
+  approvers.
+- **RBAC**: `timesheet` resource added to all 7 role blocks in
+  `PERMISSION_MATRIX`. ADMIN inherits `*` / `*` / `all`; DIRECTOR & FINANCE
+  get `read.all` (Finance needs it for the future invoicing pipeline); OM
+  gets full org-wide CRUD + `approve.all` + `lock.all`; PM gets `read.team`
+  + `create/update/submit.own` + `approve.team`; SUPERVISOR gets
+  `read.team` + `create/update/submit.own`; EMPLOYEE gets `read.own`
+  + `create/update/submit.own`.
+- **Service** (`TimesheetService`): `upsertWeek` (create-or-full-replace
+  entries), `submit`, `approve`, `reject`, `lock`, `unlock`, `list`, `get`,
+  `myCurrentWeek` (returns an existing header or a virtual draft so the
+  client can render an empty grid), `stats` (dashboard rollup), plus two
+  sweeps `runWeeklyReminderSweep` and `runAutoLockSweep`. Every write goes
+  through `LockHelper.withLock` and is audit-logged.
+- **RPC surface** (`TimesheetController`, `auth`-gated): `timesheet.list`,
+  `timesheet.get`, `timesheet.myCurrentWeek`, `timesheet.upsertWeek`,
+  `timesheet.submit`, `timesheet.approve`, `timesheet.reject`,
+  `timesheet.lock`, `timesheet.unlock`, `timesheet.stats`,
+  `timesheet.runWeeklyReminder` (scope `all` only), `timesheet.runAutoLock`
+  (scope `all` only).
+- **Approval Inbox**: `approval.inbox` now aggregates timesheets alongside
+  expenses / budgets / cash advances. Rows are shaped with
+  `currency: 'h'` so the inbox can render "12.5 h" instead of a currency
+  amount. The sidebar approval-badge automatically picks them up.
+- **Notifications**: new `NOTIFICATION_CATEGORY.TIMESHEET` + five types
+  (`TIMESHEET_SUBMITTED`, `TIMESHEET_APPROVED`, `TIMESHEET_REJECTED`,
+  `TIMESHEET_LOCKED`, `TIMESHEET_WEEKLY_REMINDER`). Recipients are always
+  resolved by `TimesheetService` (PMs of touched projects + OM fallback on
+  submit; the employee on approve / reject / lock; drafters on the Friday
+  nag). `UserPreferencesService.DEFAULTS` gets the new category with
+  in-app AND email defaulting to on.
+- **Reminders**: `ReminderService.runDailyReminders` now calls
+  `TimesheetService.runWeeklyReminderSweep` (guards on
+  `Config.TIMESHEET.REMINDER_DAY` + `REMINDER_HOUR`) and
+  `runAutoLockSweep` (guards on `AUTO_LOCK_AFTER_DAYS`, 0 = off) so no new
+  trigger is needed — the existing 07:00 daily trigger handles both.
+- **Dashboards**:
+  - Employee: "This week timesheet" card (hours so far + status).
+  - PM: pending-timesheet count merged into the "Awaiting my approval"
+    card so PMs see one number for everything.
+  - Finance: "Billable hours · this week" card + a bar chart
+    `view.charts.billableHoursThisWeek` (approved-billable hours per day).
+  - Director: "Timesheets this week" compliance card (draft /
+    submitted / approved counts).
+- **UI** (`src/ui/modules/timesheet/`): new `#/timesheets` list view with
+  quick-metric cards, status + week filters, inline Submit button per
+  Draft/Rejected row, and a "My current week" button that opens a
+  virtual-draft weekly grid. The detail route
+  `#/timesheets/<id | new>` renders a full weekly grid: 7-day columns ×
+  N-project rows with 0.25-step hour inputs, billable toggle per row,
+  add / delete row buttons, day-total tally in the footer, rejection
+  reason banner, and status-aware action buttons (Save / Submit,
+  Approve / Reject for approvers, Lock / Unlock for OM / Admin).
+- **Config**: new `Config.TIMESHEET` block — `WEEK_START` (1 = Monday),
+  `MAX_HOURS_PER_DAY` (24), `HOURS_STEP` (0.25),
+  `SUBMISSION_DEADLINE_DAY` (5 = Friday), `REMINDER_DAY` / `REMINDER_HOUR`
+  (Fri 15:00), `REMINDER_ENABLED` (true), `DEFAULT_BILLABLE` (true),
+  `ALLOW_INTERNAL_HOURS` (true), `AUTO_LOCK_AFTER_DAYS` (0 = disabled).
+- **Feature flag**: `Config.FEATURES.TIMESHEET` set to `true`. Sidebar
+  entry, dashboard cards, and approval-inbox filter all carry
+  `data-feature="TIMESHEET"` so the module can be gated off in a single
+  config flip.
+- **Migration**: idempotent `migrateTimesheet()` creates both sheets and
+  is wired into `migrateAll()`. `DateUtil` gained `startOfWeek`,
+  `endOfWeek`, and `dayOfWeek` helpers.
+- **Docs**: this section, `02-db-design` (both sheet schemas),
+  `04-architecture-and-api` (service + RPC + state machine),
+  `05-security` (RBAC + audit + lock semantics), `07-e2e` §7K test
+  checklist, `09-user-manual` sections for every role.
 
 ### 12.12 Testing Strategy
 

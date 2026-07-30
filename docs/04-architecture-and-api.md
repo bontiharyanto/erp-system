@@ -485,6 +485,46 @@ Bootstrap-native components (`.card`, `.table`, `.modal`, `.form-*`, `.btn`, `.a
 
 A `@media print` block forces the light palette regardless of the runtime theme (dark PDFs are unreadable) and hides shell chrome (sidebar, navbar, toasts, page loader, theme toggle, button rows, modal footers, elements with `.no-print`).
 
+**Timesheet (Phase 3a)**
+| Action | Payload |
+|---|---|
+| `timesheet.list` | `{status?, employeeId?, weekStartDate?, mine?, awaitingMe?}` — scope-filtered (`own` for employees, `team` for PMs based on project-manager assignments, `all` for OM / Admin / Director / Finance). `awaitingMe` narrows to Submitted rows the caller can approve |
+| `timesheet.get` | `{id}` — full header + entries + employee display fields |
+| `timesheet.myCurrentWeek` | `{weekStartDate?}` — returns the existing header for the caller's current week (or the given week when passed a Monday ISO), or a virtual Draft (empty entries) if none exists yet. Never persists |
+| `timesheet.upsertWeek` | `{id?, employeeId?, weekStartDate, notes?, entries: [{date, projectId?, milestoneId?, hours, billable?, description?}]}` — create-or-full-replace. Employees may only touch their own week; scope-`all` callers can edit anyone's. Any edit resets a previously Rejected week back to Draft |
+| `timesheet.submit` | `{id}` — Draft/Rejected → Submitted; notifies every active PM of every project referenced in the entries plus all OM users as fallback |
+| `timesheet.approve` | `{id}` — Submitted → Approved; PM must be the active PM of at least one project touched by the entries, or the caller must have scope `all` |
+| `timesheet.reject` | `{id, reason}` — Submitted → Rejected; reason ≤ 500 chars |
+| `timesheet.lock` | `{ids: [id, ...]}` — Approved → Locked; scope `all` only. Bulk-tolerant: returns a per-id `results[]` with `{id, ok, error?, status?}` |
+| `timesheet.unlock` | `{ids: [id, ...]}` — Locked → Approved; scope `all` only |
+| `timesheet.stats` | `{}` — current-vs-previous week rollup used by the module list-view metrics + dashboards |
+| `timesheet.runWeeklyReminder` | `{}` — scope `all` only. Ad-hoc trigger for the Friday-nag sweep; normally invoked from `runDailyReminders` |
+| `timesheet.runAutoLock` | `{}` — scope `all` only. Ad-hoc trigger for the auto-lock sweep; guards on `Config.TIMESHEET.AUTO_LOCK_AFTER_DAYS` |
+
+State machine:
+
+```
+Draft ─────────► Submitted ──► Approved ──► Locked
+   ▲                │
+   └──────── Rejected  (with reason; edit returns to Draft)
+```
+
+Design notes:
+
+- **Approver semantics** — timesheets don't run through `ApprovalService`'s multi-step chain. There's a single approval step routed to "any PM of any project touched by the week's entries, OR any OM/Admin". A user with `timesheet.approve` scope `all` can always act. `TimesheetService._canAct(record, 'approve', ctx)` is the single source of truth for the guard.
+- **Employee week resolution** — `TimesheetService._selfEmployee(ctx)` looks up the caller's linked employee record via `ctx.employeeId`. Users without a linked employee cannot open a timesheet. Admins with no employee link can still approve on behalf of others because of scope `all`.
+- **`weekStartDate` normalisation** — the server calls `DateUtil.startOfWeek(iso, Config.TIMESHEET.WEEK_START)` on every upsert so a caller passing "any day in the week" gets folded to the correct Monday. `TimesheetValidator.validateUpsertWeek` refuses non-Monday inputs before service logic runs to give a clean error message.
+- **Full-replace entries** — the writer path deletes every existing entry for the timesheet and re-inserts. This trades a few extra writes per save for a dead-simple client contract (just PUT the whole grid). Because a week has ≤ 7 × ~5 entries in practice, the tradeoff is fine.
+- **Approval Inbox integration** — `ApprovalController` fans out to `TimesheetService.list({ awaitingMe: true })` alongside expenses / budgets / cash advances. Timesheet rows carry `currency: 'h'` as a hint so the inbox UI renders "12.5 h" instead of a currency amount. `currentStepRole` is hard-coded to `'PM'` and `totalSteps` = 1 because the single-approval model has no chain.
+- **Notifications** — new `NOTIFICATION_CATEGORY.TIMESHEET` (default in-app + email on for all roles). Emitters:
+  - `emitTimesheetSubmitted(record, recipientUserIds, ctx)` — to PMs of touched projects + OM.
+  - `emitTimesheetApproved(record, recipientUserIds, ctx)` — to the employee.
+  - `emitTimesheetRejected(record, recipientUserIds, ctx, reason)` — to the employee.
+  - `emitTimesheetLocked(record, recipientUserIds, ctx)` — to the employee (audit-style FYI).
+  - `emitTimesheetReminder(record, recipientUserIds)` — Friday nag, fired by `runWeeklyReminderSweep`.
+- **Reminders + auto-lock** — `TimesheetService.runWeeklyReminderSweep(bucket)` guards internally on `Config.TIMESHEET.REMINDER_DAY` / `REMINDER_HOUR`; `TimesheetService.runAutoLockSweep(bucket)` guards on `AUTO_LOCK_AFTER_DAYS` (0 disables). Both are called from `ReminderService.runDailyReminders` so no new trigger is needed — the existing 07:00 daily trigger picks them up. The Friday-15:00 timing means the daily 07:00 run misses the nag; the nag only fires on manual invocation from the ad-hoc RPCs unless orgs move the trigger later or invoke via the UI on Friday.
+- **Feature flag** — `Config.FEATURES.TIMESHEET`. Sidebar entry, dashboard cards, and approval-inbox filter all carry `data-feature="TIMESHEET"`.
+
 **Dashboard**
 | Action | Payload |
 |---|---|

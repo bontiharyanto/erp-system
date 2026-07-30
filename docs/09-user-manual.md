@@ -272,6 +272,71 @@ on their next `auth.me` refresh (usually the next page reload).
 uses the light palette, regardless of the on-screen theme, so reports
 and receipts remain legible on paper.
 
+### 2.10 Timesheets (Phase 3a)
+
+Employees log weekly hours by project + milestone. PMs / OMs approve
+so the org has a source of truth for actual-vs-billable capacity.
+
+**Feature flag.** `Config.FEATURES.TIMESHEET` — on by default in Phase 3a.
+Set to `false` to hide the sidebar entry, the "Appearance"-style
+compliance card on the Director dashboard, and the "Timesheets" chip
+on the Approval Inbox. Server-side RPCs also refuse writes when the
+flag is off (`ValidationError('Timesheet feature is disabled.')`) so a
+rogue client cannot bypass the UI.
+
+**Migration.** `migrateTimesheet()` creates both sheets idempotently
+and is wired into `migrateAll()`. Existing installs upgrade with a
+single run.
+
+**Configuration.** `Config.TIMESHEET`:
+- `WEEK_START: 1` — Monday. The client sends any day and the server
+  normalises to the Monday of that week; changing this to 0 (Sunday)
+  is possible but requires re-tuning client labels.
+- `MAX_HOURS_PER_DAY: 24` — global cap on the sum of hours per day
+  across all entries. Refused server-side.
+- `HOURS_STEP: 0.25` — the grid step. Any non-multiple is refused.
+- `SUBMISSION_DEADLINE_DAY: 5` — day-of-week (0=Sun..6=Sat) after
+  which a Draft is considered "late". Only used to colour the
+  compliance card; late submissions are still allowed.
+- `REMINDER_DAY: 5`, `REMINDER_HOUR: 15`, `REMINDER_ENABLED: true` —
+  when the Friday-EOD nag runs. The nag fires from the same 07:00
+  daily trigger via `TimesheetService.runWeeklyReminderSweep`, which
+  guards on day + hour internally. To move the timing, either flip
+  the config or install a second trigger for the ad-hoc RPC
+  `timesheet.runWeeklyReminder`.
+- `DEFAULT_BILLABLE: true` — new entries default their billable flag
+  to on.
+- `ALLOW_INTERNAL_HOURS: true` — permits entries with a blank
+  `projectId` (recorded as internal / overhead). Flip to `false` to
+  refuse them.
+- `AUTO_LOCK_AFTER_DAYS: 0` — 0 disables. Set to e.g. `14` to have
+  the daily sweep auto-Lock every Approved timesheet whose
+  `weekEndDate` is ≥ 14 days ago. The auto-locker records itself as
+  `lockedBy: 'system'` and audit-logs `AUDIT_ACTION.CLOSE` with
+  `reason: 'auto-lock'`.
+
+**RBAC seed.** Re-run `OnInstall.seedPermissions()` (or its
+equivalent) after upgrading — the matrix picks up new `timesheet`
+grants across all seven roles but the runtime reads from the
+Permissions sheet, so a re-seed is what actually applies them.
+
+**Notifications.** Users get a new `Timesheet` category in
+Preferences → Notifications. Defaults: in-app + email both on for
+every role.
+
+**Auditing.** Every state transition writes an `AuditLogs` row on
+module `timesheet` with the old and new status. Approvals write
+`APPROVE`, rejections write `REJECT`, locks write `CLOSE`, unlocks
+write `REOPEN`. The auto-locker's rows carry `userId: 'system'`.
+
+**Common tickets.**
+- **"I can see the sidebar entry but every page throws Timesheet feature disabled"** — Flag is off. Flip `Config.FEATURES.TIMESHEET = true`.
+- **"The sheets aren't there yet"** — Run `migrateTimesheet()`.
+- **"My PM can't approve a submitted timesheet"** — The employee's
+  entries don't touch any project the PM manages. Confirm the PM
+  has an active `ASSIGNMENT_ROLE.PROJECT_MANAGER` assignment on
+  ≥ one project in the entries, or approve via OM.
+
 ---
 
 ## 3. Director manual
@@ -469,6 +534,21 @@ so any browser you sign in from picks up the same theme.
 Printing and PDF exports (Reports → Export PDF) always use the light
 palette — dark PDFs are unreadable — so you don't need to switch
 back before generating a board deck.
+
+### 3.13 Timesheets (Phase 3a)
+
+The dashboard shows a **"Timesheets this week"** compliance card with
+three numbers — Draft, Submitted, Approved. A high Draft count near
+end-of-week means employees haven't submitted yet; a high Submitted
+count means PMs are behind on approvals.
+
+You have read-only access to the Timesheet module (`#/timesheets`)
+in case you want to inspect who is behind. You can filter by status,
+week, or employee. You cannot approve, reject, or lock — those are
+OM / PM / Admin actions.
+
+Payroll cadence is unaffected by this module; timesheets are for
+capacity planning and (in a future phase) invoicing.
 
 ---
 
@@ -726,6 +806,31 @@ you have on screen.
 If you find any specific screen uncomfortable to read in dark mode
 (bad contrast, illegible badges), tell Admin — the palette can be
 tuned in a future release.
+
+### 4.15 Timesheets (Phase 3a)
+
+You're one of the two roles that approves timesheets (OM is the
+other). Sidebar → Timesheets to see the list; filter "Awaiting my
+approval" to see only rows on your plate.
+
+**Who can you approve?**  Any submitted timesheet where at least one
+entry touches a project on which you're the active Project Manager.
+A week with only internal-hours or with entries on projects you
+don't manage can only be approved by OM / Admin.
+
+**Approving.** Open the week → review the grid → click Approve.
+The employee gets notified and the row moves to Approved. You
+cannot edit hours; if a week looks wrong, click Reject and give
+a clear reason — the employee sees your reason verbatim and revises.
+
+**Where else the pending count shows.**
+- Sidebar Approvals badge — merged count across all inbox types.
+- Dashboard → "Awaiting my approval" card — one number for
+  expenses + advances + budget requests + timesheets.
+- Approval Inbox → filter "Timesheets" for just the timesheet rows.
+
+Approving is a one-click action; the state machine refuses double
+approvals if two PMs race for the same row.
 
 ---
 
@@ -1115,6 +1220,26 @@ theme, so exported PDFs for external auditors always look the same.
 That's `@media print` overriding the runtime theme; nothing you need
 to configure.
 
+### 5.15 Timesheets (Phase 3a)
+
+You have **read access** to every timesheet in the org. Sidebar →
+Timesheets. Use filters to narrow by employee, week, or status.
+
+You do NOT approve or reject timesheets — that's PM / OM. Your
+purpose in this module is capacity planning + invoicing prep:
+
+- **Dashboard → "Billable hours · this week"** — sum of Approved
+  or Locked timesheets' billable hours for the current Monday.
+- **Dashboard → "Billable hours" chart** — per-day bar chart across
+  the current week. Numbers are Approved-only so they don't shift
+  as new submissions come in.
+- When invoicing goes live (Phase 3b), billable-timesheet hours
+  will be the primary driver for time-based line items.
+
+If a project's billable hours look wrong, ask the PM to review the
+approved timesheets for that week — you can't unlock or edit
+retroactively.
+
 ---
 
 ## 6. Employee manual
@@ -1454,6 +1579,60 @@ light before printing.
 body text and muted labels. If you find any surface uncomfortable to
 read, tell your PM or OM so we can adjust the palette in a future
 release.
+
+### 6.14 Timesheets (Phase 3a)
+
+Log your weekly hours by project + milestone. Your PM (or OM)
+approves. Approved hours feed capacity planning and — once
+invoicing goes live — client billing.
+
+**Weekly rhythm.**
+1. Sidebar → **Timesheets** → click **"My current week"** to open
+   the weekly grid for Monday-to-Sunday.
+2. For each project you worked on, add a row with the project
+   (and optional milestone), then enter hours per day. Rows can
+   be duplicated per milestone if you split time within one
+   project. Internal / overhead work uses the "Internal" project
+   option.
+3. Untick the **Billable** checkbox for admin work, internal
+   meetings, or anything you shouldn't bill a client for. The
+   default is Billable-on for external projects.
+4. Click **Save draft** any time — as often as you like.
+5. Click **Submit for approval** before end-of-day Friday. Your
+   PM (or OM if no project entries) gets notified.
+6. If your PM rejects, you'll see a red banner with the reason.
+   Edit the grid and re-submit. The state machine resets to
+   Draft automatically when you edit a Rejected week.
+
+**Rules the server enforces.**
+- Hours in 0.25-step increments (15-minute grid).
+- Max 24 hours per day across all entries. The day-total row
+  turns red if you exceed it and Save refuses.
+- Weeks must start on Monday. The client hides the switcher on
+  saved weeks so you can't accidentally scramble a submitted grid.
+- Empty timesheets can't be submitted — add at least one entry.
+
+**Friday nag.** If it's Friday 15:00 and your timesheet is still in
+Draft, you'll get an in-app + email reminder. Turn the email off
+under Preferences → Notifications → **Timesheets** if you don't
+want the extra channel — the in-app bell keeps working.
+
+**Approved / Locked.** Once approved you cannot edit; ask your PM
+to reject if something needs to change. Once your OM Locks the
+week (usually as part of month-end close), no further changes are
+allowed at all — even a reject-approve loop is off the table.
+
+**Printing.** The grid prints on paper as a normal timesheet.
+Reports → Export can also produce a PDF (in future phases).
+
+**Common issues.**
+- **"Submit button greyed out"** — Your grid is empty. Add at
+  least one entry.
+- **"Cap exceeded on 2026-08-04"** — Total hours on that day
+  exceed 24 across all projects. Trim before saving.
+- **"You cannot approve this timesheet"** — You're trying to
+  approve someone else's week and you're not a PM on any project
+  they touched. Route it through your OM.
 
 ---
 
