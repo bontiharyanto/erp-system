@@ -572,7 +572,7 @@ const Config = Object.freeze({
     // Phase 3g — Multi-channel notification delivery. Both flags OFF
     // by default; admin flips on after setting bot token (Telegram)
     // or after documenting the per-user webhook flow (Chat).
-    TELEGRAM: false,
+    TELEGRAM: true,
     GOOGLE_CHAT: false,
   },
 

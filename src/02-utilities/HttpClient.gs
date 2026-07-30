@@ -42,7 +42,19 @@ const HttpClient = (function () {
 
     let payload = opts.payload;
     let contentType = opts.contentType;
-    if (payload && typeof payload === 'object' && !(payload instanceof Blob)) {
+    // Auto-serialise object payloads to JSON. We deliberately do NOT
+    // treat `Blob` as a special case here: (a) Apps Script's V8
+    // runtime does not expose `Blob` as a global constructor so
+    // `instanceof Blob` throws `ReferenceError`, and (b) every
+    // consumer of HttpClient (Telegram Bot API, Google Chat webhooks)
+    // sends JSON — nobody has a legitimate need to send a blob
+    // through this helper. Callers that need to upload a file should
+    // build the multipart form via `UrlFetchApp.fetch` directly.
+    const isPlainObject =
+      payload &&
+      typeof payload === 'object' &&
+      typeof payload.copyBlob !== 'function'; // duck-type: Apps Script Blobs expose copyBlob
+    if (isPlainObject) {
       payload = JSON.stringify(payload);
       if (!contentType) contentType = 'application/json';
     }
