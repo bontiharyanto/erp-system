@@ -451,6 +451,13 @@ const OnInstall = (function () {
       // NotificationService sets emailStatus='pending' if the user opted
       // in for the category; the hourly worker flips it to 'sent'/'failed'.
       'emailStatus', 'emailAttempts', 'emailSentAt', 'emailError',
+      // Phase 3g — Multi-channel delivery. Populated by NotificationService
+      // when the user has (a) opted in via UserPreferences AND (b) bound
+      // an active channel identifier in UserNotificationChannels. The
+      // per-channel worker (`processTelegramQueue`, `processGoogleChatQueue`)
+      // sweeps rows whose status='pending'.
+      'telegramStatus', 'telegramAttempts', 'telegramSentAt', 'telegramError',
+      'chatStatus', 'chatAttempts', 'chatSentAt', 'chatError',
     ],
 
     // One row per (userId, category). Missing rows fall back to the
@@ -458,6 +465,40 @@ const OnInstall = (function () {
     [SHEETS.USER_PREFERENCES]: [
       'id', 'userId', 'category',
       'inAppEnabled', 'emailEnabled',
+      // Phase 3g — per-category channel opt-in. Even if the user has
+      // an ACTIVE binding in UserNotificationChannels for the channel,
+      // we still respect these flags so users can selectively silence
+      // categories (e.g. everything but System over Telegram).
+      'telegramEnabled', 'chatEnabled',
+    ],
+
+    // Phase 3g — Per-user bindings between a user and an external
+    // channel identifier. Single row per (userId × channel).
+    //
+    //   channel          → NOTIFICATION_CHANNEL.{TELEGRAM,CHAT}
+    //   identifier       → for TELEGRAM: numeric chat id string. Empty
+    //                      until the /link flow verifies it.
+    //                      for CHAT: full webhook URL under
+    //                      https://chat.googleapis.com/...
+    //   displayName      → free-form label shown to the user in the
+    //                      Preferences page (e.g. "@yourhandle" or
+    //                      "Personal notif space").
+    //   verificationCode → one-time link code emitted for TELEGRAM;
+    //                      the user echoes it in the chat via
+    //                      `/link <code>` and the poller reconciles.
+    //                      CHAT bindings skip this (URL entry only).
+    //   verificationExpiresAt → ISO timestamp when the code expires.
+    //   status           → NOTIFICATION_CHANNEL_LINK_STATUS.
+    //   verifiedAt       → set once the identifier is confirmed.
+    //   lastSendAt       → for observability + future rate-limit logic.
+    //   lastError        → most recent send error (short; audit trail is
+    //                      the authoritative log).
+    [SHEETS.USER_NOTIFICATION_CHANNELS]: [
+      'id', 'userId', 'channel',
+      'identifier', 'displayName',
+      'verificationCode', 'verificationExpiresAt',
+      'status', 'verifiedAt',
+      'lastSendAt', 'lastError',
     ],
 
     [SHEETS.AUDIT_LOGS]: [
@@ -1799,6 +1840,131 @@ const OnInstall = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // migrateNotificationChannels — Phase 3g retrofit
+  //
+  // Wires Telegram + Google Chat side-channels into the existing
+  // notification stack. Three schema touches:
+  //
+  //   1. Notifications  — append 8 delivery columns
+  //                       (telegramStatus/Attempts/SentAt/Error +
+  //                        chatStatus/Attempts/SentAt/Error)
+  //   2. UserPreferences — append 2 opt-in columns
+  //                        (telegramEnabled, chatEnabled)
+  //   3. UserNotificationChannels — brand-new sheet, per-user × channel
+  //                                 binding + verification metadata.
+  //
+  // Idempotent — every column-add is a no-op when already present, and
+  // the sheet insert only runs when missing. No row-level backfill is
+  // required: existing Notifications rows leave the new status columns
+  // blank, which the worker interprets as "disabled — skip".
+  // -------------------------------------------------------------------------
+  function migrateNotificationChannels() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = { sheetsCreated: [], columnsAdded: {} };
+
+    _ensureColumns(ss, SHEETS.NOTIFICATIONS, [
+      'telegramStatus', 'telegramAttempts', 'telegramSentAt', 'telegramError',
+      'chatStatus', 'chatAttempts', 'chatSentAt', 'chatError',
+    ], result);
+    _ensureColumns(ss, SHEETS.USER_PREFERENCES, [
+      'telegramEnabled', 'chatEnabled',
+    ], result);
+    _ensureSheet(ss, SHEETS.USER_NOTIFICATION_CHANNELS,
+      SCHEMA[SHEETS.USER_NOTIFICATION_CHANNELS], result);
+    _ensureColumns(ss, SHEETS.USER_NOTIFICATION_CHANNELS,
+      SCHEMA[SHEETS.USER_NOTIFICATION_CHANNELS], result);
+
+    console.log('NotificationChannel migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase 3g — Notification channel trigger installers
+  //
+  // Three time-based triggers are needed once TELEGRAM / GOOGLE_CHAT are
+  // enabled in Config.FEATURES:
+  //
+  //   - processTelegramQueue     (every N min, N=Config.NOTIFICATION_CHANNELS.WORKER_INTERVAL_MINUTES)
+  //   - processGoogleChatQueue   (every N min, same knob)
+  //   - pollTelegramUpdates      (every Config.NOTIFICATION_CHANNELS.TELEGRAM.POLL_EVERY_MINUTES min)
+  //
+  // `everyMinutes(N)` accepts N ∈ {1, 5, 10, 15, 30}. The config default
+  // (15 min) fits.
+  //
+  // Idempotent — checks handler names before creating. Safe to run
+  // multiple times.
+  // -------------------------------------------------------------------------
+  function installNotificationChannelTriggers() {
+    const installed = { created: [], skipped: [] };
+    const existing = ScriptApp.getProjectTriggers();
+    const byHandler = {};
+    existing.forEach(function (t) {
+      byHandler[t.getHandlerFunction()] = true;
+    });
+
+    const workerMin = (Config.NOTIFICATION_CHANNELS
+      && Config.NOTIFICATION_CHANNELS.WORKER_INTERVAL_MINUTES) || 15;
+    const pollMin = (Config.NOTIFICATION_CHANNELS
+      && Config.NOTIFICATION_CHANNELS.TELEGRAM
+      && Config.NOTIFICATION_CHANNELS.TELEGRAM.POLL_EVERY_MINUTES) || 5;
+
+    if (!byHandler['processTelegramQueue']) {
+      ScriptApp.newTrigger('processTelegramQueue')
+        .timeBased()
+        .everyMinutes(workerMin)
+        .create();
+      installed.created.push('processTelegramQueue (every ' + workerMin + ' min)');
+    } else {
+      installed.skipped.push('processTelegramQueue (already installed)');
+    }
+
+    if (!byHandler['processGoogleChatQueue']) {
+      ScriptApp.newTrigger('processGoogleChatQueue')
+        .timeBased()
+        .everyMinutes(workerMin)
+        .create();
+      installed.created.push('processGoogleChatQueue (every ' + workerMin + ' min)');
+    } else {
+      installed.skipped.push('processGoogleChatQueue (already installed)');
+    }
+
+    if (!byHandler['pollTelegramUpdates']) {
+      ScriptApp.newTrigger('pollTelegramUpdates')
+        .timeBased()
+        .everyMinutes(pollMin)
+        .create();
+      installed.created.push('pollTelegramUpdates (every ' + pollMin + ' min)');
+    } else {
+      installed.skipped.push('pollTelegramUpdates (already installed)');
+    }
+
+    console.log('installNotificationChannelTriggers: ' + JSON.stringify(installed));
+    return installed;
+  }
+
+  function uninstallNotificationChannelTriggers() {
+    const targets = {
+      processTelegramQueue: true,
+      processGoogleChatQueue: true,
+      pollTelegramUpdates: true,
+    };
+    const removed = [];
+    ScriptApp.getProjectTriggers().forEach(function (t) {
+      const fn = t.getHandlerFunction();
+      if (targets[fn]) {
+        ScriptApp.deleteTrigger(t);
+        removed.push(fn);
+      }
+    });
+    console.log('uninstallNotificationChannelTriggers: ' + JSON.stringify(removed));
+    return { removed: removed };
+  }
+
+  // -------------------------------------------------------------------------
   // migrateUserTheme — Phase 2j retrofit
   //
   // Appends the `theme` column to `Users`. Blank cells are interpreted
@@ -1845,6 +2011,7 @@ const OnInstall = (function () {
       ['migrateUserTheme',       migrateUserTheme],
       ['migrateTimesheet',       migrateTimesheet],
       ['migrateClientPortal',    migrateClientPortal],
+      ['migrateNotificationChannels', migrateNotificationChannels],
     ];
     const summary = { ok: [], failed: [] };
     steps.forEach(function (pair) {
@@ -1960,10 +2127,13 @@ const OnInstall = (function () {
     migrateUserTheme: migrateUserTheme,
     migrateTimesheet: migrateTimesheet,
     migrateClientPortal: migrateClientPortal,
+    migrateNotificationChannels: migrateNotificationChannels,
     migrateAll: migrateAll,
     authorizeAllScopes: authorizeAllScopes,
     installNotificationTriggers: installNotificationTriggers,
     uninstallNotificationTriggers: uninstallNotificationTriggers,
+    installNotificationChannelTriggers: installNotificationChannelTriggers,
+    uninstallNotificationChannelTriggers: uninstallNotificationChannelTriggers,
     installBackupTrigger: installBackupTrigger,
     uninstallBackupTrigger: uninstallBackupTrigger,
     _SCHEMA: SCHEMA,
@@ -2085,6 +2255,18 @@ function migrateTimesheet() {
 
 function migrateClientPortal() {
   return OnInstall.migrateClientPortal();
+}
+
+function migrateNotificationChannels() {
+  return OnInstall.migrateNotificationChannels();
+}
+
+function installNotificationChannelTriggers() {
+  return OnInstall.installNotificationChannelTriggers();
+}
+
+function uninstallNotificationChannelTriggers() {
+  return OnInstall.uninstallNotificationChannelTriggers();
 }
 
 function migrateAll() {

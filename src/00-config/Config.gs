@@ -467,6 +467,76 @@ const Config = Object.freeze({
     VISIBLE_SUBFOLDERS: ['contracts', 'photos', 'reports'],
   },
 
+  /**
+   * Notification multi-channel delivery (Phase 3g).
+   *
+   * Two additional side-channels alongside the existing Email queue:
+   *
+   *   • TELEGRAM — outbound via `sendMessage` on the Telegram Bot API;
+   *     inbound via long-polling `getUpdates` (avoids exposing a
+   *     public webhook, which would require flipping the deployment
+   *     access from DOMAIN to ANYONE_ANONYMOUS).
+   *   • CHAT — outbound only via per-user Google Chat Incoming
+   *     Webhook URL. Users create a "personal notifications" space
+   *     in Chat, add an Incoming Webhook app, and paste the webhook
+   *     URL into their Preferences page. No OAuth, no Chat App
+   *     deployment. Fully user-owned identifier.
+   *
+   * All queues mirror the EmailService pattern: the Notifications row
+   * carries `<channel>Status`, `<channel>Attempts`, `<channel>SentAt`,
+   * `<channel>Error` columns; a scheduled worker (`processTelegramQueue`,
+   * `processGoogleChatQueue`) sweeps rows whose status = 'pending' and
+   * flips to 'sent' / 'failed'.
+   *
+   * Feature flags default OFF — both channels only "turn on" once the
+   * admin has (a) set the Telegram bot token in ScriptProperties, or
+   * (b) at least one user has bound a Chat webhook URL.
+   */
+  NOTIFICATION_CHANNELS: {
+    TELEGRAM: {
+      /** Max delivery attempts before flipping status → 'failed'. */
+      MAX_ATTEMPTS: 5,
+      /** Rows in Notifications with telegramStatus='pending' become
+       *  eligible for delivery after this delay (min). */
+      QUEUE_MIN_AGE_MINUTES: 0,
+      /** How many rows per worker invocation. Telegram Bot API limits
+       *  1 msg/sec per chat and 30 msg/sec globally; a batch of 30
+       *  sleeps ~1 s between messages, well inside the 6-min ceiling. */
+      MAX_PER_RUN: 30,
+      /** HTTP timeout for the Bot API call. Bot API is usually <1 s. */
+      HTTP_TIMEOUT_MS: 10000,
+      /** Long-polling cadence for /link, /unlink, /help commands.
+       *  Trigger runs `pollTelegramUpdates` every N minutes. */
+      POLL_EVERY_MINUTES: 5,
+      /** Max updates fetched per poll. */
+      POLL_LIMIT: 100,
+      /** Long-poll timeout in seconds (0 = short poll — safest for
+       *  Apps Script's 6-min execution ceiling). */
+      POLL_TIMEOUT_SECONDS: 0,
+      /** How long a user-issued link code stays valid before it must be
+       *  regenerated. Codes are one-time and single-use. */
+      LINK_CODE_TTL_MINUTES: 15,
+      /** Base delay for retry backoff (ms). Applied linearly per
+       *  attempt: attempt 2 = 1×base, attempt 3 = 2×base, etc. */
+      RETRY_BASE_DELAY_MS: 1000,
+    },
+    CHAT: {
+      MAX_ATTEMPTS: 5,
+      QUEUE_MIN_AGE_MINUTES: 0,
+      /** Chat Incoming Webhook is per-space at ~60 msg/min. Cap runs
+       *  well under so bursty runs don't get throttled. */
+      MAX_PER_RUN: 30,
+      HTTP_TIMEOUT_MS: 10000,
+      RETRY_BASE_DELAY_MS: 1000,
+      /** Webhook URL regex — matches the official Chat incoming
+       *  webhook host `chat.googleapis.com/v1/spaces/…/messages`. */
+      WEBHOOK_URL_HOST: 'chat.googleapis.com',
+    },
+    /** How often to sweep pending rows for each channel (minutes).
+     *  Uses `everyMinutes()` which requires one of 1, 5, 10, 15, 30. */
+    WORKER_INTERVAL_MINUTES: 15,
+  },
+
   /** Audit log retention (days). Set to 0 for indefinite. */
   AUDIT_LOG_RETENTION_DAYS: 0,
 
@@ -499,6 +569,11 @@ const Config = Object.freeze({
     DARK_MODE: true, // Phase 2j
     TIMESHEET: true, // Phase 3a
     CLIENT_PORTAL: true, // Phase 3c-α — Client-facing read-only portal
+    // Phase 3g — Multi-channel notification delivery. Both flags OFF
+    // by default; admin flips on after setting bot token (Telegram)
+    // or after documenting the per-user webhook flow (Chat).
+    TELEGRAM: false,
+    GOOGLE_CHAT: false,
   },
 
   /** Environment: 'dev' | 'staging' | 'prod'. Read from ScriptProperties at boot. */

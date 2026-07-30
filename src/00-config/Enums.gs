@@ -344,6 +344,50 @@ const NOTIFICATION_EMAIL_STATUS = Object.freeze({
   FAILED: 'failed',    // final failure after retries exhausted
 });
 
+/**
+ * Phase 3g — Notification channel enumerations.
+ *
+ * Each row in `Notifications` carries a delivery status column per
+ * channel (`emailStatus`, `telegramStatus`, `chatStatus`). The status
+ * enum is shared across channels — the semantics are identical:
+ *
+ *   ''         → user opted out OR the channel isn't bound → skip
+ *   'pending'  → queued for the per-channel worker
+ *   'sent'     → delivered successfully at least once
+ *   'failed'   → delivery exhausted its retry budget
+ */
+const NOTIFICATION_CHANNEL = Object.freeze({
+  EMAIL: 'email',
+  TELEGRAM: 'telegram',
+  CHAT: 'chat', // Google Chat (Incoming Webhook)
+});
+
+/** Same enum shape as NOTIFICATION_EMAIL_STATUS but channel-agnostic. */
+const NOTIFICATION_CHANNEL_STATUS = Object.freeze({
+  DISABLED: '',
+  PENDING: 'pending',
+  SENT: 'sent',
+  FAILED: 'failed',
+});
+
+/**
+ * Per-user channel binding lifecycle.
+ *
+ *   PENDING   → user requested a link code (Telegram) or is about to
+ *               paste a webhook URL (Chat). No verified identifier
+ *               stored yet — the row exists only to hold the code +
+ *               expiry so the worker or the click-to-verify flow can
+ *               reconcile the identifier later.
+ *   ACTIVE    → identifier verified. Ready to receive notifications.
+ *   DISABLED  → user unlinked or the identifier was disabled by admin.
+ *               Row is retained for audit but no delivery is attempted.
+ */
+const NOTIFICATION_CHANNEL_LINK_STATUS = Object.freeze({
+  PENDING: 'Pending',
+  ACTIVE: 'Active',
+  DISABLED: 'Disabled',
+});
+
 const AUDIT_ACTION = Object.freeze({
   CREATE: 'CREATE',
   UPDATE: 'UPDATE',
@@ -371,6 +415,13 @@ const AUDIT_ACTION = Object.freeze({
   PASSWORD_CHANGE: 'PASSWORD_CHANGE',
   PASSWORD_RESET: 'PASSWORD_RESET',
   PERMISSION_DENIED: 'PERMISSION_DENIED',
+  // Phase 3g — Notification multi-channel. LINK/UNLINK trace channel
+  // binding lifecycle (Telegram /link, Chat webhook paste, admin
+  // unlink). SEND is emitted per outbound channel delivery — one
+  // audit row per (notification × channel).
+  LINK: 'LINK',
+  UNLINK: 'UNLINK',
+  SEND: 'SEND',
 });
 
 const AUDIT_MODULE = Object.freeze({
@@ -399,6 +450,9 @@ const AUDIT_MODULE = Object.freeze({
   // portal.* RPC handlers.
   CLIENT_AUTH: 'clientAuth',
   PORTAL: 'portal',
+  // Phase 3g — Notification multi-channel. Scopes LINK/UNLINK/SEND
+  // audit events for Telegram + Google Chat delivery.
+  NOTIFICATION_CHANNEL: 'notificationChannel',
   SETTING: 'setting',
 });
 
@@ -632,6 +686,9 @@ const ENUMS = Object.freeze({
   NOTIFICATION_CATEGORY,
   NOTIFICATION_TYPE,
   NOTIFICATION_EMAIL_STATUS,
+  NOTIFICATION_CHANNEL,
+  NOTIFICATION_CHANNEL_STATUS,
+  NOTIFICATION_CHANNEL_LINK_STATUS,
   AUDIT_ACTION,
   AUDIT_MODULE,
 });

@@ -1111,23 +1111,56 @@ const NotificationService = (function () {
 
       const prefs = UserPreferencesService.effectiveFor(uid, body.category);
 
-      // Skip if the user opted out of both channels — no row at all.
-      if (!prefs.inAppEnabled && !prefs.emailEnabled) return;
+      // Phase 3g — check if user has ACTIVE bindings for external channels.
+      // A pref switch alone is not enough; the identifier must be verified
+      // OR the feature flag off entirely.
+      const wantsTelegram = prefs.telegramEnabled === true
+        && Config.FEATURES && Config.FEATURES.TELEGRAM
+        && _hasActiveChannel(uid, NOTIFICATION_CHANNEL.TELEGRAM);
+      const wantsChat = prefs.chatEnabled === true
+        && Config.FEATURES && Config.FEATURES.GOOGLE_CHAT
+        && _hasActiveChannel(uid, NOTIFICATION_CHANNEL.CHAT);
 
-      // If they only want email, we still write the row (so the
-      // email worker can pick it up) but mark it as auto-read so it
-      // doesn't clutter the Bell.
+      // Skip only if EVERY channel is off (in-app + email + telegram + chat).
+      if (!prefs.inAppEnabled && !prefs.emailEnabled && !wantsTelegram && !wantsChat) {
+        return;
+      }
+
+      // If they only want side-channel delivery (email / telegram / chat)
+      // but not in-app, we still write the row (so the workers can pick
+      // it up) but mark it as auto-read so it doesn't clutter the Bell.
       const isRead = !prefs.inAppEnabled;
       const row = Object.assign({}, body, {
         userId: uid,
         isRead: isRead,
         readAt: isRead ? DateUtil.nowIso() : '',
         emailStatus: prefs.emailEnabled ? NOTIFICATION_EMAIL_STATUS.PENDING : '',
+        telegramStatus: wantsTelegram ? NOTIFICATION_CHANNEL_STATUS.PENDING : '',
+        chatStatus: wantsChat ? NOTIFICATION_CHANNEL_STATUS.PENDING : '',
       });
       rows.push(row);
     });
     if (!rows.length) return [];
     return NotificationRepository.insertMany(rows, ctx);
+  }
+
+  /**
+   * Cheap check: does the user have an ACTIVE binding for a given
+   * external channel? Wrapped in try/catch because the Repository
+   * (or the sheet itself, on a workspace that hasn't migrated yet)
+   * may not exist during a slow rollout — in that case we degrade
+   * silently and just don't fan out to that channel.
+   */
+  function _hasActiveChannel(userId, channel) {
+    try {
+      if (typeof UserNotificationChannelRepository === 'undefined') return false;
+      const row = UserNotificationChannelRepository.findByUserAndChannel(userId, channel);
+      if (!row) return false;
+      if (row.isDeleted) return false;
+      return row.status === NOTIFICATION_CHANNEL_LINK_STATUS.ACTIVE;
+    } catch (_e) {
+      return false;
+    }
   }
 
   function _safe(fn) {

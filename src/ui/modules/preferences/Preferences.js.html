@@ -1,9 +1,16 @@
 <script>
   /**
-   * Preferences module — currently just the "Notification preferences"
-   * table. Two checkboxes per category (in-app + email), save/reset,
-   * and gentle dirty-tracking so "Save" only enables when something
-   * actually changed.
+   * Preferences module — three sections stitched together on the
+   * same page:
+   *
+   *   1. Notification categories × delivery channels (in-app / email /
+   *      Telegram / Chat). Saved via `preferences.update`.
+   *   2. Connected channels — link/unlink cards for the Phase 3g
+   *      external channels (Telegram + Google Chat). Saved via the
+   *      `channels.*` RPC surface.
+   *   3. Appearance (Phase 2j) — three-way theme picker. Saved via
+   *      `auth.setTheme` because the theme value lives on the Users
+   *      sheet row rather than the per-category UserPreferences rows.
    */
   (function () {
     'use strict';
@@ -12,6 +19,9 @@
     var STATE = {
       original: [],   // last-loaded rows straight from the server
       current: [],    // live rows, mutated as the user checks boxes
+      features: { telegram: false, chat: false },
+      telegram: null, // per-channel status snapshot for Cards
+      chat: null,
     };
 
     // -----------------------------------------------------------------
@@ -29,6 +39,24 @@
       });
     }
 
+    function loadChannelStatus() {
+      return ERP.api('channels.getStatus', {}).then(function (res) {
+        STATE.features = (res && res.features) || { telegram: false, chat: false };
+        STATE.telegram = (res && res.telegram) || null;
+        STATE.chat = (res && res.chat) || null;
+        renderTelegramCard();
+        renderChatCard();
+        renderColumnVisibility();
+      }).catch(function (err) {
+        // Non-fatal — the page still works without channel status.
+        var msg = (err && err.message) || 'unknown';
+        var host = document.getElementById('erp-channel-card-telegram');
+        if (host) host.innerHTML = '<div class="text-danger small">Failed to load status: ' + ERP.escapeHtml(msg) + '</div>';
+        var host2 = document.getElementById('erp-channel-card-chat');
+        if (host2) host2.innerHTML = '<div class="text-danger small">Failed to load status: ' + ERP.escapeHtml(msg) + '</div>';
+      });
+    }
+
     function savePrefs() {
       var payload = {
         rows: STATE.current.map(function (r) {
@@ -36,6 +64,8 @@
             category: r.category,
             inAppEnabled: !!r.inAppEnabled,
             emailEnabled: !!r.emailEnabled,
+            telegramEnabled: !!r.telegramEnabled,
+            chatEnabled: !!r.chatEnabled,
           };
         }),
       };
@@ -72,19 +102,21 @@
     }
 
     // -----------------------------------------------------------------
-    // Render
+    // Render — category table
     // -----------------------------------------------------------------
 
     function render() {
       var tbody = document.getElementById('erp-pref-tbody');
       if (!tbody) return;
       if (!STATE.current.length) {
-        tbody.innerHTML = ERP.ui.rowEmpty(3, {
+        tbody.innerHTML = ERP.ui.rowEmpty(5, {
           icon: 'tune',
           message: 'No notification categories configured.',
         });
         return;
       }
+      var tgOn = STATE.features && STATE.features.telegram;
+      var chatOn = STATE.features && STATE.features.chat;
       tbody.innerHTML = STATE.current.map(function (r, idx) {
         return '' +
           '<tr>' +
@@ -94,20 +126,10 @@
               '</div>' +
               '<div class="text-muted small">' + ERP.escapeHtml(r.subtitle || '') + '</div>' +
             '</td>' +
-            '<td class="text-center">' +
-              '<div class="form-check form-switch d-inline-block">' +
-                '<input type="checkbox" role="switch" class="form-check-input" ' +
-                  'data-pref-idx="' + idx + '" data-pref-field="inAppEnabled" ' +
-                  (r.inAppEnabled ? 'checked' : '') + ' />' +
-              '</div>' +
-            '</td>' +
-            '<td class="text-center">' +
-              '<div class="form-check form-switch d-inline-block">' +
-                '<input type="checkbox" role="switch" class="form-check-input" ' +
-                  'data-pref-idx="' + idx + '" data-pref-field="emailEnabled" ' +
-                  (r.emailEnabled ? 'checked' : '') + ' />' +
-              '</div>' +
-            '</td>' +
+            switchCell(idx, 'inAppEnabled', r.inAppEnabled, false) +
+            switchCell(idx, 'emailEnabled', r.emailEnabled, false) +
+            switchCell(idx, 'telegramEnabled', r.telegramEnabled, !tgOn, 'erp-col-telegram') +
+            switchCell(idx, 'chatEnabled',     r.chatEnabled,     !chatOn, 'erp-col-chat') +
           '</tr>';
       }).join('');
 
@@ -124,7 +146,38 @@
         });
       });
 
+      renderColumnVisibility();
       setSaveEnabled(false);
+    }
+
+    function switchCell(idx, field, checked, disabled, colClass) {
+      return '<td class="text-center' + (colClass ? ' ' + colClass : '') + '">' +
+        '<div class="form-check form-switch d-inline-block">' +
+          '<input type="checkbox" role="switch" class="form-check-input" ' +
+            'data-pref-idx="' + idx + '" data-pref-field="' + field + '" ' +
+            (checked ? 'checked' : '') + (disabled ? ' disabled' : '') + ' />' +
+        '</div>' +
+      '</td>';
+    }
+
+    /**
+     * Hide the Telegram / Chat columns entirely when the feature flag
+     * for that channel is off. Users in a "Telegram-only" deployment
+     * shouldn't see a phantom Chat column.
+     */
+    function renderColumnVisibility() {
+      var tgOn = STATE.features && STATE.features.telegram;
+      var chatOn = STATE.features && STATE.features.chat;
+      document.querySelectorAll('.erp-col-telegram').forEach(function (el) {
+        el.style.display = tgOn ? '' : 'none';
+      });
+      document.querySelectorAll('.erp-col-chat').forEach(function (el) {
+        el.style.display = chatOn ? '' : 'none';
+      });
+      var tgCard = document.getElementById('erp-channel-card-telegram-wrap');
+      if (tgCard) tgCard.style.display = tgOn ? '' : 'none';
+      var chatCard = document.getElementById('erp-channel-card-chat-wrap');
+      if (chatCard) chatCard.style.display = chatOn ? '' : 'none';
     }
 
     function setSaveEnabled(on) {
@@ -144,6 +197,8 @@
         if (!o || o.category !== c.category) return true;
         if (!!o.inAppEnabled !== !!c.inAppEnabled) return true;
         if (!!o.emailEnabled !== !!c.emailEnabled) return true;
+        if (!!o.telegramEnabled !== !!c.telegramEnabled) return true;
+        if (!!o.chatEnabled !== !!c.chatEnabled) return true;
       }
       return false;
     }
@@ -153,24 +208,240 @@
         return {
           category: r.category, title: r.title, subtitle: r.subtitle,
           inAppEnabled: !!r.inAppEnabled, emailEnabled: !!r.emailEnabled,
+          telegramEnabled: !!r.telegramEnabled, chatEnabled: !!r.chatEnabled,
           isDefault: !!r.isDefault,
         };
       });
     }
 
     // -----------------------------------------------------------------
-    // Routing
+    // Render — Telegram binding card
     // -----------------------------------------------------------------
 
-    /*
-     * Phase 2j — Appearance section.
-     *
-     * The three-radio group lives alongside notification preferences.
-     * We apply the choice locally the instant it's clicked (so users
-     * see the preview immediately) and fire-and-forget the persistence
-     * through `auth.setTheme`. On failure ERP.theme.set already toasts
-     * a warning and keeps the local theme applied.
-     */
+    function renderTelegramCard() {
+      var host = document.getElementById('erp-channel-card-telegram');
+      if (!host) return;
+      var tg = STATE.telegram || {};
+      var status = tg.bindingStatus || 'None';
+      var displayName = ERP.escapeHtml(tg.displayName || '');
+
+      if (status === 'Active') {
+        host.innerHTML = '' +
+          '<div class="mb-3">' +
+            '<span class="badge text-bg-success">Linked</span>' +
+            (displayName ? ' <span class="text-muted small">as ' + displayName + '</span>' : '') +
+          '</div>' +
+          '<div class="d-flex gap-2 flex-wrap">' +
+            '<button type="button" class="btn btn-outline-primary btn-sm" data-action="tg-test">' +
+              '<span class="material-icons align-middle me-1" style="font-size:16px;">campaign</span>' +
+              'Send test' +
+            '</button>' +
+            '<button type="button" class="btn btn-outline-danger btn-sm" data-action="tg-unlink">' +
+              '<span class="material-icons align-middle me-1" style="font-size:16px;">link_off</span>' +
+              'Unlink' +
+            '</button>' +
+          '</div>';
+      } else if (status === 'Pending' && tg.hasPendingCode) {
+        host.innerHTML = '' +
+          '<div class="mb-3">' +
+            '<span class="badge text-bg-warning">Awaiting /link</span> ' +
+            '<span class="text-muted small">Code active for ~' + (tg.codeExpiresAt ? _minutesUntil(tg.codeExpiresAt) : 'a few') + ' min</span>' +
+          '</div>' +
+          '<div class="text-muted small mb-3">' +
+            'For security, the code is only shown once when generated. Regenerate if you lost it.' +
+          '</div>' +
+          '<div class="d-flex gap-2 flex-wrap">' +
+            '<button type="button" class="btn btn-primary btn-sm" data-action="tg-generate">' +
+              '<span class="material-icons align-middle me-1" style="font-size:16px;">refresh</span>' +
+              'Regenerate code' +
+            '</button>' +
+          '</div>';
+      } else {
+        host.innerHTML = '' +
+          '<div class="text-muted small mb-3">' +
+            'Not linked yet. Generate a 6-digit code, open your ERP bot in Telegram, and reply <code>/link CODE</code>.' +
+          '</div>' +
+          '<div class="d-flex gap-2 flex-wrap">' +
+            '<button type="button" class="btn btn-primary btn-sm" data-action="tg-generate">' +
+              '<span class="material-icons align-middle me-1" style="font-size:16px;">key</span>' +
+              'Generate link code' +
+            '</button>' +
+          '</div>';
+      }
+
+      host.querySelectorAll('button[data-action]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var act = btn.getAttribute('data-action');
+          if (act === 'tg-generate') generateTelegramCode();
+          else if (act === 'tg-unlink') unlinkTelegram();
+          else if (act === 'tg-test') testTelegram();
+        });
+      });
+    }
+
+    function generateTelegramCode() {
+      return ERP.api('channels.telegram.generateCode', {}).then(function (res) {
+        var code = res && res.code;
+        var ttl = res && res.ttlMinutes;
+        if (!code) {
+          ERP.toast('No code returned.', 'danger');
+          return;
+        }
+        // Instead of re-fetching status (which won't re-expose the raw
+        // code), inject it directly into the DOM and toast so the user
+        // can copy from the toast.
+        window.alert(
+          'Telegram link code: ' + code + '\n\n' +
+          'Open your ERP bot in Telegram and send:\n' +
+          '  /link ' + code + '\n\n' +
+          'This code is valid for about ' + (ttl || 15) + ' minutes.'
+        );
+        // Refresh status so the card flips to Pending
+        loadChannelStatus();
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Failed to generate code.', 'danger');
+      });
+    }
+
+    function unlinkTelegram() {
+      if (!window.confirm('Unlink Telegram from your ERP account?')) return;
+      return ERP.api('channels.telegram.unlink', {}).then(function () {
+        ERP.toast('Telegram unlinked.', 'success');
+        loadChannelStatus();
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Failed to unlink.', 'danger');
+      });
+    }
+
+    function testTelegram() {
+      return ERP.api('channels.telegram.test', {}).then(function () {
+        ERP.toast('Test message sent — check Telegram.', 'success');
+        loadChannelStatus();
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Test send failed.', 'danger');
+      });
+    }
+
+    // -----------------------------------------------------------------
+    // Render — Google Chat binding card
+    // -----------------------------------------------------------------
+
+    function renderChatCard() {
+      var host = document.getElementById('erp-channel-card-chat');
+      if (!host) return;
+      var ch = STATE.chat || {};
+      var status = ch.bindingStatus || 'None';
+      var displayName = ERP.escapeHtml(ch.displayName || '');
+      var preview = ERP.escapeHtml(ch.identifierPreview || '');
+
+      var linkedBadge = status === 'Active'
+        ? '<span class="badge text-bg-success">Verified</span>'
+        : (status === 'Pending'
+            ? '<span class="badge text-bg-warning">Pending test</span>'
+            : '<span class="badge text-bg-secondary">Not bound</span>');
+
+      var currentBlock = (status === 'Active' || status === 'Pending')
+        ? '<div class="mb-3">' +
+            linkedBadge +
+            (displayName ? ' <span class="text-muted small">' + displayName + '</span>' : '') +
+            (preview ? '<div class="text-muted small" style="font-family:monospace;font-size:0.75em;">' + preview + '</div>' : '') +
+          '</div>'
+        : '';
+
+      host.innerHTML = '' +
+        currentBlock +
+        '<label class="form-label small mb-1">Webhook URL</label>' +
+        '<input type="url" class="form-control form-control-sm mb-2" id="erp-chat-url" ' +
+          'placeholder="https://chat.googleapis.com/v1/spaces/.../messages?key=...&token=..." />' +
+        '<label class="form-label small mb-1">Display label (optional)</label>' +
+        '<input type="text" class="form-control form-control-sm mb-3" id="erp-chat-label" ' +
+          'placeholder="Personal notif" maxlength="120" />' +
+        '<details class="mb-3">' +
+          '<summary class="small text-primary" style="cursor:pointer;">How do I get a webhook URL?</summary>' +
+          '<ol class="small text-muted mt-2 mb-0" style="padding-left:1.2em;">' +
+            '<li>Open Google Chat and create a Space named "ERP notifications".</li>' +
+            '<li>In the space, click <em>Apps &amp; integrations → Webhooks → Add webhook</em>.</li>' +
+            '<li>Give it a name (e.g. "ERP"), save, and copy the URL that appears.</li>' +
+            '<li>Paste it above and click Save + Test.</li>' +
+          '</ol>' +
+        '</details>' +
+        '<div class="d-flex gap-2 flex-wrap">' +
+          '<button type="button" class="btn btn-primary btn-sm" data-action="chat-save">' +
+            '<span class="material-icons align-middle me-1" style="font-size:16px;">save</span>' +
+            'Save + test' +
+          '</button>' +
+          (status === 'Active' || status === 'Pending'
+            ? '<button type="button" class="btn btn-outline-primary btn-sm" data-action="chat-test">' +
+                '<span class="material-icons align-middle me-1" style="font-size:16px;">campaign</span>' +
+                'Test send' +
+              '</button>' +
+              '<button type="button" class="btn btn-outline-danger btn-sm" data-action="chat-unlink">' +
+                '<span class="material-icons align-middle me-1" style="font-size:16px;">link_off</span>' +
+                'Unlink' +
+              '</button>'
+            : '') +
+        '</div>';
+
+      host.querySelectorAll('button[data-action]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var act = btn.getAttribute('data-action');
+          if (act === 'chat-save') saveChat();
+          else if (act === 'chat-test') testChat();
+          else if (act === 'chat-unlink') unlinkChat();
+        });
+      });
+    }
+
+    function saveChat() {
+      var url = (document.getElementById('erp-chat-url') || {}).value || '';
+      var label = (document.getElementById('erp-chat-label') || {}).value || '';
+      if (!url) {
+        ERP.toast('Paste your webhook URL first.', 'warning');
+        return;
+      }
+      return ERP.api('channels.chat.bind', { webhookUrl: url, displayName: label }).then(function () {
+        // Immediately fire a test to verify
+        return ERP.api('channels.chat.test', {});
+      }).then(function () {
+        ERP.toast('Google Chat webhook saved and test message sent.', 'success');
+        loadChannelStatus();
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Save failed.', 'danger');
+        loadChannelStatus();
+      });
+    }
+
+    function testChat() {
+      return ERP.api('channels.chat.test', {}).then(function () {
+        ERP.toast('Test message sent — check your Chat space.', 'success');
+        loadChannelStatus();
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Test send failed.', 'danger');
+      });
+    }
+
+    function unlinkChat() {
+      if (!window.confirm('Unlink Google Chat from your ERP account?')) return;
+      return ERP.api('channels.chat.unlink', {}).then(function () {
+        ERP.toast('Google Chat unlinked.', 'success');
+        loadChannelStatus();
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Failed to unlink.', 'danger');
+      });
+    }
+
+    function _minutesUntil(iso) {
+      if (!iso) return '';
+      var t = Date.parse(iso);
+      if (isNaN(t)) return '';
+      var mins = Math.max(0, Math.round((t - Date.now()) / 60000));
+      return String(mins);
+    }
+
+    // -----------------------------------------------------------------
+    // Appearance (Phase 2j) — unchanged
+    // -----------------------------------------------------------------
+
     function bindThemePicker() {
       var group = document.querySelectorAll('input[name="erp-pref-theme"]');
       if (!group || !group.length) return;
@@ -192,6 +463,10 @@
       });
     }
 
+    // -----------------------------------------------------------------
+    // Routing
+    // -----------------------------------------------------------------
+
     ERP.registerRoute('preferences', function (content /*, route */) {
       content.innerHTML = document.getElementById('erp-tpl-preferences').innerHTML;
       var save = document.getElementById('erp-pref-save');
@@ -199,6 +474,7 @@
       var reset = document.getElementById('erp-pref-reset');
       if (reset) reset.addEventListener('click', resetPrefs);
       loadPrefs();
+      loadChannelStatus();
       bindThemePicker();
     });
   })();

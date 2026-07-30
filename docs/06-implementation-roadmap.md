@@ -854,10 +854,10 @@ Deliverables:
 
 - ✅ Timesheet & billable hours (Phase 3a — DONE, see §12.11.a)
 - ✅ Client-facing portal — read-only MVP (Phase 3c-α — DONE, see §12.11.c)
+- ✅ Notifications — Telegram + Google Chat (Phase 3g — DONE, see §12.11.g)
 - Invoice generation
 - Looker Studio dashboard
 - WhatsApp API integration
-- Google Chat bot
 - Cloud SQL migration
 - PWA mobile
 - SSO Google OAuth
@@ -1052,6 +1052,121 @@ Deliverables:
   `05-security` (tenant isolation invariants + audit surface),
   `07-e2e` §7L test checklist, `09-user-manual` sections for Admin /
   OM (invite flow) and Client (portal walk-through).
+
+#### 12.11.g Phase 3g — Notifications multi-channel (Telegram + Google Chat) ✅ DONE
+
+Adds two side-channels alongside the existing in-app Bell + email
+delivery: **Telegram Bot API** (per-user chat via `sendMessage`) and
+**Google Chat Incoming Webhook** (per-user personal space). Both are
+free — Telegram has no per-message cost, Chat webhooks are free with
+Workspace — and neither requires a separate deployment or a public
+webhook, so no security posture changes are introduced.
+
+Deliverables:
+- **Schema (idempotent migration)**:
+  - `Notifications` sheet grows 8 delivery columns
+    (`telegramStatus/Attempts/SentAt/Error` +
+    `chatStatus/Attempts/SentAt/Error`). Mirrors the existing
+    `emailStatus/*` quartet.
+  - `UserPreferences` grows 2 per-category opt-in columns
+    (`telegramEnabled`, `chatEnabled`).
+  - New sheet **`UserNotificationChannels`** — one row per
+    (userId × channel) with `identifier` (chat id / webhook URL),
+    `displayName`, `verificationCode`, `verificationExpiresAt`,
+    `status` (Pending / Active / Disabled), `verifiedAt`, plus
+    observability columns (`lastSendAt`, `lastError`).
+- **Delivery model — async queue on the same row**:
+  - `NotificationService._emitToMany` sets `telegramStatus='pending'`
+    and/or `chatStatus='pending'` at emit time based on
+    `UserPreferencesService.effectiveFor` **and** an ACTIVE binding.
+    No binding → status stays blank (never queued, never charged).
+  - Two workers scheduled at `Config.NOTIFICATION_CHANNELS.WORKER_INTERVAL_MINUTES`
+    (default 15 min): `processTelegramQueue()` and
+    `processGoogleChatQueue()`. Each sweeps pending rows, delivers via
+    the respective API, and stamps `sent` / `failed` + attempts +
+    error back on the same row. Retry policy: retryable failures
+    (HTTP 429 / 5xx / transport) leave the row PENDING for the next
+    tick until `attempts ≥ MAX_ATTEMPTS` (default 5); non-retryable
+    errors (401/403/4xx) flip immediately to `failed`.
+  - Both workers guarded by `LockService.getScriptLock()` and paced
+    with a 120 ms per-message sleep to stay under Telegram's 30
+    msg/sec global cap and Chat's ~60/min per-space limit.
+- **Telegram bot flow**:
+  - Admin one-shot: `setupTelegramBot('<token>')` from the Apps
+    Script editor. Token stored in `ScriptProperties.TELEGRAM_BOT_TOKEN`;
+    validated by round-tripping `getMe` before persist.
+  - User onboarding: on the Preferences page → "Generate link code"
+    → sistem issues a **6-digit code with 15 min TTL**. User opens the
+    ERP bot in Telegram and replies `/link 123456`. The **long-poller**
+    (`pollTelegramUpdates`, every 5 min) matches the code to the
+    pending binding, stamps the `chatId`, and flips status to
+    `Active`.
+  - Inbound commands supported: `/start`, `/link CODE`, `/unlink`,
+    `/help`. Unknown commands stay silent unless the sender is
+    already linked. `/unlink` inside the chat immediately disables
+    the binding server-side + sends courtesy notice.
+  - Inbound uses **long-polling on a schedule** rather than a public
+    webhook, so the deployed web app can remain
+    `appsscript.json → access: DOMAIN`. No `doPost` is introduced.
+- **Google Chat flow**:
+  - User creates a personal Space in Google Chat, adds an Incoming
+    Webhook app, copies the URL, pastes it into the Preferences page
+    → "Save + test". `GoogleChatService.validateWebhookUrl` refuses
+    anything not hosted on `chat.googleapis.com/v1/spaces/…` and
+    missing `key=` / `token=` query parameters. A successful `sendTest`
+    flips the binding to `Active`.
+  - Outbound-only. Chat's Slack-style link syntax `<url|Label>` is
+    used to embed a deep-link back into the ERP.
+- **RPC surface** (`NotificationChannelsController`):
+  - `channels.getStatus` — feature flags + per-channel binding state.
+  - `channels.telegram.generateCode` / `.unlink` / `.test`
+  - `channels.chat.bind` (accepts `{ webhookUrl, displayName? }`) /
+    `.unlink` / `.test`
+- **UI (Preferences page)**:
+  - The category table gains 2 new columns (Telegram, Chat) that
+    render only when the corresponding feature flag is on and the
+    user has bound the channel.
+  - Two new "Connected channels" cards below the table with
+    link/unlink + test flows. Bindings can be reset or disabled from
+    inside the chat itself (Telegram `/unlink`) or from the ERP UI.
+- **Feature flags**: `Config.FEATURES.TELEGRAM` and
+  `Config.FEATURES.GOOGLE_CHAT` — both **default `false`**. Turning
+  either on requires either a bot token (`TELEGRAM_BOT_TOKEN`) or a
+  user actively binding a webhook URL. `_emitToMany` respects the
+  flag before it ever queues.
+- **Audit**: new `AUDIT_MODULE.NOTIFICATION_CHANNEL` and three new
+  actions — `AUDIT_ACTION.LINK`, `UNLINK`, `SEND`. Every outbound
+  delivery attempt (success or terminal failure) logs a `SEND` row
+  with the channel + notification id + user id + short error string.
+- **Config (`Config.NOTIFICATION_CHANNELS`)**:
+  - `TELEGRAM`: `MAX_ATTEMPTS`, `MAX_PER_RUN`, `HTTP_TIMEOUT_MS`,
+    `POLL_EVERY_MINUTES`, `POLL_LIMIT`, `POLL_TIMEOUT_SECONDS`,
+    `LINK_CODE_TTL_MINUTES`, `RETRY_BASE_DELAY_MS`.
+  - `CHAT`: `MAX_ATTEMPTS`, `MAX_PER_RUN`, `HTTP_TIMEOUT_MS`,
+    `RETRY_BASE_DELAY_MS`, `WEBHOOK_URL_HOST`.
+  - Shared: `WORKER_INTERVAL_MINUTES` (default 15).
+- **Migration**: `migrateNotificationChannels()` adds the 8 + 2
+  columns and creates `UserNotificationChannels` if missing. Wired
+  into `migrateAll()` so an existing workspace catches up on the
+  next install. `installNotificationChannelTriggers()` installs the
+  two workers + poller triggers; `uninstallNotificationChannelTriggers()`
+  removes them cleanly.
+- **Deliberately out of scope for this phase** (park for later):
+  - Interactive Telegram inline buttons (Approve / Reject inline).
+  - Google Chat App with `card_clicked` events (needs Marketplace
+    deployment + OAuth).
+  - Team-space or per-category broadcast (all channels are
+    per-user).
+  - SMS / WhatsApp channels — see `01-analysis-and-requirements`
+    FF-6 (still in backlog).
+  - Web Push (browser notifications outside the tab).
+- **Docs**: this section, `02-db-design` (`UserNotificationChannels`
+  schema + new columns on `Notifications` and `UserPreferences`),
+  `04-architecture-and-api` (channel abstraction, worker flow,
+  RPC catalog), `05-security` (token secrecy, tenant boundaries,
+  rate limits, feature-flag enforcement), `07-e2e` §7M test
+  checklist, `09-user-manual` sections for Admin (bot setup) and
+  every role (bind/unlink flow).
 
 ### 12.12 Testing Strategy
 

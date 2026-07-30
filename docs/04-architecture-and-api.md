@@ -562,6 +562,117 @@ Design notes:
 - **Lock-out** — `Config.PORTAL.LOGIN_MAX_ATTEMPTS` (default 8) lives independently of `Config.LOGIN_MAX_ATTEMPTS`. An attacker enumerating passwords against the portal cannot lock a staff user out because the failed-login counter for staff lives on a different row in a different sheet.
 - **Feature flag** — `Config.FEATURES.CLIENT_PORTAL`. `PortalService._requireFeature` throws when off; sidebar / topbar / server-side routing all gate on this one boolean.
 
+**Notification Channels (Phase 3g — Telegram + Google Chat)**
+
+Two side-channels bolted onto the existing Bell + email delivery
+stack. Every emit passes through `NotificationService._emitToMany`
+which now sets one `<channel>Status='pending'` column per opted-in +
+bound channel; a per-channel worker sweeps the pending rows on a
+schedule. The user-preferences layer, the `Notifications` row, and
+the workers are the entire abstraction — adding a third channel
+(Slack, Discord, LINE) is 1 new service + 4 sheet columns + 2 pref
+booleans + 3 routes on this controller. No plumbing changes.
+
+| Action | Auth | Payload |
+|---|---|---|
+| `channels.getStatus` | any | `{}` — returns `{features, telegram, chat}` — feature flags + per-binding state (`Pending` / `Active` / `Disabled`) |
+| `channels.telegram.generateCode` | any | `{}` — returns `{code: '123456', expiresAt, ttlMinutes}` — a **one-shot** 6-digit code, only ever returned once |
+| `channels.telegram.unlink` | any | `{}` — disables the binding + sends courtesy notice to the chat |
+| `channels.telegram.test` | any | `{}` — sends "Test message" to the Active binding |
+| `channels.chat.bind` | any | `{webhookUrl, displayName?}` — validates against `chat.googleapis.com/v1/spaces/…` with required `key=` + `token=` params, upserts binding in `Pending` |
+| `channels.chat.unlink` | any | `{}` |
+| `channels.chat.test` | any | `{}` — sends canned "Test message" via the webhook, flips binding to `Active` on success |
+
+Channel delivery flow (outbound):
+
+```
+NotificationService.emit*  →  _emitToMany
+   ├── UserPreferencesService.effectiveFor(user, category)
+   │       → { inAppEnabled, emailEnabled, telegramEnabled, chatEnabled }
+   ├── UserNotificationChannelRepository.findByUserAndChannel(user, TELEGRAM)
+   │       → binding.status === Active ?  wantsTelegram = true
+   └── NotificationRepository.insertMany([{
+           ...body,
+           emailStatus:    prefs.emailEnabled    ? 'pending' : '',
+           telegramStatus: wantsTelegram         ? 'pending' : '',
+           chatStatus:     wantsChat             ? 'pending' : '',
+       }])
+                     ↓ (async)
+processTelegramQueue() [every 15 min]
+   ├── LockService.getScriptLock()
+   ├── NotificationRepository.findAll().filter(telegramStatus==='pending')
+   └── per row:
+         binding = UserNotificationChannelRepository.findByUserAndChannel(userId, TELEGRAM)
+         result  = TelegramService._sendMessage(binding.identifier, text)
+         NotificationRepository.update(id, {telegramStatus:'sent'|'failed', telegramAttempts++, telegramSentAt, telegramError})
+         AuditService.log({action:'SEND', module:'notificationChannel', ...})
+```
+
+Same structure for `processGoogleChatQueue()`. Retryable failures
+(HTTP 429 / 5xx / transport) leave the row `pending` for the next
+sweep; non-retryable (401 / 403 / 4xx) flip to `failed` immediately.
+
+Channel inbound flow (Telegram-only, long-polling):
+
+```
+pollTelegramUpdates()  [every 5 min]
+   ├── LockService.getScriptLock()
+   ├── PropertiesService.getProperty('TELEGRAM_LAST_UPDATE_ID') → offset
+   ├── HTTP POST /getUpdates {offset+1, allowed_updates:['message']}
+   └── per update:
+         if '/start'  → send welcome
+         if '/help'   → send command list
+         if '/link 123456' →
+             UserNotificationChannelRepository.findByPendingCode(code)
+             .update({identifier: chatId, status: Active, verifiedAt})
+             AuditService.log({action:'LINK'})
+             send confirmation
+         if '/unlink' → set status Disabled, audit UNLINK, send farewell
+   └── PropertiesService.setProperty('TELEGRAM_LAST_UPDATE_ID', maxId)
+```
+
+Design notes:
+
+- **No public webhook, no `doPost`**. The `appsscript.json` deployment
+  stays `access: DOMAIN`. Long-polling with a 0-second `timeout`
+  (short-poll) keeps every invocation well under Apps Script's 6-min
+  ceiling. Trade-off: `/link` latency is bounded by
+  `Config.NOTIFICATION_CHANNELS.TELEGRAM.POLL_EVERY_MINUTES` (default 5).
+- **Feature-flag gating at three layers**: `_emitToMany` checks
+  `Config.FEATURES.TELEGRAM/GOOGLE_CHAT` before queuing; workers
+  early-return when the flag is off (also for missing bot token in
+  Telegram's case); the UI hides the toggle columns and cards when
+  the flag is off. Flipping either flag is a single-line edit + no
+  redeploy.
+- **Token secrecy** — `TELEGRAM_BOT_TOKEN` lives only in
+  `ScriptProperties`. It is **never logged**, never sent to the
+  client, never returned from an RPC. `setupTelegramBot('<token>')`
+  validates via `getMe` before persist; passing `''` clears it.
+- **Verification code is one-time-visible.** The 6-digit Telegram
+  code is returned exactly once from `channels.telegram.generateCode`
+  and never re-exposed by `channels.getStatus`. Losing the code =
+  regenerate.
+- **Chat URL is the credential.** Anyone with the webhook URL can
+  post to the space. `GoogleChatService.validateWebhookUrl` enforces
+  the `chat.googleapis.com` host + required `key=`/`token=` params so
+  users can't paste a stolen URL from a look-alike domain by accident.
+  Rotating = delete the Chat-side webhook + re-add + re-bind.
+- **Rate-limit posture** — Telegram Bot API: 30 msg/sec global, 1/sec
+  per chat. GC webhook: ~60/min per space. Workers cap
+  `MAX_PER_RUN=30` at 15-min intervals + 120 ms sleep between sends,
+  so a run tops out at ~4 msg/sec — an order of magnitude under
+  either provider's ceiling. 429 responses respect the `retry_after`
+  hint (Telegram) up to a per-call sleep cap of 5×`RETRY_BASE_DELAY_MS`.
+- **Audit trail** — three new actions on `AUDIT_MODULE.NOTIFICATION_CHANNEL`:
+  `LINK` (code issued, binding activated), `UNLINK` (from UI / chat /
+  admin), `SEND` (one row per outbound attempt, success or terminal
+  failure). Retryable failures are NOT audited per attempt to avoid
+  noise — only the final `sent` or `failed` outcome is logged.
+- **UI feature detection** — the Preferences page fetches
+  `channels.getStatus` on load and toggles both the two extra table
+  columns AND the two binding cards on/off based on the returned
+  `features` map. No client-side check for the token or ScriptProperties.
+
 **Dashboard**
 | Action | Payload |
 |---|---|

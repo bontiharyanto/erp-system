@@ -1134,6 +1134,106 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 
 ---
 
+## 7M. Notifications multi-channel — Telegram + Google Chat (Phase 3g)
+
+### 7M.1 Migration & schema
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7M.1.1 | Run `migrateAll()` (or `migrateNotificationChannels()`) on an existing workspace | Console reports `NotificationChannel migration:` with columns added on `Notifications` + `UserPreferences` and `UserNotificationChannels` sheet created (if missing) |
+| 7M.1.2 | Re-run the migration | Second run is a no-op — no columns / sheets duplicated |
+| 7M.1.3 | Inspect `Notifications` header row | 8 new columns present at the end: `telegramStatus`, `telegramAttempts`, `telegramSentAt`, `telegramError`, `chatStatus`, `chatAttempts`, `chatSentAt`, `chatError` |
+| 7M.1.4 | Inspect `UserPreferences` header row | `telegramEnabled` + `chatEnabled` present |
+| 7M.1.5 | Inspect `UserNotificationChannels` header row | Matches the schema in `docs/02` §3.4.18b (`id`, `userId`, `channel`, `identifier`, `displayName`, `verificationCode`, `verificationExpiresAt`, `status`, `verifiedAt`, `lastSendAt`, `lastError`, + audit columns) |
+
+### 7M.2 Feature flag gating
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7M.2.1 | With `Config.FEATURES.TELEGRAM = false` AND `Config.FEATURES.GOOGLE_CHAT = false`, open Preferences | The category table shows only In-app + Email columns; the two "Connected channels" cards are hidden entirely |
+| 7M.2.2 | Emit any notification (e.g. submit an expense) | `Notifications` row lands with `telegramStatus = ''` and `chatStatus = ''`; workers ignore the row |
+| 7M.2.3 | Enable `Config.FEATURES.TELEGRAM = true` but do NOT set `TELEGRAM_BOT_TOKEN` | Preferences page still hides the Telegram column (because `channels.getStatus.features.telegram === false`); calling `channels.telegram.generateCode` from a console throws "Telegram is not enabled" |
+| 7M.2.4 | Set `TELEGRAM_BOT_TOKEN` via `setupTelegramBot('<token>')` | `getMe` round-trip succeeds; token persisted; `channels.getStatus.features.telegram = true` |
+
+### 7M.3 Telegram — bot setup
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7M.3.1 | Run `setupTelegramBot('bad-token')` | Throws `Telegram token rejected: <description>`; nothing persisted |
+| 7M.3.2 | Run `setupTelegramBot('<real-token>')` | Returns `{ ok: true, tokenPreview, botName: '@…' }`; `ScriptProperties.TELEGRAM_BOT_TOKEN` set |
+| 7M.3.3 | Run `setupTelegramBot('')` | Clears the property; `channels.getStatus.features.telegram = false` |
+| 7M.3.4 | Run `installNotificationChannelTriggers()` | Three triggers appear in Apps Script UI: `processTelegramQueue` (every 15 min), `processGoogleChatQueue` (every 15 min), `pollTelegramUpdates` (every 5 min) |
+| 7M.3.5 | Re-run the installer | Existing triggers are skipped — no duplicates |
+
+### 7M.4 Telegram — link flow
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7M.4.1 | On Preferences page click "Generate link code" | An `alert()` shows `Telegram link code: 123456` + instructions; card flips to "Awaiting /link" with expiry countdown |
+| 7M.4.2 | In the actual Telegram bot, send `/start` | Bot replies with welcome + `/help` instructions |
+| 7M.4.3 | Send `/link 123456` | Bot confirms "Linked successfully"; Preferences card shows "Linked" badge + `@handle`; `UserNotificationChannels` row now has `status = Active`, `identifier = <chatId>`, `verifiedAt` set, `verificationCode = ''` |
+| 7M.4.4 | Send `/link 999999` (wrong code) | Bot replies "Code not recognised or expired"; no row updated |
+| 7M.4.5 | Wait `> LINK_CODE_TTL_MINUTES` (default 15 min) then send `/link <original>` | Bot replies "Code expired"; user must regenerate |
+| 7M.4.6 | Click "Test send" | Bot delivers a "Test message" to the chat; toast confirms |
+| 7M.4.7 | Click "Unlink" in the UI | Confirm dialog → row flips to `Disabled`; Preferences card back to "Not linked"; a courtesy notice arrives in Telegram |
+| 7M.4.8 | Alternate: in Telegram send `/unlink` | Same outcome server-side; UI reflects Disabled on next `channels.getStatus` |
+
+### 7M.5 Telegram — outbound queue
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7M.5.1 | With an Active Telegram binding, toggle `Approvals → Telegram` ON in Preferences and Save | `UserPreferences` row for `Approval` category has `telegramEnabled = true` |
+| 7M.5.2 | Submit an expense that routes to the current user | `Notifications` row for the current user has `telegramStatus = 'pending'`; in-app row also lands |
+| 7M.5.3 | Wait until the next `processTelegramQueue` tick (or run manually) | Row flips to `telegramStatus = 'sent'`, `telegramSentAt` populated; Telegram chat receives the message with title + body + "Open in ERP" link |
+| 7M.5.4 | Simulate a transient failure (temporarily set an invalid bot token) then run the worker | Row stays `pending` with `telegramError` filled + `telegramAttempts += 1` |
+| 7M.5.5 | Restore the token and run the worker until success OR the 5th attempt | Success flips to `sent`; 5th attempt exhausts → `failed` |
+| 7M.5.6 | Toggle Approval → Telegram OFF and save; submit another expense | New Notifications row has `telegramStatus = ''` (never queued) |
+| 7M.5.7 | Simulate no binding (delete row / set Disabled), toggle back ON, submit expense | Row's `telegramStatus = ''` (channel disabled at the emit layer since binding is not Active) |
+
+### 7M.6 Google Chat — bind flow
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7M.6.1 | With `Config.FEATURES.GOOGLE_CHAT = true`, open Preferences | "Google Chat" card visible; Chat column visible in the table |
+| 7M.6.2 | Paste an invalid URL (`https://example.com/webhook`) and click "Save + test" | Toast shows `Webhook URL must be hosted on chat.googleapis.com.`; nothing persisted |
+| 7M.6.3 | Paste a webhook URL missing `key=` and `token=` params | Toast shows `Webhook URL must include key= and token= query parameters.` |
+| 7M.6.4 | Paste a valid personal webhook URL from a Google Chat space | Test message posts to the space; card shows "Verified" badge; row `status = Active`, `verifiedAt` set |
+| 7M.6.5 | Click "Test send" | Second test message arrives; `lastSendAt` updated |
+| 7M.6.6 | Click "Unlink" | Row `status = Disabled`, `identifier` cleared; card back to unbound state |
+
+### 7M.7 Google Chat — outbound queue
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7M.7.1 | Toggle `System → Chat` ON in Preferences and Save | `UserPreferences.chatEnabled = true` for `System` |
+| 7M.7.2 | Trigger any `System`-category notification (e.g. `NotificationService.emit* System` via a controller test) | `chatStatus = 'pending'` on the row |
+| 7M.7.3 | Run `processGoogleChatQueue()` | Row flips to `sent`; Chat space receives markdown-formatted message with `*bold*` + `<URL|Open in ERP>` link |
+| 7M.7.4 | Corrupt the webhook URL server-side (edit sheet) and run the worker | Non-retryable (403/404) → row flips to `failed` immediately (attempts = 1); no infinite retry loop |
+| 7M.7.5 | Restore URL; verify subsequent notifications resume successfully | Yes, next tick delivers |
+
+### 7M.8 Audit + observability
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7M.8.1 | Inspect `AuditLogs` after `generateLinkCode` | Row on module `notificationChannel`, action `LINK`, `newValue` carries `status: 'code_issued'` |
+| 7M.8.2 | Inspect `AuditLogs` after `/link CODE` succeeds | Row on module `notificationChannel`, action `LINK`, `newValue.identifier` set |
+| 7M.8.3 | Inspect `AuditLogs` after `/unlink` | Row on module `notificationChannel`, action `UNLINK`, `oldValue.identifier` present |
+| 7M.8.4 | Inspect `AuditLogs` after a successful outbound send | Row on module `notificationChannel`, action `SEND`, `newValue` carries `channel`, `userId`, `bindingId`, `category`, `type`, `ok: true` |
+| 7M.8.5 | Inspect `AuditLogs` after a terminal-failed send (attempts exhausted) | Row on module `notificationChannel`, action `SEND`, `newValue.ok: false`, `newValue.error` populated |
+| 7M.8.6 | Trigger 3 retryable failures then success | Only ONE `SEND` audit row (the final success) — retries do NOT audit per attempt |
+
+### 7M.9 Security invariants
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7M.9.1 | Inspect any RPC response for a raw bot token or webhook URL from another user | No response ever contains someone else's identifier or the raw bot token; `identifierPreview` truncates Chat URLs |
+| 7M.9.2 | Attempt to call `channels.telegram.generateCode` while unauthenticated | Returns `PERMISSION_DENIED` (session guard) |
+| 7M.9.3 | Attempt to bind a webhook URL for a different `userId` via a crafted payload | Server ignores payload's `userId`; binding always operates on `ctx.userId` |
+| 7M.9.4 | Confirm `appsscript.json` still has `access: DOMAIN` | No change from Phase 3c — no `doPost`, no `ANYONE_ANONYMOUS` |
+| 7M.9.5 | Confirm bot token never appears in `console.log` output during setup / poll / send | Only preview form (`1234…:AA…`) is ever logged |
+
+---
+
 ## 8. Approval Inbox
 
 | # | Step | ✅ Expected |

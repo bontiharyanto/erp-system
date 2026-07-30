@@ -20,6 +20,9 @@ const NotificationRepository = (function () {
       'relatedType', 'relatedId',
       'isRead', 'readAt',
       'emailStatus', 'emailAttempts', 'emailSentAt', 'emailError',
+      // Phase 3g — Telegram + Google Chat delivery columns.
+      'telegramStatus', 'telegramAttempts', 'telegramSentAt', 'telegramError',
+      'chatStatus', 'chatAttempts', 'chatSentAt', 'chatError',
     ],
   });
 
@@ -64,6 +67,14 @@ const NotificationRepository = (function () {
       emailAttempts: 0,
       emailSentAt: '',
       emailError: '',
+      telegramStatus: '',
+      telegramAttempts: 0,
+      telegramSentAt: '',
+      telegramError: '',
+      chatStatus: '',
+      chatAttempts: 0,
+      chatSentAt: '',
+      chatError: '',
     }, data), ctx);
     invalidate(record);
     return record;
@@ -80,6 +91,8 @@ const NotificationRepository = (function () {
       created.push(base.insert(Object.assign({
         isRead: false, readAt: '',
         emailStatus: '', emailAttempts: 0, emailSentAt: '', emailError: '',
+        telegramStatus: '', telegramAttempts: 0, telegramSentAt: '', telegramError: '',
+        chatStatus: '', chatAttempts: 0, chatSentAt: '', chatError: '',
       }, r), ctx));
     });
     const users = {};

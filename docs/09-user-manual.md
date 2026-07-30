@@ -422,6 +422,131 @@ takeover.
   `Config.PORTAL.VISIBLE_SUBFOLDERS`. Move it to `contracts/`,
   `photos/`, or `reports/`.
 
+### 2.12 Notifications multi-channel (Phase 3g)
+
+Two additional delivery channels alongside the existing Bell dropdown
+and email:
+
+- **Telegram** — free, official Bot API. Each staff user links their
+  personal Telegram chat to the ERP bot; approval requests, milestone
+  reminders, timesheet nags land in that chat.
+- **Google Chat** — free with Workspace. Each user creates a
+  personal Space, adds an Incoming Webhook, pastes the URL into the
+  ERP Preferences page. Notifications post to that Space.
+
+No public webhook is exposed, so the ERP deployment stays
+`access: DOMAIN` unchanged. Telegram inbound (link commands) uses
+long-polling via a scheduled trigger.
+
+**Feature flags.** `Config.FEATURES.TELEGRAM` and
+`Config.FEATURES.GOOGLE_CHAT` — both **default `false`**. Turning
+either on is admin-only:
+- **Telegram**: create a bot via `@BotFather` on Telegram
+  (`/newbot` → give it a name → save the `<numeric>:<secret>` token).
+  Then from the Apps Script editor run:
+  ```
+  setupTelegramBot('<the-token-from-BotFather>')
+  ```
+  This validates the token by calling Bot API `getMe` before
+  persisting to `ScriptProperties.TELEGRAM_BOT_TOKEN`. Once
+  persisted, flip `Config.FEATURES.TELEGRAM = true` and redeploy.
+- **Google Chat**: no admin action needed beyond flipping
+  `Config.FEATURES.GOOGLE_CHAT = true`. Each user handles their own
+  webhook URL binding.
+
+**Migration.** `migrateNotificationChannels()` — idempotent:
+1. Adds 8 delivery columns to `Notifications`
+   (`telegramStatus/Attempts/SentAt/Error` +
+   `chatStatus/Attempts/SentAt/Error`).
+2. Adds `telegramEnabled` + `chatEnabled` columns to `UserPreferences`.
+3. Creates the `UserNotificationChannels` sheet if missing.
+Wired into `migrateAll()` — new installs get everything on the first run.
+
+**Trigger installation.** After the migration, run:
+```
+installNotificationChannelTriggers()
+```
+This installs three time-based triggers:
+- `processTelegramQueue` — every 15 min (worker).
+- `processGoogleChatQueue` — every 15 min (worker).
+- `pollTelegramUpdates` — every 5 min (long-poller for inbound
+  `/link`, `/unlink`, `/help` commands).
+
+To remove them cleanly: `uninstallNotificationChannelTriggers()`.
+
+**Configuration.** `Config.NOTIFICATION_CHANNELS`:
+- `TELEGRAM.MAX_ATTEMPTS`, `MAX_PER_RUN`, `LINK_CODE_TTL_MINUTES` (15).
+- `CHAT.MAX_ATTEMPTS`, `MAX_PER_RUN`, `WEBHOOK_URL_HOST` (fixed to
+  `chat.googleapis.com`).
+- `WORKER_INTERVAL_MINUTES` (15) — controls the every-N-minute
+  cadence of both queue workers.
+
+**Onboarding a staff user.** Instructions to share with employees:
+
+*Telegram*:
+1. Open the ERP → Preferences page.
+2. Under **Connected channels → Telegram**, click "Generate link code"
+   — a 6-digit code appears in a popup (visible only once).
+3. Open Telegram, search for your bot (e.g. `@LaItpsErpBot`), press
+   Start.
+4. Send `/link 123456` (replace with your code).
+5. Bot confirms "Linked successfully" — done.
+6. Back on the Preferences page, tick the categories you want
+   delivered to Telegram (default: Approvals + Budget + Issues +
+   System).
+7. Optional: click "Send test" to confirm delivery.
+
+*Google Chat*:
+1. In Google Chat, click **+** next to Spaces → Create a space.
+   Name it (e.g. "ERP notifications"), keep it private.
+2. In the space, click the space name → **Apps & integrations** →
+   **Webhooks** → **Add webhook**.
+3. Give the webhook a name (e.g. "ERP") and save. Copy the URL that
+   appears.
+4. Open the ERP → Preferences page → Google Chat card.
+5. Paste the URL into the "Webhook URL" field and click "Save + test".
+   A test message should arrive in the space.
+6. Tick the categories you want delivered to Chat.
+
+**Auditing channel deliveries.** Every LINK / UNLINK / SEND event
+lands in `AuditLogs` under `AUDIT_MODULE.NOTIFICATION_CHANNEL`. To
+answer "why didn't Alice get the approval?" grep:
+```
+module=notificationChannel action=SEND
+   newValue.userId=<alice-user-id>
+   newValue.category=Approval
+```
+
+**Rotating a compromised Telegram bot token**:
+1. Message `@BotFather` on Telegram → `/mybots` → select bot → API
+   Token → Revoke current token.
+2. Copy the new token.
+3. From Apps Script editor: `setupTelegramBot('<new-token>')`.
+4. All existing user bindings continue to work — the chat IDs are
+   unchanged; only the bot's server-side auth token rotated.
+
+**Common tickets.**
+- **"I generated a link code but never saw it"** — Codes are shown
+  once in an `alert()`. Click "Regenerate code" on the Preferences
+  page to issue a new one. The old code stays valid until the TTL
+  expires but there's no way to re-fetch it.
+- **"Bot doesn't respond to /link"** — Check the poller is
+  installed (`installNotificationChannelTriggers()`), the
+  `TELEGRAM_BOT_TOKEN` is set, and `FEATURES.TELEGRAM = true`. The
+  poller runs every 5 min so a fresh `/link` can take up to 5 min to
+  reflect. Inspect `ScriptProperties.TELEGRAM_LAST_UPDATE_ID` — if
+  it never changes, the poller isn't running.
+- **"Chat webhook rejects with 401 / 403"** — The webhook was
+  deleted or its space was archived. The user must add a fresh
+  webhook and re-paste the URL.
+- **"User is spammed by too many Telegram messages"** — Untick the
+  categories they don't want in Preferences, or send `/unlink` in
+  the chat itself. Both flip the binding to Disabled server-side.
+- **"An admin wants to disable a user's binding without their
+  cooperation"** — Edit the `UserNotificationChannels` row directly
+  in the sheet: set `status = Disabled`, `identifier = ''`. Cache is
+  auto-invalidated on the next sheet write.
+
 ---
 
 ## 3. Director manual

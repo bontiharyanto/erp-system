@@ -38,6 +38,10 @@ const SHEETS = Object.freeze({
   TIMESHEET_ENTRIES: 'TimesheetEntries',
   NOTIFICATIONS: 'Notifications',
   USER_PREFERENCES: 'UserPreferences',
+  // Phase 3g — Notification multi-channel (Telegram + Google Chat).
+  // Stores per-user bindings between a user and an external channel
+  // identifier (Telegram chatId, Chat personal-space webhook URL).
+  USER_NOTIFICATION_CHANNELS: 'UserNotificationChannels',
   AUDIT_LOGS: 'AuditLogs',
   SETTINGS: 'Settings',
 });
@@ -76,6 +80,7 @@ const ID_PREFIX = Object.freeze({
   TIMESHEET_ENTRY: 'TSE',
   NOTIFICATION: 'NTF',
   USER_PREFERENCE: 'PRF',
+  NOTIFICATION_CHANNEL: 'NCH',
   AUDIT_LOG: 'LOG',
   SETTING: 'SET',
 });
