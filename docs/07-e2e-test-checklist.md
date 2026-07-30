@@ -440,6 +440,78 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 
 ---
 
+## 7E. Budget Requests (Phase 2e)
+
+### 7E.1 Draft lifecycle
+| # | Step | Expected |
+|---|---|---|
+| 7E.1.1 | Login as Employee → Budget requests → New | Modal opens; Project select lists all projects the user can read |
+| 7E.1.2 | Pick a project that has NO Approved budget | Source-MA select shows "No Approved budget on this project"; save blocked |
+| 7E.1.3 | Pick a project with an Approved budget, type=Increase, source MA=TOOLS, amount 3,500,000, 30-char justification | Draft row appears in list with requestNumber `BRQ-YYYY-####`; projected-impact banner shows planned + amount |
+| 7E.1.4 | Attempt to save Draft with 5-char justification | Blocked (VALIDATION_ERROR: min 15 chars) |
+| 7E.1.5 | Edit the Draft → change amount, save | Row updated; audit log records old/new; `warnings` returned when amount ≥ 25% of source planned (`LARGE_SWING`) |
+| 7E.1.6 | Delete the Draft | Row soft-deleted; a subsequent list call no longer returns it |
+| 7E.1.7 | Attempt to delete a non-Draft row | Blocked (INVALID_STATE_TRANSITION) |
+
+### 7E.2 Type branching
+| # | Step | Expected |
+|---|---|---|
+| 7E.2.1 | Type = Increase | Only source MA select is visible |
+| 7E.2.2 | Switch to Transfer | Target MA select appears; only MAs on the same budget as source appear; source MA is excluded from target options |
+| 7E.2.3 | Save a Transfer with target MA on a different budget (via crafted RPC) | Blocked (VALIDATION_ERROR: Transfer target must belong to the same budget) |
+| 7E.2.4 | Save Decrease with amount that would push planned below `realized + outstanding` | Blocked (VALIDATION_ERROR: below floor); preview banner already flagged it |
+
+### 7E.3 Approval chain routing (5M / 50M thresholds)
+| # | Step | Expected |
+|---|---|---|
+| 7E.3.1 | Submit an Increase for 3,500,000 (< PM threshold) | Chain = Finance only; status = PendingFinance |
+| 7E.3.2 | Submit an Increase for 10,000,000 (PM≤amount<Director) | Chain = PM → Finance; status = PendingPM |
+| 7E.3.3 | Submit an Increase for 75,000,000 (≥ Director threshold) | Chain = PM → Finance → Director; status = PendingPM |
+| 7E.3.4 | PM (of the project) submits a 10M Increase on their own project | Chain PM step auto-skipped; status = PendingFinance; `AUTO_APPROVED_SELF` warning surfaces |
+| 7E.3.5 | Login as Finance → Approvals inbox | Row appears with the correct current-step badge |
+| 7E.3.6 | Approve step-by-step through the ladder | Each approval advances status and fans out `_STEP_PENDING` to the next approver; requester gets `_APPROVED` on final step |
+
+### 7E.4 Apply transaction
+| # | Step | Expected |
+|---|---|---|
+| 7E.4.1 | Final Director approves a 30,000,000 Increase | Row status transitions Approved → Applied in the same call; `BudgetDetails.plannedAmount` on the source MA increases by 30M; `Budgets.totalPlanned` rolls up; audit card in the detail view shows before/after |
+| 7E.4.2 | Approve a Transfer of 20,000,000 from MARKETING to TRAVEL | Source planned drops by 20M, target rises by 20M, `Budgets.totalPlanned` unchanged; audit card shows both deltas |
+| 7E.4.3 | Approve a Decrease of 10,000,000 that leaves source above `realized + outstanding` | Source planned drops by 10M; `Budgets.totalPlanned` drops by 10M |
+| 7E.4.4 | Approve a Decrease that would land source below `realized + outstanding` (race — someone paid a big expense between submit and final approve) | Row parks in Approved with an error toast; Finance can retry once the underlying block is fixed |
+| 7E.4.5 | Notification fan-out on Apply | Requester gets `BUDGET_REQUEST_APPLIED`; project PMs on the same project also notified |
+
+### 7E.5 Reject + revise
+| # | Step | Expected |
+|---|---|---|
+| 7E.5.1 | Approver clicks Reject with 3-char reason | Blocked (VALIDATION_ERROR) |
+| 7E.5.2 | Approver clicks Reject with valid reason | Status = Rejected; reason appears at top of notes with `[Rejected on …]`; requester gets `BUDGET_REQUEST_REJECTED` notification |
+| 7E.5.3 | Requester clicks "Revise & reopen" on the Rejected row | Row returns to Draft; chain cleared; requester can edit + resubmit |
+| 7E.5.4 | Non-owner clicks Revise | PERMISSION_DENIED |
+
+### 7E.6 Stale sweep
+| # | Step | Expected |
+|---|---|---|
+| 7E.6.1 | Backdate a PendingFinance row's `submittedAt` (or `lastNudgeAt`) to > `Config.BUDGET_REQUEST.STALE_DAYS` (default 4) ago and run `runDailyReminders()` | Current approvers + requester receive `BUDGET_REQUEST_STALE`; `lastNudgeAt` bumps to today |
+| 7E.6.2 | Re-run the sweep same day | No duplicate notification (freshness filter) |
+
+### 7E.7 Dashboards
+| # | Step | Expected |
+|---|---|---|
+| 7E.7.1 | Director dashboard | "Budget requests pending" card shows total pending count + applied YTD net delta |
+| 7E.7.2 | Finance dashboard | "Budget requests to review" KPI + inbox table (project · MA · type · amount) |
+| 7E.7.3 | PM dashboard | Awaiting-my-approval count folds in budget requests pending PM on their projects; matching table |
+| 7E.7.4 | Employee dashboard | "My budget requests" KPI + table split into in-flight vs closed |
+
+### 7E.8 RBAC guards
+| # | Step | Expected |
+|---|---|---|
+| 7E.8.1 | Employee attempts to approve their own request | PERMISSION_DENIED |
+| 7E.8.2 | PM attempts to approve a request on a project they're NOT assigned to | PERMISSION_DENIED |
+| 7E.8.3 | Non-owner Employee attempts to edit someone else's Draft | PERMISSION_DENIED |
+| 7E.8.4 | Employee lists → sees only their own requests unless they have `budgetRequest.read.all` | Correct scope filtering |
+
+---
+
 ## 8. Approval Inbox
 
 | # | Step | ✅ Expected |

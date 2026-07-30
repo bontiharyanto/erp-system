@@ -29,6 +29,7 @@ const SHEETS = Object.freeze({
   PETTY_CASH_ENTRIES: 'PettyCashEntries',
   PETTY_CASH_ATTACHMENTS: 'PettyCashAttachments',
   PETTY_CASH_RECONS: 'PettyCashReconciliations',
+  BUDGET_REQUESTS: 'BudgetRequests',
   NOTIFICATIONS: 'Notifications',
   USER_PREFERENCES: 'UserPreferences',
   AUDIT_LOGS: 'AuditLogs',
@@ -60,6 +61,7 @@ const ID_PREFIX = Object.freeze({
   PETTY_CASH_ENTRY: 'PCE',
   PETTY_CASH_ATTACHMENT: 'PCA',
   PETTY_CASH_RECON: 'PCR',
+  BUDGET_REQUEST: 'BRQ',
   NOTIFICATION: 'NTF',
   USER_PREFERENCE: 'PRF',
   AUDIT_LOG: 'LOG',
@@ -103,6 +105,7 @@ const REGEX = Object.freeze({
   PETTY_CASH_FUND_NUMBER: /^PCF-\d{4}-\d{3,}$/,
   PETTY_CASH_ENTRY_NUMBER: /^PCE-\d{4}-\d{4,}$/,
   PETTY_CASH_RECON_NUMBER: /^PCR-\d{4}-\d{2,}$/,
+  BUDGET_REQUEST_NUMBER: /^BRQ-\d{4}-\d{4,}$/,
 });
 
 /** Public actions that skip session authentication. */

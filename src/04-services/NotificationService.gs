@@ -708,6 +708,163 @@ const NotificationService = (function () {
     });
   }
 
+  // ---- Budget Request (Phase 2e) --------------------------------
+
+  function emitBudgetRequestSubmitted(request, chain, ctx) {
+    if (!request || !chain) return;
+    _safe(function () {
+      if (chain.terminal && chain.terminalReason === 'approved') {
+        // Approved is the ephemeral state; Applied fires right after via
+        // emitBudgetRequestApplied, which is the user-facing "done" event.
+        emitBudgetRequestApproved(request, chain, ctx);
+        return;
+      }
+      const step = _currentStep(chain);
+      if (!step) return;
+      const recipients = _resolveApproversForStep(step, request);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.BUDGET,
+        type: NOTIFICATION_TYPE.BUDGET_REQUEST_STEP_PENDING,
+        title: 'Budget request awaiting your approval',
+        body: _requesterLabel(ctx) + ' submitted ' + (request.requestNumber || request.id) +
+          ' — ' + (request.type || 'request') + ' ' + _amount(request) +
+          (request.maCode ? ' on ' + request.maCode : '') +
+          '. Step ' + (chain.currentIndex + 1) + ' of ' + chain.steps.length +
+          ' — ' + _roleLabel(step.role) + '.',
+        link: '#/budget-requests/' + request.id,
+        relatedType: 'budgetRequest',
+        relatedId: request.id,
+      }, ctx);
+    });
+  }
+
+  function emitBudgetRequestStepAdvanced(request, chain, ctx) {
+    if (!request || !chain || chain.terminal) return;
+    _safe(function () {
+      const step = _currentStep(chain);
+      if (!step) return;
+      const recipients = _resolveApproversForStep(step, request);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.BUDGET,
+        type: NOTIFICATION_TYPE.BUDGET_REQUEST_STEP_PENDING,
+        title: 'Budget request awaiting your approval',
+        body: _actorLabel(ctx) + ' approved ' + (request.requestNumber || request.id) +
+          '. Now waiting on ' + _roleLabel(step.role) + ' — step ' +
+          (chain.currentIndex + 1) + ' of ' + chain.steps.length + '.',
+        link: '#/budget-requests/' + request.id,
+        relatedType: 'budgetRequest',
+        relatedId: request.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Fires the instant the chain lands `Approved`. The service immediately
+   * follows up with `emitBudgetRequestApplied` to tell the requester the
+   * money has moved.
+   */
+  function emitBudgetRequestApproved(request, chain, ctx) {
+    if (!request) return;
+    _safe(function () {
+      _emitToMany([request.requesterId], {
+        category: NOTIFICATION_CATEGORY.BUDGET,
+        type: NOTIFICATION_TYPE.BUDGET_REQUEST_APPROVED,
+        title: 'Your budget request was approved',
+        body: (request.requestNumber || request.id) + ' — ' + (request.type || 'request') + ' ' +
+          _amount(request) +
+          (request.maCode ? ' on ' + request.maCode : '') + ' — is fully approved.',
+        link: '#/budget-requests/' + request.id,
+        relatedType: 'budgetRequest',
+        relatedId: request.id,
+      }, ctx);
+    });
+  }
+
+  function emitBudgetRequestRejected(request, chain, ctx, reason) {
+    if (!request) return;
+    _safe(function () {
+      _emitToMany([request.requesterId], {
+        category: NOTIFICATION_CATEGORY.BUDGET,
+        type: NOTIFICATION_TYPE.BUDGET_REQUEST_REJECTED,
+        title: 'Your budget request was rejected',
+        body: (request.requestNumber || request.id) + ' was rejected by ' + _actorLabel(ctx) +
+          '. Reason: ' + (reason || '(no reason given)') + '. Revise and re-submit.',
+        link: '#/budget-requests/' + request.id,
+        relatedType: 'budgetRequest',
+        relatedId: request.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * The workhorse event — announces the delta actually landed in the
+   * Budget. Notifies requester + project PMs so the PM knows their MA
+   * headroom just changed.
+   */
+  function emitBudgetRequestApplied(request, snapshot, ctx) {
+    if (!request) return;
+    _safe(function () {
+      const recipients = [request.requesterId]
+        .concat(_projectManagersFor(request.projectId))
+        .filter(Boolean);
+      const before = Number((snapshot && snapshot.appliedBudgetDetailBefore) || 0);
+      const after = Number((snapshot && snapshot.appliedBudgetDetailAfter) || 0);
+      const bodyBits = [
+        (request.requestNumber || request.id) + ' — ' + (request.type || 'request') + ' ' +
+          _amount(request) + ' applied.',
+      ];
+      if (request.maCode) {
+        bodyBits.push(request.maCode + ' planned: ' +
+          FormatUtil.currency(before) + ' → ' + FormatUtil.currency(after) + '.');
+      }
+      if (request.type === BUDGET_REQUEST_TYPE.TRANSFER && request.targetMaCode) {
+        const t1 = Number((snapshot && snapshot.appliedTargetDetailBefore) || 0);
+        const t2 = Number((snapshot && snapshot.appliedTargetDetailAfter) || 0);
+        bodyBits.push(request.targetMaCode + ' planned: ' +
+          FormatUtil.currency(t1) + ' → ' + FormatUtil.currency(t2) + '.');
+      }
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.BUDGET,
+        type: NOTIFICATION_TYPE.BUDGET_REQUEST_APPLIED,
+        title: 'Budget request applied',
+        body: bodyBits.join(' '),
+        link: '#/budget-requests/' + request.id,
+        relatedType: 'budgetRequest',
+        relatedId: request.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Fired daily by ReminderService for every Pending* budget-request that
+   * has been sitting in the chain longer than
+   * `Config.BUDGET_REQUEST.STALE_DAYS`. The sweep pre-filters recipients
+   * so re-running on the same day is a no-op.
+   */
+  function emitBudgetRequestStale(request, recipientUserIds, ctx) {
+    if (!request) return;
+    _safe(function () {
+      const recipients = (recipientUserIds && recipientUserIds.length)
+        ? recipientUserIds
+        : [request.requesterId]
+            .concat(_projectManagersFor(request.projectId))
+            .filter(Boolean);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.BUDGET,
+        type: NOTIFICATION_TYPE.BUDGET_REQUEST_STALE,
+        title: 'Budget request awaiting action',
+        body: (request.requestNumber || request.id) + ' — ' + (request.type || 'request') + ' ' +
+          _amount(request) +
+          (request.maCode ? ' on ' + request.maCode : '') +
+          ' has been at ' + (request.status || 'Pending') + ' for more than ' +
+          ((Config.BUDGET_REQUEST && Config.BUDGET_REQUEST.STALE_DAYS) || 5) + ' days.',
+        link: '#/budget-requests/' + request.id,
+        relatedType: 'budgetRequest',
+        relatedId: request.id,
+      }, ctx);
+    });
+  }
+
   function emitBudgetRejected(budget, chain, ctx, reason) {
     if (!budget) return;
     _safe(function () {
@@ -967,6 +1124,13 @@ const NotificationService = (function () {
     emitPettyCashReconSubmitted: emitPettyCashReconSubmitted,
     emitPettyCashReconApproved: emitPettyCashReconApproved,
     emitPettyCashReconOverdue: emitPettyCashReconOverdue,
+    // Budget Request (Phase 2e)
+    emitBudgetRequestSubmitted: emitBudgetRequestSubmitted,
+    emitBudgetRequestStepAdvanced: emitBudgetRequestStepAdvanced,
+    emitBudgetRequestApproved: emitBudgetRequestApproved,
+    emitBudgetRequestRejected: emitBudgetRequestRejected,
+    emitBudgetRequestApplied: emitBudgetRequestApplied,
+    emitBudgetRequestStale: emitBudgetRequestStale,
     // Reminders (Phase 1f-β2)
     emitMilestoneReminder: emitMilestoneReminder,
     emitAssignmentEndingReminder: emitAssignmentEndingReminder,

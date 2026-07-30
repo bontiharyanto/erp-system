@@ -1633,6 +1633,254 @@ const SeedDemoData = (function () {
       ' recons=' + insertedRecons);
   }
 
+  // ---------- Budget Requests (Phase 2e) ----------
+  //
+  // Seeds mid-cycle budget-revision requests against the Sinar Jaya HQ
+  // Tower Approved FY2026 budget, so every state in the state machine is
+  // visible on first login:
+  //
+  //   1. Draft            — owner still editing
+  //   2. PendingPM        — needs the project PM to sign off
+  //   3. PendingFinance   — PM signed off, Finance next
+  //   4. PendingDirector  — clears both PM + Finance, Director next
+  //   5. Applied Increase — full ladder walked, mutation landed on MA
+  //   6. Applied Transfer — full ladder walked; source ↓ target ↑
+  //   7. Rejected         — PM rejected the request, requester can revise
+  //
+  // Applied rows also mutate the linked BudgetDetail(s) and roll up
+  // `Budgets.totalPlanned` (Transfer is net-zero on the budget header).
+  //
+  // Idempotent: dedupes on (projectId, budgetDetailId, type, amount,
+  // justification). Skips silently on repeated runs.
+
+  const BUDGET_REQUESTS = [
+    // 1. Draft — small Increase on TOOLS, PM does not need to see this yet
+    { projectName: 'Sinar Jaya HQ Tower', fiscalYear: 2026,
+      sourceCode: 'TOOLS', type: 'Increase', amount: 3500000,
+      justification: 'Adding a second Bluebeam Studio seat for the coordination team.',
+      requesterEmail: 'hendra.lesmana@acme.example',
+      status: 'Draft' },
+
+    // 2. PendingPM — small Increase (< PM threshold would auto-skip PM,
+    //    so use > 5M to land on the PM step for the project's PM)
+    { projectName: 'Sinar Jaya HQ Tower', fiscalYear: 2026,
+      sourceCode: 'TRAINING', type: 'Increase', amount: 8500000,
+      justification: 'Additional HSE certification cohort — 12 new site workers joined this month.',
+      requesterEmail: 'fajar.nugroho@acme.example',
+      status: 'PendingPM' },
+
+    // 3. PendingFinance — PM has already signed off
+    { projectName: 'Sinar Jaya HQ Tower', fiscalYear: 2026,
+      sourceCode: 'EQUIPMENT', type: 'Increase', amount: 22000000,
+      justification: 'Extended crane rental to cover slower-than-expected concrete cure on 2F slab.',
+      requesterEmail: 'budi.santoso@acme.example',
+      status: 'PendingFinance' },
+
+    // 4. PendingDirector — ≥ Director threshold (50M) → PM → Finance → Director
+    { projectName: 'Sinar Jaya HQ Tower', fiscalYear: 2026,
+      sourceCode: 'CONTINGENCY', type: 'Increase', amount: 75000000,
+      justification: 'Foundation contingency raised after rebar supplier slippage — buys us schedule float.',
+      requesterEmail: 'budi.santoso@acme.example',
+      status: 'PendingDirector' },
+
+    // 5. Applied Increase — full ladder walked, delta already applied to
+    //    the MA (updates realizedRemaining + totalPlanned rollup)
+    { projectName: 'Sinar Jaya HQ Tower', fiscalYear: 2026,
+      sourceCode: 'SALARY', type: 'Increase', amount: 30000000,
+      justification: 'Overtime coverage for weekend concrete pours during monsoon prep.',
+      requesterEmail: 'budi.santoso@acme.example',
+      status: 'Applied' },
+
+    // 6. Applied Transfer — reallocates MARKETING → TRAVEL on the same budget
+    { projectName: 'Sinar Jaya HQ Tower', fiscalYear: 2026,
+      sourceCode: 'MARKETING', targetCode: 'TRAVEL',
+      type: 'Transfer', amount: 20000000,
+      justification: 'Skipping the launch teaser drone footage — reallocating to extra site visits.',
+      requesterEmail: 'budi.santoso@acme.example',
+      status: 'Applied' },
+
+    // 7. Rejected — PM turned it down; owner can revise back to Draft
+    { projectName: 'Sinar Jaya HQ Tower', fiscalYear: 2026,
+      sourceCode: 'OTHER', type: 'Increase', amount: 6000000,
+      justification: 'Miscellaneous petty expenses buffer.',
+      requesterEmail: 'hendra.lesmana@acme.example',
+      rejectReason: 'Bundle these under the existing CONTINGENCY line, not OTHER. Please revise.',
+      status: 'Rejected' },
+  ];
+
+  function seedBudgetRequests() {
+    console.log('--- Seeding budget requests ---');
+    try {
+      OnInstall.migrateBudgetRequests();
+    } catch (e) {
+      console.warn('BudgetRequest migration failed: ' + String(e && e.message || e));
+    }
+
+    let inserted = 0, skipped = 0, applied = 0;
+
+    LockHelper.withLock(function () {
+      BUDGET_REQUESTS.forEach(function (spec) {
+        const proj = ProjectRepository.findAll().find(function (p) {
+          return p.name === spec.projectName;
+        });
+        if (!proj) { console.warn('Skipping BRQ — project not found: ' + spec.projectName); skipped++; return; }
+
+        const budget = BudgetRepository.findByProjectAndYear(proj.id, spec.fiscalYear);
+        if (!budget) { console.warn('Skipping BRQ — budget not found: ' + spec.projectName + ' FY ' + spec.fiscalYear); skipped++; return; }
+        if (budget.status !== BUDGET_STATUS.APPROVED) {
+          console.warn('Skipping BRQ — budget must be Approved but is ' + budget.status);
+          skipped++; return;
+        }
+
+        const sourceCat = BudgetCategoryRepository.findByCode(spec.sourceCode);
+        if (!sourceCat) { console.warn('Skipping BRQ — source category not found: ' + spec.sourceCode); skipped++; return; }
+        const details = BudgetDetailRepository.findByBudget(budget.id);
+        const sourceDetail = details.find(function (d) { return d.categoryId === sourceCat.id; });
+        if (!sourceDetail) { console.warn('Skipping BRQ — source MA line missing: ' + spec.sourceCode); skipped++; return; }
+
+        let targetDetail = null;
+        let targetCat = null;
+        if (spec.type === BUDGET_REQUEST_TYPE.TRANSFER) {
+          targetCat = BudgetCategoryRepository.findByCode(spec.targetCode);
+          if (!targetCat) { console.warn('Skipping Transfer BRQ — target category missing: ' + spec.targetCode); skipped++; return; }
+          targetDetail = details.find(function (d) { return d.categoryId === targetCat.id; });
+          if (!targetDetail) { console.warn('Skipping Transfer BRQ — target MA line missing: ' + spec.targetCode); skipped++; return; }
+        }
+
+        const requester = spec.requesterEmail ? UserRepository.findByEmail(spec.requesterEmail) : null;
+        const requesterId = (requester && requester.id) || 'system';
+
+        // Idempotency dedupe.
+        const dupe = BudgetRequestRepository.findByBudgetDetail(sourceDetail.id).find(function (r) {
+          return r.type === spec.type
+            && Math.abs((Number(r.amount) || 0) - (Number(spec.amount) || 0)) < 0.01
+            && String(r.justification || '') === String(spec.justification || '');
+        });
+        if (dupe) { skipped++; return; }
+
+        const nowIso = DateUtil.nowIso();
+        const requestNumber = IdGenerator.nextSequential('BUDGET_REQUEST', 'BRQ-{year}-{seq:4}');
+
+        const record = {
+          requestNumber: requestNumber,
+          projectId: proj.id,
+          budgetId: budget.id,
+          budgetDetailId: sourceDetail.id,
+          categoryId: sourceDetail.categoryId,
+          maCode: sourceDetail.maCode || '',
+          targetBudgetDetailId: targetDetail ? targetDetail.id : '',
+          targetCategoryId: targetDetail ? targetDetail.categoryId : '',
+          targetMaCode: targetDetail ? (targetDetail.maCode || '') : '',
+          type: spec.type,
+          amount: Number(spec.amount) || 0,
+          currency: Config.DEFAULT_CURRENCY || 'IDR',
+          justification: spec.justification || '',
+          requesterId: requesterId,
+          status: BUDGET_REQUEST_STATUS.DRAFT,
+          approvalChain: '',
+          notes: '',
+        };
+
+        // Non-Draft rows get a synthetic, walked-forward approval chain.
+        if (spec.status !== BUDGET_REQUEST_STATUS.DRAFT) {
+          record.submittedAt = nowIso;
+          const chain = ApprovalService.buildBudgetRequestChain({
+            amount: record.amount,
+            projectId: record.projectId,
+          }, requesterId);
+
+          let targetIdx = 0;
+          switch (spec.status) {
+            case BUDGET_REQUEST_STATUS.PENDING_PM:
+              targetIdx = chain.steps.findIndex(function (s) { return s.role === 'PM'; });
+              if (targetIdx < 0) targetIdx = 0;
+              break;
+            case BUDGET_REQUEST_STATUS.PENDING_FINANCE:
+              targetIdx = chain.steps.findIndex(function (s) { return s.role === 'FINANCE'; });
+              if (targetIdx < 0) targetIdx = 0;
+              break;
+            case BUDGET_REQUEST_STATUS.PENDING_DIRECTOR:
+              targetIdx = chain.steps.findIndex(function (s) { return s.role === 'DIRECTOR'; });
+              if (targetIdx < 0) targetIdx = 0;
+              break;
+            case BUDGET_REQUEST_STATUS.APPLIED:
+              targetIdx = chain.steps.length;
+              break;
+            case BUDGET_REQUEST_STATUS.REJECTED:
+              targetIdx = chain.currentIndex;
+              break;
+            default:
+              targetIdx = 0;
+          }
+
+          while (chain.currentIndex < targetIdx && chain.currentIndex < chain.steps.length) {
+            const step = chain.steps[chain.currentIndex];
+            if (step.status === 'pending') {
+              step.status = 'approved';
+              step.actorId = 'system';
+              step.actorLabel = 'seeded';
+              step.actedAt = nowIso;
+              step.note = 'Seeded approval';
+            }
+            chain.currentIndex++;
+          }
+          if (chain.currentIndex >= chain.steps.length) {
+            chain.terminal = true;
+            chain.terminalReason = 'approved';
+          }
+
+          if (spec.status === BUDGET_REQUEST_STATUS.REJECTED) {
+            const step = chain.steps[chain.currentIndex] || chain.steps[chain.steps.length - 1];
+            step.status = 'rejected';
+            step.actorId = 'system';
+            step.actorLabel = 'seeded';
+            step.actedAt = nowIso;
+            step.note = spec.rejectReason || 'No reason recorded.';
+            chain.terminal = true;
+            chain.terminalReason = 'rejected';
+            record.rejectedBy = 'system';
+            record.rejectedAt = nowIso;
+            record.rejectReason = spec.rejectReason || 'No reason recorded.';
+            record.notes = '[Rejected on ' + nowIso + '] ' + record.rejectReason;
+            record.status = BUDGET_REQUEST_STATUS.REJECTED;
+          } else {
+            record.approvalChain = ApprovalService.serialize(chain);
+            record.status = ApprovalService.budgetRequestStatusFor(chain);
+          }
+          record.approvalChain = ApprovalService.serialize(chain);
+
+          if (chain.terminal && chain.terminalReason === 'approved') {
+            record.approvedBy = 'system';
+            record.approvedAt = nowIso;
+          }
+        }
+
+        const insertedRec = BudgetRequestRepository.insert(record, SYSTEM_CTX);
+        inserted++;
+
+        // For Applied requests, walk the mutation through
+        // BudgetService.applyBudgetRequest so BudgetDetail figures move
+        // exactly like they would in production.
+        if (spec.status === BUDGET_REQUEST_STATUS.APPLIED) {
+          try {
+            const snapshot = BudgetService.applyBudgetRequest(insertedRec, SYSTEM_CTX);
+            BudgetRequestRepository.update(insertedRec.id, Object.assign({
+              status: BUDGET_REQUEST_STATUS.APPLIED,
+              appliedAt: nowIso,
+              appliedBy: 'system',
+            }, snapshot), SYSTEM_CTX);
+            applied++;
+          } catch (e) {
+            console.warn('Applied BRQ mutation failed for ' + insertedRec.requestNumber +
+              ': ' + String(e && e.message || e));
+          }
+        }
+      });
+    });
+
+    console.log('Budget requests inserted=' + inserted + ' skipped=' + skipped + ' applied=' + applied);
+  }
+
   // ---------- Demo login accounts ----------
   //
   // Creates one User row per role code so you can log in as each
@@ -1854,6 +2102,7 @@ const SeedDemoData = (function () {
     seedCashAdvances();
     seedIssues();
     seedPettyCash();
+    seedBudgetRequests();
     seedDemoUsers();
     seedNotifications();
     console.log('==========================================================');
@@ -1873,6 +2122,7 @@ const SeedDemoData = (function () {
     seedCashAdvances: seedCashAdvances,
     seedIssues: seedIssues,
     seedPettyCash: seedPettyCash,
+    seedBudgetRequests: seedBudgetRequests,
     seedDemoUsers: seedDemoUsers,
     seedNotifications: seedNotifications,
     seedAll: seedAll,
@@ -1921,6 +2171,10 @@ function seedDemoIssues() {
 
 function seedDemoPettyCash() {
   return SeedDemoData.seedPettyCash();
+}
+
+function seedDemoBudgetRequests() {
+  return SeedDemoData.seedBudgetRequests();
 }
 
 function seedDemoUsers() {

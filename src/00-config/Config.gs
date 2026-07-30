@@ -64,6 +64,15 @@ const Config = Object.freeze({
     CASH_ADVANCE_PM_THRESHOLD: 2000000,       // IDR 2,000,000
     CASH_ADVANCE_DIRECTOR_THRESHOLD: 20000000, // IDR 20,000,000
     PETTY_CASH_APPROVAL_THRESHOLD: 200000,     // IDR 200,000 — spends below auto-approve
+    // Phase 2e — Budget Request routing.
+    //   amount < BUDGET_REQUEST_PM_THRESHOLD       → Finance only
+    //   ≤ amount < BUDGET_REQUEST_DIRECTOR_THRESH  → PM → Finance
+    //   ≥ BUDGET_REQUEST_DIRECTOR_THRESHOLD        → PM → Finance → Director
+    //
+    // Thresholds match the Expense ladder because a budget-line increase
+    // effectively pre-approves that much future spend.
+    BUDGET_REQUEST_PM_THRESHOLD: 5000000,      // IDR 5,000,000
+    BUDGET_REQUEST_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
   },
 
   /** Password hashing parameters. */
@@ -202,6 +211,26 @@ const Config = Object.freeze({
   },
 
   /**
+   * Budget Request (Phase 2e).
+   *
+   * `STALE_DAYS` — number of days a Pending* request can sit in the chain
+   *   before ReminderService fires a `BUDGET_REQUEST_STALE` daily nudge to
+   *   the current approver + requester (idempotent per fund × day-bucket).
+   * `MAX_DECREASE_HEADROOM` — safety buffer subtracted from
+   *   `realized + outstanding` when validating a Decrease/Transfer source
+   *   line, so a request can't leave a MA line with zero headroom against
+   *   in-flight spend. Set to 0 to disable.
+   * `MIN_JUSTIFICATION_CHARS` — enforced on `justification` field so the
+   *   audit trail carries a real rationale, not "asdf".
+   */
+  BUDGET_REQUEST: {
+    STALE_DAYS: 5,
+    MAX_DECREASE_HEADROOM: 0,
+    MIN_JUSTIFICATION_CHARS: 15,
+    MAX_JUSTIFICATION_CHARS: 2000,
+  },
+
+  /**
    * Daily backup policy — Phase 1g-α.
    *
    * `runDailyBackup()` copies the primary spreadsheet into a "Backups"
@@ -239,6 +268,7 @@ const Config = Object.freeze({
     NOTIFICATION: true,
     ISSUES: true, // Phase 2c
     PETTY_CASH: true, // Phase 2d
+    BUDGET_REQUEST: true, // Phase 2e
     REPORT_EXPORT: false, // Phase 2
     DARK_MODE: false, // Phase 2
   },

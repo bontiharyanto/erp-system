@@ -199,6 +199,28 @@ const OnInstall = (function () {
       'notes',
     ],
 
+    // Phase 2e — Budget Request (mid-cycle revision to an Approved budget).
+    // For Transfer, `targetBudgetDetailId` names the receiving MA line.
+    // For Increase/Decrease, `targetBudgetDetailId` stays blank.
+    [SHEETS.BUDGET_REQUESTS]: [
+      'id', 'requestNumber',
+      'projectId', 'budgetId',
+      'budgetDetailId', 'categoryId', 'maCode',
+      'targetBudgetDetailId', 'targetCategoryId', 'targetMaCode',
+      'type', 'amount', 'currency',
+      'justification',
+      'status', 'approvalChain',
+      'requesterId',
+      'submittedAt',
+      'approvedBy', 'approvedAt',
+      'rejectedBy', 'rejectedAt', 'rejectReason',
+      'appliedAt', 'appliedBy',
+      'appliedBudgetDetailBefore', 'appliedBudgetDetailAfter',
+      'appliedTargetDetailBefore', 'appliedTargetDetailAfter',
+      'lastNudgeAt',
+      'notes',
+    ],
+
     [SHEETS.NOTIFICATIONS]: [
       'id', 'userId', 'category', 'type',
       'title', 'body', 'link',
@@ -1238,6 +1260,34 @@ const OnInstall = (function () {
     return result;
   }
 
+  // -------------------------------------------------------------------------
+  // migrateBudgetRequests — Phase 2e retrofit
+  //
+  // Creates the single BudgetRequests sheet if missing and backfills any
+  // Phase-2e columns onto existing sheets (belt-and-braces for workspaces
+  // that pre-date the release). Idempotent — safe to re-run.
+  //
+  // No row-level mutation. There is no legacy schema — Phase 2e is
+  // green-field and reuses BudgetDetails as the target of Applied changes.
+  // -------------------------------------------------------------------------
+  function migrateBudgetRequests() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.BUDGET_REQUESTS, SCHEMA[SHEETS.BUDGET_REQUESTS], result);
+    _ensureColumns(ss, SHEETS.BUDGET_REQUESTS, SCHEMA[SHEETS.BUDGET_REQUESTS], result);
+
+    console.log('BudgetRequest migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
   return {
     setupSpreadsheet: setupSpreadsheet,
     setupDriveRoot: setupDriveRoot,
@@ -1256,6 +1306,7 @@ const OnInstall = (function () {
     migrateCashAdvance: migrateCashAdvance,
     migrateProjectIssues: migrateProjectIssues,
     migratePettyCash: migratePettyCash,
+    migrateBudgetRequests: migrateBudgetRequests,
     installNotificationTriggers: installNotificationTriggers,
     uninstallNotificationTriggers: uninstallNotificationTriggers,
     installBackupTrigger: installBackupTrigger,
@@ -1343,6 +1394,10 @@ function migrateCashAdvance() {
 
 function migrateProjectIssues() {
   return OnInstall.migrateProjectIssues();
+}
+
+function migrateBudgetRequests() {
+  return OnInstall.migrateBudgetRequests();
 }
 
 function migratePettyCash() {

@@ -86,6 +86,7 @@ erp-system/
 │   │   ├── CashAdvanceService.gs
 │   │   ├── ProjectIssueService.gs
 │   │   ├── PettyCashService.gs
+│   │   ├── BudgetRequestService.gs
 │   │   ├── ApprovalService.gs
 │   │   ├── NotificationService.gs
 │   │   ├── EmailService.gs
@@ -102,7 +103,8 @@ erp-system/
 │   │   ├── ExpenseValidator.gs
 │   │   ├── CashAdvanceValidator.gs
 │   │   ├── IssueValidator.gs
-│   │   └── PettyCashValidator.gs
+│   │   ├── PettyCashValidator.gs
+│   │   └── BudgetRequestValidator.gs
 │   │
 │   ├── 06-controllers/
 │   │   ├── AuthController.gs
@@ -115,6 +117,7 @@ erp-system/
 │   │   ├── CashAdvanceController.gs
 │   │   ├── IssueController.gs
 │   │   ├── PettyCashController.gs
+│   │   ├── BudgetRequestController.gs
 │   │   ├── DashboardController.gs
 │   │   └── NotificationController.gs
 │   │
@@ -374,6 +377,19 @@ Semua controller return:
 | `pettyCash.upsertReconciliation` | `{id?, fundId, periodStart, periodEnd, physicalBalance, varianceReason?}` |
 | `pettyCash.submitReconciliation` | `{id}` |
 | `pettyCash.approveReconciliation` | `{id, comment?}` (Finance; auto-generates Adjustment if variance ≠ 0) |
+
+**Budget Request (Phase 2e)**
+| Action | Payload |
+|---|---|
+| `budgetRequest.list` | `{projectId?, budgetId?, budgetDetailId?, status?, type?, requesterId?, mine?, awaitingMe?}` |
+| `budgetRequest.get` | `{id}` — request + source/target MA joins + decorated chain |
+| `budgetRequest.upsert` | `{id?, projectId, budgetDetailId, type, amount, currency?, justification, targetBudgetDetailId?, notes?}` (Draft only) |
+| `budgetRequest.submit` | `{id}` — builds chain via `ApprovalService.buildBudgetRequestChain`; auto-Applies if the chain lands terminal-Approved in the same call |
+| `budgetRequest.approve` | `{id, note?}` — advances chain; final approver auto-Applies the delta to `BudgetDetails` and rolls up `Budgets.totalPlanned` |
+| `budgetRequest.reject` | `{id, reason}` — any Pending* → Rejected |
+| `budgetRequest.revise` | `{id}` — Rejected → Draft; owner only |
+| `budgetRequest.delete` | `{id}` — Draft only |
+| `budgetRequest.listPending` | `{}` — every row in a Pending* state (used by reminder sweep + dashboards) |
 
 **Dashboard**
 | Action | Payload |

@@ -81,6 +81,9 @@ const DashboardService = (function () {
       pettyCashEntries: (typeof PettyCashEntryRepository !== 'undefined')
         ? PettyCashEntryRepository.findAll()
         : [],
+      budgetRequests: (typeof BudgetRequestRepository !== 'undefined')
+        ? BudgetRequestRepository.findAll()
+        : [],
     };
   }
 
@@ -177,6 +180,29 @@ const DashboardService = (function () {
       _card('petty_cash_balance', 'Petty cash on hand', pcBalanceTotal, 'payments',
         pcActiveFunds.length + ' funds · ' + pcLowFunds.length + ' below threshold',
         '#/petty-cash', 'currency')
+    );
+
+    // Phase 2e — Budget request surface for Director oversight.
+    const brqPending = (s.budgetRequests || []).filter(function (r) {
+      return !r.isDeleted
+        && (r.status === BUDGET_REQUEST_STATUS.PENDING_PM
+          || r.status === BUDGET_REQUEST_STATUS.PENDING_FINANCE
+          || r.status === BUDGET_REQUEST_STATUS.PENDING_DIRECTOR);
+    });
+    const brqAppliedYtd = (s.budgetRequests || []).filter(function (r) {
+      return r.status === BUDGET_REQUEST_STATUS.APPLIED
+        && Date.parse(r.appliedAt || r.updatedAt || r.createdAt) >= _yearStart();
+    });
+    const brqAppliedNetDelta = brqAppliedYtd.reduce(function (t, r) {
+      const amt = Number(r.amount) || 0;
+      if (r.type === BUDGET_REQUEST_TYPE.INCREASE) return t + amt;
+      if (r.type === BUDGET_REQUEST_TYPE.DECREASE) return t - amt;
+      return t;
+    }, 0);
+    view.cards.push(
+      _card('budget_requests', 'Budget requests pending', brqPending.length, 'edit_note',
+        brqAppliedYtd.length + ' applied YTD · net ' + _fmtCurrency(brqAppliedNetDelta),
+        '#/budget-requests')
     );
 
     view.charts.expenseByMonth = _expenseByMonth(s.expenses, 6);
@@ -376,6 +402,37 @@ const DashboardService = (function () {
             (Number(f.currentBalance) || 0) < (Number(f.replenishThreshold) || 0),
         };
       });
+
+    // Phase 2e — Budget request Finance surface (approval inbox).
+    const financeBrqInbox = (s.budgetRequests || []).filter(function (r) {
+      if (!r || r.isDeleted) return false;
+      if (r.status !== BUDGET_REQUEST_STATUS.PENDING_FINANCE
+        && r.status !== BUDGET_REQUEST_STATUS.PENDING_PM
+        && r.status !== BUDGET_REQUEST_STATUS.PENDING_DIRECTOR) return false;
+      const chain = ApprovalService.parse(r.approvalChain);
+      const step = chain ? _currentStep(chain) : null;
+      return !step || step.role === 'FINANCE';
+    });
+    if (financeBrqInbox.length) {
+      view.cards.push(
+        _card('budget_requests_inbox', 'Budget requests to review', financeBrqInbox.length, 'edit_note',
+          'Waiting on Finance', '#/budget-requests')
+      );
+    }
+    view.tables.budgetRequestsInbox = financeBrqInbox
+      .sort(function (a, b) { return String(b.submittedAt || '').localeCompare(String(a.submittedAt || '')); })
+      .slice(0, 8)
+      .map(function (r) {
+        return {
+          id: r.id,
+          number: r.requestNumber,
+          projectName: _lookupName(s.projects, r.projectId),
+          maCode: r.maCode,
+          type: r.type,
+          amount: Number(r.amount) || 0,
+          submittedAt: r.submittedAt,
+        };
+      });
   }
 
   // -----------------------------------------------------------------
@@ -425,6 +482,14 @@ const DashboardService = (function () {
       const step = chain ? _currentStep(chain) : null;
       return step && step.role === 'PM' && myProjectIds.indexOf(a.projectId) !== -1;
     });
+    // Phase 2e — Budget requests where I'm the PM.
+    const pmBrqInbox = (s.budgetRequests || []).filter(function (r) {
+      if (r.isDeleted) return false;
+      if (r.status !== BUDGET_REQUEST_STATUS.PENDING_PM) return false;
+      const chain = ApprovalService.parse(r.approvalChain);
+      const step = chain ? _currentStep(chain) : null;
+      return step && step.role === 'PM' && myProjectIds.indexOf(r.projectId) !== -1;
+    });
 
     // Overdue milestones on my projects.
     const myOverdue = _overdueMilestones(s.milestones).filter(function (m) {
@@ -445,8 +510,11 @@ const DashboardService = (function () {
         myProjects.length + ' total across all statuses', '#/projects'),
       _card('team_size', 'Team headcount', teamHeadcount, 'group',
         'Unique employees across my projects'),
-      _card('pm_inbox', 'Awaiting my approval', pmInbox.length + pmAdvanceInbox.length, 'rule_folder',
-        pmInbox.length + ' expenses · ' + pmAdvanceInbox.length + ' cash advances', '#/approvals'),
+      _card('pm_inbox', 'Awaiting my approval',
+        pmInbox.length + pmAdvanceInbox.length + pmBrqInbox.length, 'rule_folder',
+        pmInbox.length + ' expenses · ' + pmAdvanceInbox.length + ' advances · ' +
+          pmBrqInbox.length + ' budget requests',
+        '#/approvals'),
       _card('my_overdue', 'Overdue milestones', myOverdue.length, 'schedule',
         myOverdue.length ? 'Attention needed' : 'On track'),
       _card('my_issues', 'Open issues on my projects', myOpenIssues.length, 'report_problem',
@@ -466,6 +534,21 @@ const DashboardService = (function () {
         status: i.status,
       };
     });
+
+    view.tables.budgetRequestsInbox = pmBrqInbox
+      .sort(function (a, b) { return String(b.submittedAt || '').localeCompare(String(a.submittedAt || '')); })
+      .slice(0, 8)
+      .map(function (r) {
+        return {
+          id: r.id,
+          number: r.requestNumber,
+          projectName: _lookupName(s.projects, r.projectId),
+          maCode: r.maCode,
+          type: r.type,
+          amount: Number(r.amount) || 0,
+          submittedAt: r.submittedAt,
+        };
+      });
 
     view.charts.teamAllocation = _teamAllocation(teamAssignments, myProjects, s.employees);
 
@@ -663,6 +746,39 @@ const DashboardService = (function () {
           role: i.assignedTo === ctx.userId ? 'assignee' : 'reporter',
         };
       });
+
+    // Phase 2e — Budget requests I raised, sorted by activity.
+    const myBrq = (s.budgetRequests || []).filter(function (r) {
+      return !r.isDeleted && r.requesterId === ctx.userId;
+    });
+    const myBrqInFlight = myBrq.filter(function (r) {
+      return r.status === BUDGET_REQUEST_STATUS.DRAFT
+        || r.status === BUDGET_REQUEST_STATUS.PENDING_PM
+        || r.status === BUDGET_REQUEST_STATUS.PENDING_FINANCE
+        || r.status === BUDGET_REQUEST_STATUS.PENDING_DIRECTOR;
+    });
+    if (myBrq.length) {
+      view.cards.push(
+        _card('my_budget_requests', 'My budget requests', myBrqInFlight.length, 'edit_note',
+          myBrqInFlight.length + ' in flight · ' + (myBrq.length - myBrqInFlight.length) + ' closed',
+          '#/budget-requests')
+      );
+      view.tables.myBudgetRequests = myBrq
+        .sort(function (a, b) { return String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')); })
+        .slice(0, 6)
+        .map(function (r) {
+          return {
+            id: r.id,
+            number: r.requestNumber,
+            projectName: _lookupName(s.projects, r.projectId),
+            maCode: r.maCode,
+            type: r.type,
+            amount: Number(r.amount) || 0,
+            status: r.status,
+            submittedAt: r.submittedAt,
+          };
+        });
+    }
   }
 
   // -----------------------------------------------------------------

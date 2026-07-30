@@ -199,7 +199,32 @@ As Director you have `issue.escalate` scope=all — use it sparingly when
 you want to attach yourself to a chain by naming yourself as
 `escalatedTo` and giving the PMs a rationale in the reason field.
 
-### 3.6 Reviewing dashboards without approving
+### 3.6 Approving budget requests (Phase 2e)
+
+Budget requests are mid-cycle revisions to an *already Approved* budget:
+someone asks to Increase, Decrease, or Transfer a specific MA line.
+Amounts ≥ `Config.APPROVAL.BUDGET_REQUEST_DIRECTOR_THRESHOLD` (default
+**IDR 50 M**) arrive at your inbox after PM and Finance have already
+approved.
+
+The detail page shows:
+- **Type + Amount** card — Increase, Decrease, or Transfer;
+- **Source MA** — code, planned, realized;
+- **Target MA** (Transfer only) — code, planned, realized;
+- **Approval chain** with the routing rule (PM → Finance → Director);
+- **Applied delta (audit)** card — appears once you click Approve; it
+  captures the exact planned figure on the source (and target) before
+  and after your approval, so the audit trail can reconstruct the
+  history months later.
+
+Your click is the moment the budget actually moves. The final Approve
+mutates `BudgetDetails.plannedAmount` (and rolls up `Budget.totalPlanned`
+for Increase / Decrease) in the same transaction — there is no
+"Approved but not moved" phantom state. Reject with a clear reason if
+the request needs revision; the requester can revise-and-reopen from
+the Rejected row.
+
+### 3.7 Reviewing dashboards without approving
 
 Everything visible on the dashboard is **read-only** from the Director
 seat except the approvals module — you cannot edit projects or employees.
@@ -328,6 +353,33 @@ Typical PM actions:
 Overdue-SLA issues auto-escalate once via the daily sweep — no user
 action required. The escalation banner on the detail view shows exactly
 why (SLA breach vs. manual escalate).
+
+### 4.9 Approving / raising budget requests (Phase 2e)
+
+Two related workflows meet on the **Budget requests** page:
+
+**Approving.** For requests IDR 5 M – 50 M on your project you're the
+first approver. Sidebar → **Approvals** → filter *Budget request*, or
+open **Budget requests** and turn on the "Awaiting me" checkbox. Same
+self-approval auto-skip applies (if you're PM on the project AND the
+requester, the PM step is skipped).
+
+Before you approve, glance at:
+
+- **Type** — Increase / Decrease / Transfer;
+- **Source MA numbers** — planned + realized side-by-side with the
+  projected new planned figure;
+- **Justification** — reject with reason if it's vague ("need more
+  budget" isn't enough);
+- **`LARGE_SWING` warning** — the amount is ≥ 25% of the source MA's
+  current planned. Not a block, just a nudge to look twice.
+
+**Raising a request.** Sidebar → **Budget requests** → **New**. Pick
+the project, choose Increase / Decrease / Transfer, pick the source MA
+(only MAs on an Approved budget appear), enter amount + a real
+justification. For Transfer, pick a target MA on the SAME budget. The
+projected-impact banner shows the new planned figure and flags floor
+violations before you submit. Save as Draft, then Submit.
 
 ---
 
@@ -552,7 +604,33 @@ When a project ends or a custodian leaves, close the fund:
 
 Closing is terminal — the fund becomes read-only.
 
-### 5.9 Reports
+### 5.9 Budget requests (Phase 2e)
+
+Budget requests are formal, audit-trailed changes to an *already
+Approved* budget — Increase, Decrease, or Transfer against a specific
+MA line. Finance is always in the chain, so every mid-cycle move
+crosses your desk.
+
+**Reviewing.** Sidebar → **Approvals** → filter *Budget request*, or
+open **Budget requests** and turn on "Awaiting me". For each row:
+
+- Confirm the **type** matches the intent — Transfer keeps
+  `Budget.totalPlanned` flat, Increase/Decrease shift it;
+- Sanity check the **projected planned figure** against what the
+  project can actually realize this cycle;
+- If the row has a **`MA_OVER_PLAN_HISTORY`** warning, that MA has
+  already been Increased ≥ 2× this cycle — flag to the PM that a
+  re-plan may be healthier than another patch;
+- Reject with a clear reason on anything vague or unjustified.
+
+**Once you approve.** The chain either advances to Director (for ≥
+IDR 50 M) or, if you were the final step, immediately Applies the
+delta to the underlying MA line and (for Increase/Decrease) rolls it
+up to the budget header. If the Apply fails (e.g. someone raced the
+budget into a non-Approved state), the row parks in `Approved` and
+you retry from the detail view once the block is cleared.
+
+### 5.10 Reports
 
 For reporting, Finance can:
 - Filter Expenses list by date range + status
@@ -761,7 +839,38 @@ resubmit).
 If you skip a month, the app will nag you daily via
 `PETTY_CASH_RECON_OVERDUE` — and Finance too.
 
-### 6.7 Editing / resubmitting
+### 6.7 Raising a budget request (Phase 2e)
+
+If a project's Approved budget doesn't match reality anymore — a
+category needs more room, a category has slack you'd like to move,
+or a category can be trimmed — the formal path is a **Budget
+request**, not editing the budget directly (which locks after
+approval).
+
+1. Sidebar → **Budget requests** → **New**.
+2. Pick a project (only those with an *Approved* budget appear).
+3. Choose the type:
+   - **Increase** — add money to one MA;
+   - **Decrease** — take money out of one MA (cannot go below the MA's
+     `realized + outstanding`);
+   - **Transfer** — move money from one MA to another on the same
+     budget (net-zero for the budget).
+4. Pick the source MA. For Transfer, also pick a target MA (same
+   budget, different MA).
+5. Enter the amount and a real justification (≥ 15 chars). Reference
+   change orders, scope changes, or the ticket that triggered the ask
+   — a vague reason is the fastest way to a reject.
+6. The **Projected impact** banner shows the new planned figure. If it
+   goes red, the number would push the MA below realized+outstanding
+   and Finance will reject; adjust before you submit.
+7. Save as Draft first, review, then **Submit for approval**.
+
+You'll get bell + email pings for every step (`_STEP_PENDING`,
+`_APPROVED`, `_REJECTED`, `_APPLIED`). If it's rejected you can
+click **Revise & reopen** to send it back to Draft, edit, and
+resubmit.
+
+### 6.8 Editing / resubmitting
 
 If your expense **or cash advance** is `Rejected`:
 1. Sidebar → **Expenses** / **Cash advances** → find the row → open
@@ -769,7 +878,7 @@ If your expense **or cash advance** is `Rejected`:
 3. **Edit** the fields that were wrong (or attach a better receipt)
 4. **Resubmit** — the chain starts over
 
-### 6.8 Notifications
+### 6.9 Notifications
 
 The bell (top-right) shows updates on:
 - Your expenses moving through approval / rejection / payment

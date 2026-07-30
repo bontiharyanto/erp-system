@@ -721,14 +721,30 @@ Deliverables:
 - **Migration**: `migratePettyCash()` idempotently creates the four new sheets and ensures every column exists on pre-existing workspaces.
 - **Seed data**: 2 sample funds (one project-linked site fund, one HQ office fund) + 15 entries spread across Draft / Submitted / Approved / Rejected / Posted for both types and both funds + 1 completed monthly reconciliation on the site fund so every dashboard card, filter, and role view has realistic content out of the box.
 
-##### 12.10.e Remaining Phase 2 features (one PR each)
+##### 12.10.e Phase 2e — Budget Request formal workflow ✅ DONE
 
-1. **Phase 2e — Budget Request** formal workflow
-2. **Phase 2f — Reports export** (PDF via HtmlService → Blob, XLSX via Sheets copy)
-3. **Phase 2g — Advanced Filter builder**
-4. **Phase 2h — Bulk import CSV**
-5. **Phase 2i — Google Calendar sync** for milestones
-6. **Phase 2j — Dark mode**
+Deliverables:
+- **BudgetRequest domain**: new `BudgetRequests` sheet with denormalised MA columns (source `budgetDetailId` + `categoryId` + `maCode`; optional `target*` triplet for Transfer). Applied requests carry before/after snapshots (`appliedBudgetDetailBefore/After`, `appliedTargetDetailBefore/After`) so the audit trail records the exact planned-figure delta, not just the request amount.
+- **Types**: `Increase` (adds to a single MA), `Decrease` (subtracts; must respect `realized + outstanding + MAX_DECREASE_HEADROOM`), `Transfer` (moves budget between two MAs on the SAME approved budget; net-zero on `Budget.totalPlanned`).
+- **State machine**: `Draft → PendingPM → PendingFinance → PendingDirector → Approved → Applied` (+ `Rejected → revise → Draft`). `Approved → Applied` happens in the same transaction as the final approval so there is no phantom "Approved but not moved" row — the delta lands on `BudgetDetails` (and `Budgets.totalPlanned` for Increase/Decrease) inside the same lock window.
+- **Approval chain**: `ApprovalService.buildBudgetRequestChain()` reuses the shared engine with dedicated thresholds — PM step ≥ `Config.APPROVAL.BUDGET_REQUEST_PM_THRESHOLD` (5M), Director step ≥ `Config.APPROVAL.BUDGET_REQUEST_DIRECTOR_THRESHOLD` (50M). Finance is always in the chain. Self-approval auto-skip applies to the PM step only.
+- **Guardrails** (service-side, needing cross-record lookups): parent Budget must be `Approved` (mid-cycle revisions only); Decrease/Transfer source respects `realized + outstanding + MAX_DECREASE_HEADROOM`; Transfer target must live on the same budget as source.
+- **Soft warnings**: `LARGE_SWING` (amount ≥ 25% of source planned), `MA_OVER_PLAN_HISTORY` (source MA already increased ≥ 2× this cycle), `AUTO_APPROVED_SELF` (chain skipped a step where requester = approver).
+- **Notifications**: 6 new event types (`BUDGET_REQUEST_SUBMITTED`, `_STEP_PENDING`, `_APPROVED`, `_REJECTED`, `_APPLIED`, `_STALE`) fanning out via `NotificationService` and honouring per-user preferences.
+- **Reminders**: `ReminderService.runDailyReminders()` now sweeps pending budget requests older than `Config.BUDGET_REQUEST.STALE_DAYS` (default 4) and pings the current approver + requester (`BUDGET_REQUEST_STALE`), freshness-filtered by `lastNudgeAt` so re-runs don't spam.
+- **Dashboards**: Director gets "Budget requests pending" KPI + applied-YTD delta card; Finance gets "Budget requests to review" KPI + inbox table (project + MA + amount + type); PM's approval inbox count folds in budget requests awaiting the PM step on their projects; Employee gets "My budget requests" KPI + in-flight/closed table.
+- **UI**: full list + detail views (`#/budget-requests` and `#/budget-requests/:id`) with filters (project, status, type, mine, awaiting me), type-aware create/edit modal (Transfer branch renders the target-MA picker limited to the same budget), projected-impact preview that flags floor violations before submit, reject-with-reason modal, applied-delta audit card on completed requests, and inline approval-chain visualisation.
+- **RBAC**: `budgetRequest` resource added to `PERMISSION_MATRIX` across all six roles with granular actions (`read`, `create`, `update`, `delete`, `approve.pm`, `approve.finance`, `approve.director`) and appropriate scopes (`own`, `team`, `all`).
+- **Migration**: `migrateBudgetRequests()` idempotently creates the sheet and ensures every column exists on pre-existing workspaces.
+- **Seed data**: 7 sample requests across Draft / PendingPM / PendingFinance / PendingDirector / Applied Increase / Applied Transfer / Rejected states so every dashboard card, list filter, and detail action has realistic content out of the box.
+
+##### 12.10.f Remaining Phase 2 features (one PR each)
+
+1. **Phase 2f — Reports export** (PDF via HtmlService → Blob, XLSX via Sheets copy)
+2. **Phase 2g — Advanced Filter builder**
+3. **Phase 2h — Bulk import CSV**
+4. **Phase 2i — Google Calendar sync** for milestones
+5. **Phase 2j — Dark mode**
 
 ### 12.11 Phase 3 — Future (On Demand)
 

@@ -124,6 +124,17 @@ Semua return `{ok: boolean, message: string}`.
 - Reconciliation: periodStart ≤ periodEnd; periodEnd ≤ today; physicalBalance ≥ 0; variance ≠ 0 → varianceReason 5–500 char.
 - Attachments: MIME allow-list (`application/pdf` + `image/*`); size cap `Config.PETTY_CASH.MAX_ATTACHMENT_BYTES` (10 MB default); ≤ `Config.PETTY_CASH.MAX_ATTACHMENTS_PER_ENTRY` (5) per entry.
 
+**Budget Request (Phase 2e)**
+- projectId: FK exists (not deleted).
+- budgetDetailId: FK exists (not deleted); parent Budget must be `Approved` (mid-cycle revisions only).
+- type ∈ Increase / Decrease / Transfer.
+- amount > 0.
+- Transfer: `targetBudgetDetailId` required; must live on the SAME Budget as source; source ≠ target.
+- justification: `Config.BUDGET_REQUEST.MIN_JUSTIFICATION_CHARS` (default 15) .. `MAX_JUSTIFICATION_CHARS` (default 2000).
+- Decrease / Transfer floor: `sourceDetail.plannedAmount − amount ≥ realizedAmount + outstandingAdvanceAmount − Config.BUDGET_REQUEST.MAX_DECREASE_HEADROOM` — enforced on submit and re-checked at Apply time so we can't decrease a line below money that's already been spent or reserved.
+- Reject: `rejectReason` required 5..500 char.
+- Revise: only allowed from Rejected; owner (or `budgetRequest.update.all`) only.
+
 ### 9.4 State Machines
 
 **Expense State Machine**
@@ -199,6 +210,18 @@ Draft ──submit──▶ Submitted ──approve──▶ Approved
                        ├─reject─▶ Rejected ──revise──▶ Draft
                        └─revise─▶ Revised ──▶ Draft (loop)
 ```
+
+**Budget Request State Machine (Phase 2e)**
+```
+Draft ──submit──▶ PendingPM ──approve──▶ PendingFinance ──approve──▶ PendingDirector ──approve──▶ Approved ─(auto)─▶ Applied
+  │                    │                        │                          │
+  └──edit──▶ Draft    └─reject─▶ Rejected     └─reject─▶ Rejected        └─reject─▶ Rejected
+                                              (revise ──▶ Draft on any Rejected row)
+```
+- `PendingPM` skipped when amount < `Config.APPROVAL.BUDGET_REQUEST_PM_THRESHOLD` (default IDR 5M).
+- `PendingDirector` skipped when amount < `Config.APPROVAL.BUDGET_REQUEST_DIRECTOR_THRESHOLD` (default IDR 50M).
+- Self-approval auto-skip applies to the PM step only; Finance/Director never self-skip (segregation of duties).
+- The `Approved → Applied` transition is not a separate user action — final approve mutates `BudgetDetails` (and rolls up `Budget.totalPlanned` for Increase/Decrease) in the same transaction. If the mutation fails, the row is left in `Approved` and Finance can retry manually.
 
 **Assignment State Machine**
 ```
@@ -276,6 +299,13 @@ Semua transition ilegal → `INVALID_STATE_TRANSITION` error.
 | pettyCash.post | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ custodian (auto-approved) |
 | pettyCash.reconcile | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ custodian (submit only) |
 | pettyCash.delete | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ own draft |
+| budgetRequest.read | ✓ all | ✓ all | ✓ all | ✓ own project | ✓ all | ✓ own |
+| budgetRequest.create | ✓ | ✓ | ✓ | ✓ own project | ✓ | ✓ own |
+| budgetRequest.update | ✓ | ✓ | ✓ own draft | ✓ own draft | ✓ own draft | ✓ own draft |
+| budgetRequest.approve.pm | ✓ | ✓ | ✗ | ✓ own project | ✗ | ✗ |
+| budgetRequest.approve.finance | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| budgetRequest.approve.director | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
+| budgetRequest.delete | ✓ | ✗ | ✗ | ✓ own draft | ✗ | ✓ own draft |
 | auditLog.read | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
 | dashboard.* | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ own |
 
@@ -326,6 +356,7 @@ Wajib log setiap kejadian:
 | Petty cash fund open/suspend/resume/close | pettyCash | includes reason on suspend/close |
 | Petty cash entry submit/approve/reject/post/delete | pettyCash | balance impact captured on POST |
 | Petty cash reconciliation submit/approve/reject | pettyCash | includes variance + adjustment entry id |
+| Budget request create/update/submit/approve/reject/revise/apply/delete | budgetRequest | Apply captures source (and Transfer target) planned before/after in `appliedBudgetDetailBefore/After` + `appliedTargetDetailBefore/After` |
 | User role change | user | |
 | Setting change | setting | |
 

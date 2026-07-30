@@ -25,7 +25,7 @@ function generateId(prefix) {
 }
 ```
 
-Prefix per entitas: `USR`, `EMP`, `DEP`, `POS`, `CLI`, `PRJ`, `MIL`, `ASN`, `ISS`, `BCT` (BudgetCategory), `BDG`, `BDL` (BudgetDetail), `BRQ`, `PCF` (PettyCashFund), `PCE` (PettyCashEntry), `PCA` (PettyCashAttachment), `PCR` (PettyCashReconciliation), `EXP`, `NTF`, `LOG`.
+Prefix per entitas: `USR`, `EMP`, `DEP`, `POS`, `CLI`, `PRJ`, `MIL`, `ASN`, `ISS`, `BCT` (BudgetCategory), `BDG`, `BDL` (BudgetDetail), `BRQ` (BudgetRequest, Phase 2e), `PCF` (PettyCashFund), `PCE` (PettyCashEntry), `PCA` (PettyCashAttachment), `PCR` (PettyCashReconciliation), `EXP`, `NTF`, `LOG`.
 
 ### 3.3 Sheet-per-Table Structure
 
@@ -482,12 +482,60 @@ Draft → Submitted → Approved  (Finance) → writes fund.lastReconciledAt
 - `Config.PETTY_CASH.VARIANCE_TOLERANCE` (default IDR 5K) — variance within tolerance can be approved without an adjustment.
 - `Config.PETTY_CASH.RECON_OVERDUE_DAYS` (default 30) — daily sweep raises `PETTY_CASH_RECON_OVERDUE` when a fund has no Approved recon within the window.
 
+#### 3.4.17e `BudgetRequests` (Phase 2e)
+
+Formal mid-cycle revisions against an already-Approved `Budget`. Every applied request mutates one (or two, for Transfer) `BudgetDetails` rows and — for Increase/Decrease — rolls the delta up to `Budgets.totalPlanned`.
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `BRQ_*` |
+| requestNumber | string | UNIQUE, `BRQ-YYYY-####` |
+| projectId | string | FK → Projects.id (denormalised for filters) |
+| budgetId | string | FK → Budgets.id (must be `Approved`) |
+| budgetDetailId | string | FK → BudgetDetails.id (source MA) |
+| categoryId | string | FK → BudgetCategories.id (denormalised from source detail) |
+| maCode | string | denormalised MA code (source) |
+| targetBudgetDetailId | string | FK → BudgetDetails.id (Transfer only; same budget as source) |
+| targetCategoryId | string | denormalised target category |
+| targetMaCode | string | denormalised target MA code |
+| type | enum | Increase / Decrease / Transfer |
+| amount | number | > 0 |
+| currency | string | defaults to `Config.DEFAULT_CURRENCY` |
+| justification | text | 15..2000 chars |
+| status | enum | Draft / PendingPM / PendingFinance / PendingDirector / Approved / Applied / Rejected |
+| approvalChain | text | JSON (ApprovalService shape) |
+| requesterId | string | FK → Users.id |
+| submittedAt | datetime | |
+| approvedBy / approvedAt | | final approver metadata |
+| rejectedBy / rejectedAt / rejectReason | | rejection metadata |
+| appliedAt / appliedBy | | Apply-transaction metadata (Applied only) |
+| appliedBudgetDetailBefore / After | number | source planned figures around the Apply |
+| appliedTargetDetailBefore / After | number | target planned figures around the Apply (Transfer only) |
+| lastNudgeAt | datetime | throttles daily stale-sweep notifications |
+| notes | text | free-form; reject reason gets prepended with `[Rejected on …]` |
+| audit fields | | |
+
+**State transitions** (owned by `BudgetRequestService`):
+
+```
+Draft ─submit─▶ PendingPM ─approve─▶ PendingFinance ─approve─▶ PendingDirector ─approve─▶ Approved ─(auto)─▶ Applied
+  │                │                    │                          │
+  └─────────────── reject (any step) ──────────────────────────────┘  ──▶ Rejected ─revise─▶ Draft
+```
+
+- Chain is built by `ApprovalService.buildBudgetRequestChain()` — PM step above `Config.APPROVAL.BUDGET_REQUEST_PM_THRESHOLD` (5M), Director step above `_DIRECTOR_THRESHOLD` (50M), Finance always in the chain.
+- `Approved → Applied` happens in the same transaction as the final approval; no phantom "Approved but not moved" row.
+- `Decrease` / `Transfer` source cannot fall below `realized + outstanding + Config.BUDGET_REQUEST.MAX_DECREASE_HEADROOM` — enforced on submit and on the pre-Apply guard.
+- `Transfer` target must belong to the same Approved budget as source.
+
+Retention: never — every mutation to a budget line MUST leave an audit trail.
+
 #### 3.4.18 `Notifications`
 | Column | Type | Constraint |
 |---|---|---|
 | id | string | PK, `NTF_*` |
 | userId | string | FK → Users.id (recipient) |
-| category | enum | Assignment, Approval, Milestone, Budget, CashAdvance, Issue, PettyCash, System |
+| category | enum | Assignment, Approval, Milestone, Budget, CashAdvance, Issue, PettyCash, BudgetRequest, System |
 | title | string | |
 | body | text | |
 | link | string | in-app deep link |
@@ -558,6 +606,9 @@ Clients ──(1..N)── Projects ──(1..N)── ProjectMilestones ──(
                                                                               ──(N..1)── BudgetDetails (project-linked Spend)
                                                               ──(1..N)── PettyCashReconciliations
 
+Budgets (Approved) ──(1..N)── BudgetRequests (Phase 2e) ──(N..1)── BudgetDetails (source)
+                                                        ──(0..1)── BudgetDetails (target, Transfer only)
+
 Users ──(1..N)── Notifications
 Users ──(1..N)── AuditLogs
 Users ──(1..N)── ProjectIssues (reporter / assignee / escalatedTo)
@@ -588,6 +639,9 @@ Users ──(1..N)── PettyCashFunds (custodian)
 | PettyCashEntry ↔ PettyCashAttachment | 1:N | receipts (required for Spend > threshold) |
 | PettyCashFund ↔ PettyCashReconciliation | 1:N | one per period, sign-off on physical count |
 | BudgetDetail ↔ PettyCashEntry | 1:N | project-linked Spend realizes on Post |
+| Budget ↔ BudgetRequest | 1:N | mid-cycle revisions (Phase 2e); parent must be Approved |
+| BudgetDetail ↔ BudgetRequest | 1:N | source MA; Transfer requests also reference a target BudgetDetail on the same Budget |
+| User ↔ BudgetRequest | 1:N | requester FK (Phase 2e) |
 | User ↔ Notification | 1:N | |
 | User ↔ AuditLog | 1:N | |
 

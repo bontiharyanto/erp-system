@@ -100,6 +100,42 @@ const ApprovalService = (function () {
   }
 
   /**
+   * Budget-request chain (Phase 2e). Mirrors the Expense ladder because a
+   * budget-line increase effectively pre-approves that much future spend.
+   * Finance is always in the chain; PM sits in for anything over
+   * BUDGET_REQUEST_PM_THRESHOLD; Director joins over
+   * BUDGET_REQUEST_DIRECTOR_THRESHOLD.
+   *
+   * For Transfer, the amount is what's moving in/out of each line — same
+   * ladder applies because a Transfer to a headline-critical MA can still
+   * shift meaningful spend authority.
+   */
+  function buildBudgetRequestChain(request, requesterUserId) {
+    const amount = Number(request.amount) || 0;
+    const steps = [];
+    let idx = 0;
+
+    if (amount >= (Config.APPROVAL.BUDGET_REQUEST_PM_THRESHOLD || 0)) {
+      steps.push(_makeStep(idx++, 'PM', 'budgetRequest', 'approve.pm', request.projectId || null));
+    }
+    steps.push(_makeStep(idx++, 'FINANCE', 'budgetRequest', 'approve.finance', null));
+    if (amount >= (Config.APPROVAL.BUDGET_REQUEST_DIRECTOR_THRESHOLD || 0)) {
+      steps.push(_makeStep(idx++, 'DIRECTOR', 'budgetRequest', 'approve.director', null));
+    }
+
+    const chain = {
+      version: VERSION,
+      kind: 'budgetRequest',
+      createdAt: DateUtil.nowIso(),
+      steps: steps,
+      currentIndex: 0,
+      terminal: false,
+      terminalReason: null,
+    };
+    return _autoSkipSelfApprovals(chain, requesterUserId);
+  }
+
+  /**
    * Cash advance chain (Phase 2b). Same shape as Expense — Finance is always
    * in the chain; PM and Director are added based on amount. Thresholds are
    * intentionally lower than Expense (advances are money paid out BEFORE a
@@ -184,6 +220,28 @@ const ApprovalService = (function () {
     const step = currentStep(chain);
     if (!step) return BUDGET_STATUS.APPROVED;
     return BUDGET_STATUS.SUBMITTED;
+  }
+
+  /**
+   * Budget-request mapping — Draft/PendingPM/PendingFinance/PendingDirector/
+   * Approved/Rejected. The service is responsible for the follow-on
+   * Approved → Applied transition (which mutates BudgetDetails).
+   */
+  function budgetRequestStatusFor(chain) {
+    if (!chain) return null;
+    if (chain.terminal) {
+      return chain.terminalReason === 'approved'
+        ? BUDGET_REQUEST_STATUS.APPROVED
+        : BUDGET_REQUEST_STATUS.REJECTED;
+    }
+    const step = currentStep(chain);
+    if (!step) return BUDGET_REQUEST_STATUS.APPROVED;
+    switch (step.role) {
+      case 'PM': return BUDGET_REQUEST_STATUS.PENDING_PM;
+      case 'FINANCE': return BUDGET_REQUEST_STATUS.PENDING_FINANCE;
+      case 'DIRECTOR': return BUDGET_REQUEST_STATUS.PENDING_DIRECTOR;
+      default: return BUDGET_REQUEST_STATUS.PENDING_FINANCE;
+    }
   }
 
   /**
@@ -443,10 +501,12 @@ const ApprovalService = (function () {
     buildExpenseChain: buildExpenseChain,
     buildBudgetChain: buildBudgetChain,
     buildCashAdvanceChain: buildCashAdvanceChain,
+    buildBudgetRequestChain: buildBudgetRequestChain,
     currentStep: currentStep,
     statusFor: statusFor,
     budgetStatusFor: budgetStatusFor,
     cashAdvanceStatusFor: cashAdvanceStatusFor,
+    budgetRequestStatusFor: budgetRequestStatusFor,
     isComplete: isComplete,
     canActOnCurrent: canActOnCurrent,
     advanceOnApprove: advanceOnApprove,

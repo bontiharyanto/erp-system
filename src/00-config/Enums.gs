@@ -222,6 +222,41 @@ const PETTY_CASH_RECON_STATUS = Object.freeze({
   APPROVED: 'Approved',
 });
 
+/**
+ * Budget Request state machine (Phase 2e).
+ *
+ *   Draft ─submit─▶ PendingPM ─approve─▶ PendingFinance ─approve─▶ PendingDirector ─approve─▶ Approved ─(auto)─▶ Applied
+ *     │  (PM / Director steps skipped when the amount doesn't cross their thresholds)
+ *     │
+ *     └─ reject at any step ────▶ Rejected ──(revise)──▶ Draft
+ *
+ *   `Applied` is the terminal state that actually mutates the target
+ *   `BudgetDetails` line(s) and rolls up `Budgets.totalPlanned`. We keep
+ *   Approved distinct from Applied only so we can log the two separately
+ *   in the audit trail — the transition happens in the same transaction.
+ */
+const BUDGET_REQUEST_STATUS = Object.freeze({
+  DRAFT: 'Draft',
+  PENDING_PM: 'PendingPM',
+  PENDING_FINANCE: 'PendingFinance',
+  PENDING_DIRECTOR: 'PendingDirector',
+  APPROVED: 'Approved',
+  REJECTED: 'Rejected',
+  APPLIED: 'Applied',
+});
+
+/**
+ * `Increase`  → add `amount` to source BudgetDetail's plannedAmount.
+ * `Decrease`  → subtract from source (must stay ≥ realized + outstanding).
+ * `Transfer`  → move `amount` from source line to target line WITHIN the
+ *               same Approved Budget; net effect on totalPlanned is zero.
+ */
+const BUDGET_REQUEST_TYPE = Object.freeze({
+  INCREASE: 'Increase',
+  DECREASE: 'Decrease',
+  TRANSFER: 'Transfer',
+});
+
 const NOTIFICATION_CATEGORY = Object.freeze({
   ASSIGNMENT: 'Assignment',
   APPROVAL: 'Approval',
@@ -274,6 +309,13 @@ const NOTIFICATION_TYPE = Object.freeze({
   PETTY_CASH_RECON_SUBMITTED: 'PettyCashReconSubmitted',
   PETTY_CASH_RECON_APPROVED: 'PettyCashReconApproved',
   PETTY_CASH_RECON_OVERDUE: 'PettyCashReconOverdue',
+  // Budget Request — Phase 2e
+  BUDGET_REQUEST_SUBMITTED: 'BudgetRequestSubmitted',
+  BUDGET_REQUEST_STEP_PENDING: 'BudgetRequestStepPending',
+  BUDGET_REQUEST_APPROVED: 'BudgetRequestApproved',
+  BUDGET_REQUEST_REJECTED: 'BudgetRequestRejected',
+  BUDGET_REQUEST_APPLIED: 'BudgetRequestApplied',
+  BUDGET_REQUEST_STALE: 'BudgetRequestStale',      // pending > STALE_DAYS
   // Reminders — Phase 1f-β2
   MILESTONE_UPCOMING: 'MilestoneUpcoming',   // H-3 / H-1 / day-of
   MILESTONE_OVERDUE: 'MilestoneOverdue',      // any day past due
@@ -310,6 +352,8 @@ const AUDIT_ACTION = Object.freeze({
   RECONCILE: 'RECONCILE',
   SUSPEND: 'SUSPEND',
   RESUME: 'RESUME',
+  APPLY: 'APPLY',
+  REVISE: 'REVISE',
   PASSWORD_CHANGE: 'PASSWORD_CHANGE',
   PASSWORD_RESET: 'PASSWORD_RESET',
   PERMISSION_DENIED: 'PERMISSION_DENIED',
@@ -330,6 +374,7 @@ const AUDIT_MODULE = Object.freeze({
   CASH_ADVANCE: 'cashAdvance',
   ISSUE: 'issue',
   PETTY_CASH: 'pettyCash',
+  BUDGET_REQUEST: 'budgetRequest',
   SETTING: 'setting',
 });
 
@@ -357,6 +402,8 @@ const ENUMS = Object.freeze({
   PETTY_CASH_ENTRY_TYPE,
   PETTY_CASH_ENTRY_STATUS,
   PETTY_CASH_RECON_STATUS,
+  BUDGET_REQUEST_STATUS,
+  BUDGET_REQUEST_TYPE,
   NOTIFICATION_CATEGORY,
   NOTIFICATION_TYPE,
   NOTIFICATION_EMAIL_STATUS,
