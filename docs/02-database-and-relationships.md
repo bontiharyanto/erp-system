@@ -25,7 +25,7 @@ function generateId(prefix) {
 }
 ```
 
-Prefix per entitas: `USR`, `EMP`, `DEP`, `POS`, `CLI`, `PRJ`, `MIL`, `ASN`, `ISS`, `BCT` (BudgetCategory), `BDG`, `BDL` (BudgetDetail), `BRQ`, `PCR` (PettyCash), `EXP`, `NTF`, `LOG`.
+Prefix per entitas: `USR`, `EMP`, `DEP`, `POS`, `CLI`, `PRJ`, `MIL`, `ASN`, `ISS`, `BCT` (BudgetCategory), `BDG`, `BDL` (BudgetDetail), `BRQ` (BudgetRequest, Phase 2e), `PCF` (PettyCashFund), `PCE` (PettyCashEntry), `PCA` (PettyCashAttachment), `PCR` (PettyCashReconciliation), `EXP`, `NTF`, `LOG`.
 
 ### 3.3 Sheet-per-Table Structure
 
@@ -180,8 +180,71 @@ Composite unique: (roleId, resource, action, scope).
 
 **Business rule**: multiple entries dengan role sama diperbolehkan (multiple PM per project). Historical entries dengan status Completed/Cancelled tetap disimpan.
 
-#### 3.4.11 `ProjectIssues` (Phase 2 — skema disiapkan sekarang)
-`id (ISS_*)`, `projectId (FK)`, `title`, `description`, `category`, `priority (Low/Med/High/Critical)`, `riskLevel`, `status (Open/InProgress/Resolved/Closed)`, `reportedBy (FK Employees)`, `assignedTo (FK Employees)`, `dueDate`, `resolvedAt`, `resolution`, `rootCause`, `lessonsLearned`, `escalatedTo`, audit.
+#### 3.4.11 `ProjectIssues` (Phase 2c)
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `ISS_*` |
+| issueNumber | string | UNIQUE, `ISS-YYYY-NNNN` |
+| projectId | string | FK → Projects.id |
+| milestoneId | string | FK → ProjectMilestones.id (nullable — flags milestone risk) |
+| title | string | required, 3..200 chars |
+| description | text | ≤ 4000 chars |
+| category | enum | Bug / Blocker / ChangeRequest / Question / Risk |
+| priority | enum | Low / Medium / High / Critical (drives SLA) |
+| riskLevel | enum | Low / Medium / High |
+| status | enum | Open / InProgress / Resolved / Closed |
+| reportedBy | string | FK → Users.id |
+| reportedAt | datetime | required at insert |
+| assignedTo | string | FK → Users.id (nullable while Open) |
+| assignedAt | datetime | |
+| assignedBy | string | FK → Users.id |
+| startedAt | datetime | set on Open → InProgress |
+| dueDate | date | optional target date |
+| resolvedAt | datetime | set on Resolved |
+| resolvedBy | string | FK → Users.id |
+| resolution | text | required on Resolved, 10..2000 chars |
+| closedAt | datetime | set on Closed |
+| closedBy | string | FK → Users.id |
+| reopenedAt | datetime | set on Reopen (Closed/Resolved → Open) |
+| reopenedBy | string | FK → Users.id |
+| reopenReason | text | required on Reopen, 5..500 chars |
+| rootCause | text | optional post-mortem field |
+| lessonsLearned | text | optional post-mortem field |
+| escalated | boolean | true once SLA breached OR manually escalated; cleared by Reopen |
+| escalatedAt | datetime | |
+| escalatedBy | string | FK → Users.id ('system' for SLA sweep) |
+| escalatedTo | string | FK → Users.id (nullable) |
+| escalationReason | text | 5..500 chars |
+| tags | string | comma-separated free text, ≤ 500 chars |
+| notes | text | ≤ 2000 chars |
+| audit fields | | |
+
+**State transitions**:
+```
+Open ──assign──▶ Open (assignedTo set)
+   │
+   └── start ─▶ InProgress ─ resolve ─▶ Resolved ─ close ─▶ Closed
+                     │             │           │
+                     └── reopen ───┴───────────┴──▶ Open  (clears `escalated`)
+```
+
+**Escalation**: `Config.ISSUE.SLA_DAYS_BY_PRIORITY` (Critical 1d, High 3d, Medium 7d, Low 14d, from `reportedAt`). `ReminderService` sets `escalated = true` once when breached; PMs + reporter + assignee + `escalatedTo` receive `ISSUE_ESCALATED`.
+
+#### 3.4.11a `IssueAttachments` (Phase 2c)
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `ISA_*` |
+| issueId | string | FK → ProjectIssues.id |
+| driveFileId | string | Drive file id in `<project>/issues/<issueNumber>/` |
+| filename | string | ≤ 300 chars |
+| mimeType | string | allow-list: `application/pdf` or `image/*` |
+| sizeBytes | number | server-capped by `Config.ISSUE.MAX_ATTACHMENT_BYTES` (25 MB) |
+| thumbnailUrl | string | populated by Drive when available |
+| uploadedBy | string | FK → Users.id |
+| uploadedAt | datetime | |
+| audit fields | | |
+
+Soft-deleting a row does NOT trash the Drive file directly — `ProjectIssueService.removeAttachment` owns both steps.
 
 #### 3.4.12 `BudgetCategories` (seeded)
 `id (BCT_*)`, `code`, `name`, `description`, `isSystem`, audit.
@@ -211,6 +274,7 @@ Seeded: Salary, Tools & Software, Cloud & Infrastructure, Travel, Marketing, Tra
 | plannedAmount | number | |
 | realizedAmount | number | cached |
 | remainingAmount | number | cached = planned − realized |
+| outstandingAdvanceAmount | number | cached, sum of open cash advances against this MA (Phase 2b) |
 | notes | text | |
 | audit fields | | |
 
@@ -235,14 +299,243 @@ Composite Unique: (budgetId, categoryId).
 | paidAt | datetime | |
 | paidBy | string | FK → Users.id |
 | paymentMethod | enum | Cash, Transfer, Reimbursement, CorporateCard |
+| cashAdvanceId | string | FK → CashAdvances.id (nullable, set when this expense is an auto-drafted overspend reimbursement from a cash-advance settlement) |
 | audit fields | | |
 
-#### 3.4.16 `Notifications`
+#### 3.4.16 `CashAdvances` (Phase 2b)
+
+Cash paid to an employee **before** they spend, then reconciled with receipts.
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `CA_*` |
+| advanceNumber | string | UNIQUE, `CA-YYYY-NNNN` |
+| projectId | string | FK → Projects.id |
+| budgetId | string | FK → Budgets.id |
+| budgetDetailId | string | FK → BudgetDetails.id (target MA line) |
+| categoryId | string | FK → BudgetCategories.id (denormalized) |
+| maCode | string | denormalized from BudgetDetails |
+| requesterId | string | FK → Users.id |
+| amount | number | requested advance amount |
+| currency | string | default IDR |
+| purpose | text | required, min 5 chars |
+| expectedSettlementDate | date | required, cannot be in the past at submission |
+| status | enum | Draft, PendingPM, PendingFinance, PendingDirector, Approved, Rejected, Disbursed, PendingSettlement, Settled |
+| approvalChain | text | JSON: `[{approver, role, decision, at, comment}]` |
+| submittedAt | datetime | set on first submit |
+| approvedBy / approvedAt | | terminal-Approved metadata |
+| rejectedBy / rejectedAt / rejectReason | | rejection metadata |
+| disbursedBy / disbursedAt | | Finance disbursement |
+| paymentMethod | enum | Cash, Transfer, CorporateCard |
+| paymentReference | string | e.g. transfer receipt no. |
+| settlementSubmittedAt | datetime | requester submitted receipts |
+| settlementActualAmount | number | actual spend total (from receipts) |
+| settlementExcessAmount | number | actual > advance → surplus returned to company |
+| settlementShortAmount | number | actual < advance → overspend reimbursed via auto-drafted Expense |
+| settledBy / settledAt | | Finance-finalized settlement |
+| linkedExpenseId | string | FK → Expenses.id (nullable, points at auto-drafted reimbursement expense) |
+| notes | text | |
+| audit fields | | |
+
+State transitions (owned by `CashAdvanceService`):
+
+```
+Draft → PendingPM → PendingFinance → PendingDirector → Approved → Disbursed
+                                                                    ↓
+                                                            PendingSettlement → Settled
+                                                    (any pending step) → Rejected
+```
+
+`PendingPM` and `PendingDirector` are skipped when the amount is below the
+`CASH_ADVANCE_PM_THRESHOLD` (default IDR 2M) or
+`CASH_ADVANCE_DIRECTOR_THRESHOLD` (default IDR 20M) respectively.
+
+#### 3.4.17 `CashAdvanceAttachments` (Phase 2b)
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `CAA_*` |
+| cashAdvanceId | string | FK → CashAdvances.id |
+| driveFileId | string | Drive file ID (in the CashAdvance receipts folder) |
+| filename | string | |
+| mimeType | string | must be in the MIME allow-list |
+| sizeBytes | number | ≤ `Config.EXPENSE.MAX_ATTACHMENT_BYTES` |
+| thumbnailUrl | string | |
+| uploadedBy | string | FK → Users.id |
+| uploadedAt | datetime | |
+
+#### 3.4.17a `PettyCashFunds` (Phase 2d)
+
+Standing petty-cash float held by a designated custodian, optionally scoped to a project.
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `PCF_*` |
+| fundNumber | string | UNIQUE, `PCF-YYYY-NNN` |
+| name | string | required, 3..120 chars |
+| custodianUserId | string | FK → Users.id (holder of the float) |
+| projectId | string | FK → Projects.id (nullable → org-wide fund) |
+| openingBalance | number | initial float top-up, > 0 |
+| currentBalance | number | live ledger balance (auto-maintained by service) |
+| replenishThreshold | number | low-balance trigger (default 30% of opening) |
+| currency | string | default IDR |
+| status | enum | Active / Suspended / Closed |
+| openedAt / openedBy | | fund creation metadata |
+| closedAt / closedBy / closeReason | | terminal metadata on Close |
+| lastReconciledAt | datetime | mirrored from latest Approved Reconciliation |
+| notes | text | ≤ 2000 chars |
+| audit fields | | |
+
+**Business rules**:
+- One Active fund per (custodianUserId, projectId) pair — enforced by `PettyCashValidator`.
+- `currentBalance` is never edited directly; it changes only via `adjustBalance()` called from `PettyCashService.postEntry` / `approveReconciliation`.
+- Suspend blocks new entries but keeps history queryable; Close is terminal and requires `currentBalance === 0`.
+
+#### 3.4.17b `PettyCashEntries` (Phase 2d)
+
+Individual movements against a fund (spend, replenishment, or adjustment).
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `PCE_*` |
+| entryNumber | string | UNIQUE, `PCE-YYYY-NNNN` |
+| fundId | string | FK → PettyCashFunds.id |
+| type | enum | Spend / Replenishment / Adjustment |
+| status | enum | Draft / Submitted / Approved / Rejected / Posted |
+| amount | number | absolute value (always positive) |
+| amountSigned | number | signed: `−amount` for Spend, `+amount` for Replenishment, ± for Adjustment |
+| currency | string | default IDR, must match fund |
+| entryDate | date | date of actual expense/top-up |
+| description | text | required, 5..500 chars |
+| vendor | string | ≤ 200 chars (Spend only) |
+| projectId | string | FK → Projects.id (nullable — inherits fund's project when applicable) |
+| budgetId | string | FK → Budgets.id (Spend on project fund → required) |
+| budgetDetailId | string | FK → BudgetDetails.id (Spend on project fund → required) |
+| categoryId | string | FK → BudgetCategories.id (denormalized) |
+| submittedBy / submittedAt | | first Submit metadata |
+| approvedBy / approvedAt | | terminal-Approved metadata |
+| rejectedBy / rejectedAt / rejectReason | | rejection metadata |
+| postedBy / postedAt | | ledger-posting metadata (moves the fund balance) |
+| balanceAfter | number | fund balance immediately after this entry was posted |
+| notes | text | ≤ 2000 chars |
+| audit fields | | |
+
+**State transitions** (owned by `PettyCashService`):
+
+```
+Draft → Submitted → Approved → Posted
+             │           │
+             └──────────┴──▶ Rejected  (terminal)
+```
+
+**Approval routing**:
+- `Config.APPROVAL.PETTY_CASH_APPROVAL_THRESHOLD` (default IDR 500K): amounts below it auto-approve on Submit; above it require Finance approval.
+- `Config.PETTY_CASH.MAX_SPEND_AMOUNT` (default IDR 5M) hard cap per Spend entry — larger spends must go through the regular Expense workflow.
+- `Config.PETTY_CASH.RECEIPT_REQUIRED_ABOVE` (default IDR 100K): Spend entries above this must have ≥1 attachment before Submit.
+- Project-linked Spend entries realize against `BudgetDetails.realizedAmount` on Post.
+
+#### 3.4.17c `PettyCashAttachments` (Phase 2d)
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `PCA_*` |
+| entryId | string | FK → PettyCashEntries.id |
+| driveFileId | string | Drive file id in `<project or HQ>/petty-cash/<entryNumber>/` |
+| filename | string | ≤ 300 chars |
+| mimeType | string | allow-list: `application/pdf` or `image/*` |
+| sizeBytes | number | server-capped by `Config.PETTY_CASH.MAX_ATTACHMENT_BYTES` (10 MB) |
+| thumbnailUrl | string | populated by Drive when available |
+| uploadedBy | string | FK → Users.id |
+| uploadedAt | datetime | |
+| audit fields | | |
+
+Soft-deleting an attachment row does NOT trash the Drive file directly — `PettyCashService.removeAttachment` owns both steps. Max `Config.PETTY_CASH.MAX_ATTACHMENTS_PER_ENTRY` (default 5) per entry.
+
+#### 3.4.17d `PettyCashReconciliations` (Phase 2d)
+
+Periodic sign-off comparing the ledger balance to the physical count.
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `PCR_*` |
+| reconciliationNumber | string | UNIQUE, `PCR-YYYY-NN` |
+| fundId | string | FK → PettyCashFunds.id |
+| periodStart | date | required |
+| periodEnd | date | required, ≥ periodStart |
+| openingBalance | number | fund balance at periodStart (from ledger replay) |
+| ledgerBalance | number | opening + sum of Posted entries in period |
+| physicalBalance | number | actual counted cash at periodEnd |
+| variance | number | physicalBalance − ledgerBalance |
+| varianceReason | text | required when `variance ≠ 0` (5..500 chars) |
+| status | enum | Draft / Submitted / Approved / Rejected |
+| submittedAt / submittedBy | | first Submit metadata |
+| approvedAt / approvedBy | | Finance approval; also generates an Adjustment entry when variance ≠ 0 |
+| rejectedAt / rejectedBy / rejectReason | | rejection metadata |
+| audit fields | | |
+
+**State transitions**:
+```
+Draft → Submitted → Approved  (Finance) → writes fund.lastReconciledAt
+                └──▶ Rejected                └── if variance ≠ 0 → auto-post Adjustment entry
+```
+
+- `Config.PETTY_CASH.VARIANCE_TOLERANCE` (default IDR 5K) — variance within tolerance can be approved without an adjustment.
+- `Config.PETTY_CASH.RECON_OVERDUE_DAYS` (default 30) — daily sweep raises `PETTY_CASH_RECON_OVERDUE` when a fund has no Approved recon within the window.
+
+#### 3.4.17e `BudgetRequests` (Phase 2e)
+
+Formal mid-cycle revisions against an already-Approved `Budget`. Every applied request mutates one (or two, for Transfer) `BudgetDetails` rows and — for Increase/Decrease — rolls the delta up to `Budgets.totalPlanned`.
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `BRQ_*` |
+| requestNumber | string | UNIQUE, `BRQ-YYYY-####` |
+| projectId | string | FK → Projects.id (denormalised for filters) |
+| budgetId | string | FK → Budgets.id (must be `Approved`) |
+| budgetDetailId | string | FK → BudgetDetails.id (source MA) |
+| categoryId | string | FK → BudgetCategories.id (denormalised from source detail) |
+| maCode | string | denormalised MA code (source) |
+| targetBudgetDetailId | string | FK → BudgetDetails.id (Transfer only; same budget as source) |
+| targetCategoryId | string | denormalised target category |
+| targetMaCode | string | denormalised target MA code |
+| type | enum | Increase / Decrease / Transfer |
+| amount | number | > 0 |
+| currency | string | defaults to `Config.DEFAULT_CURRENCY` |
+| justification | text | 15..2000 chars |
+| status | enum | Draft / PendingPM / PendingFinance / PendingDirector / Approved / Applied / Rejected |
+| approvalChain | text | JSON (ApprovalService shape) |
+| requesterId | string | FK → Users.id |
+| submittedAt | datetime | |
+| approvedBy / approvedAt | | final approver metadata |
+| rejectedBy / rejectedAt / rejectReason | | rejection metadata |
+| appliedAt / appliedBy | | Apply-transaction metadata (Applied only) |
+| appliedBudgetDetailBefore / After | number | source planned figures around the Apply |
+| appliedTargetDetailBefore / After | number | target planned figures around the Apply (Transfer only) |
+| lastNudgeAt | datetime | throttles daily stale-sweep notifications |
+| notes | text | free-form; reject reason gets prepended with `[Rejected on …]` |
+| audit fields | | |
+
+**State transitions** (owned by `BudgetRequestService`):
+
+```
+Draft ─submit─▶ PendingPM ─approve─▶ PendingFinance ─approve─▶ PendingDirector ─approve─▶ Approved ─(auto)─▶ Applied
+  │                │                    │                          │
+  └─────────────── reject (any step) ──────────────────────────────┘  ──▶ Rejected ─revise─▶ Draft
+```
+
+- Chain is built by `ApprovalService.buildBudgetRequestChain()` — PM step above `Config.APPROVAL.BUDGET_REQUEST_PM_THRESHOLD` (5M), Director step above `_DIRECTOR_THRESHOLD` (50M), Finance always in the chain.
+- `Approved → Applied` happens in the same transaction as the final approval; no phantom "Approved but not moved" row.
+- `Decrease` / `Transfer` source cannot fall below `realized + outstanding + Config.BUDGET_REQUEST.MAX_DECREASE_HEADROOM` — enforced on submit and on the pre-Apply guard.
+- `Transfer` target must belong to the same Approved budget as source.
+
+Retention: never — every mutation to a budget line MUST leave an audit trail.
+
+#### 3.4.18 `Notifications`
 | Column | Type | Constraint |
 |---|---|---|
 | id | string | PK, `NTF_*` |
 | userId | string | FK → Users.id (recipient) |
-| category | enum | Assignment, Approval, Milestone, Budget, Issue, System |
+| category | enum | Assignment, Approval, Milestone, Budget, CashAdvance, Issue, PettyCash, BudgetRequest, System |
 | title | string | |
 | body | text | |
 | link | string | in-app deep link |
@@ -253,7 +546,7 @@ Composite Unique: (budgetId, categoryId).
 
 Retention: auto-purge > 90 hari (Phase 2 job).
 
-#### 3.4.17 `AuditLogs` (append-only)
+#### 3.4.19 `AuditLogs` (append-only)
 | Column | Type | Constraint |
 |---|---|---|
 | id | string | PK, `LOG_*` |
@@ -270,7 +563,7 @@ Retention: auto-purge > 90 hari (Phase 2 job).
 
 **No delete, no update**. Append-only.
 
-#### 3.4.18 `Settings` & `Configurations`
+#### 3.4.20 `Settings` & `Configurations`
 Key-value store untuk konfigurasi global:
 - `Settings`: user-configurable (theme default, timezone, dsb)
 - `Configurations`: system-level (approval thresholds, retention policies)
@@ -299,16 +592,27 @@ Employees ──(N..1)── Departments
           ──(N..1)── Positions
           ──(1..N)── ProjectAssignments ──(N..1)── Projects
                                                        │
-Clients ──(1..N)── Projects ──(1..N)── ProjectMilestones
-                          ──(1..N)── ProjectIssues (Phase 2)
+Clients ──(1..N)── Projects ──(1..N)── ProjectMilestones ──(0..N)── ProjectIssues
+                          ──(1..N)── ProjectIssues (Phase 2c) ──(1..N)── IssueAttachments
                           ──(1..1)── Budgets ──(1..N)── BudgetDetails
                                                         │
                                                         └─(N..1)─ BudgetCategories
                           ──(1..N)── Expenses ──(N..1)── BudgetDetails
                                              ──(N..1)── BudgetCategories
+                          ──(1..N)── CashAdvances ──(N..1)── BudgetDetails
+                                                 ──(0..1)── Expenses (linked overspend reimbursement)
+                                                 ──(1..N)── CashAdvanceAttachments
+                          ──(0..N)── PettyCashFunds (Phase 2d) ──(1..N)── PettyCashEntries ──(1..N)── PettyCashAttachments
+                                                                              ──(N..1)── BudgetDetails (project-linked Spend)
+                                                              ──(1..N)── PettyCashReconciliations
+
+Budgets (Approved) ──(1..N)── BudgetRequests (Phase 2e) ──(N..1)── BudgetDetails (source)
+                                                        ──(0..1)── BudgetDetails (target, Transfer only)
 
 Users ──(1..N)── Notifications
 Users ──(1..N)── AuditLogs
+Users ──(1..N)── ProjectIssues (reporter / assignee / escalatedTo)
+Users ──(1..N)── PettyCashFunds (custodian)
 ```
 
 ### 4.2 Cardinality Summary
@@ -322,6 +626,22 @@ Users ──(1..N)── AuditLogs
 | Project ↔ Budget | 1:1 | 1 project = 1 budget aktif per fiscal year |
 | Budget ↔ BudgetDetail | 1:N | 1 budget banyak kategori |
 | BudgetDetail ↔ Expense | 1:N | banyak expense akumulasi ke 1 budget detail |
+| BudgetDetail ↔ CashAdvance | 1:N | 1 MA line bisa punya beberapa advance; `outstandingAdvanceAmount` = sum of Disbursed-not-Settled |
+| CashAdvance ↔ CashAdvanceAttachment | 1:N | receipts on settlement |
+| CashAdvance ↔ Expense | 0..1:1 | auto-drafted reimbursement Expense when actual > advance |
+| Project ↔ ProjectIssue | 1:N | 1 project banyak issue (Phase 2c) |
+| Milestone ↔ ProjectIssue | 0:N | optional linkage; issue can flag milestone risk |
+| ProjectIssue ↔ IssueAttachment | 1:N | evidence uploads (screenshots, logs, PDFs) |
+| User ↔ ProjectIssue | 1:N | reporter, assignee, escalatedTo are FK → Users |
+| Project ↔ PettyCashFund | 0:N | 0..N project-scoped funds; nullable projectId → org-wide (Phase 2d) |
+| User ↔ PettyCashFund | 1:N | custodian FK (Phase 2d) |
+| PettyCashFund ↔ PettyCashEntry | 1:N | ledger of spend/replenishment/adjustments |
+| PettyCashEntry ↔ PettyCashAttachment | 1:N | receipts (required for Spend > threshold) |
+| PettyCashFund ↔ PettyCashReconciliation | 1:N | one per period, sign-off on physical count |
+| BudgetDetail ↔ PettyCashEntry | 1:N | project-linked Spend realizes on Post |
+| Budget ↔ BudgetRequest | 1:N | mid-cycle revisions (Phase 2e); parent must be Approved |
+| BudgetDetail ↔ BudgetRequest | 1:N | source MA; Transfer requests also reference a target BudgetDetail on the same Budget |
+| User ↔ BudgetRequest | 1:N | requester FK (Phase 2e) |
 | User ↔ Notification | 1:N | |
 | User ↔ AuditLog | 1:N | |
 

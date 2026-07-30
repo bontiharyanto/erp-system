@@ -3,12 +3,14 @@
  *
  * Routes:
  *   approval.inbox     → items currently waiting on ctx.userId to act
- *                        (merged expenses + budgets). Payload:
- *                          { kinds?: 'expense'|'budget'|'all' (default 'all'),
+ *                        (merged expenses + budgets + cash advances).
+ *                        Payload:
+ *                          { kinds?: 'expense'|'budget'|'cashAdvance'|'all'
+ *                            (default 'all'),
  *                            limit?: number }
  *                        Returns an array of:
  *                          {
- *                            kind: 'expense' | 'budget',
+ *                            kind: 'expense' | 'budget' | 'cashAdvance',
  *                            id, number, projectId, projectName,
  *                            requesterName, amount, status,
  *                            currentStepRole, currentStepIndex,
@@ -70,10 +72,35 @@
     };
   }
 
+  function _rowFromCashAdvance(a) {
+    const chain = a.chain || null;
+    const step = chain && !chain.terminal ? chain.steps[chain.currentIndex] : null;
+    return {
+      kind: 'cashAdvance',
+      id: a.id,
+      number: a.advanceNumber,
+      projectId: a.projectId,
+      projectName: a.projectName,
+      requesterName: a.requesterName,
+      amount: Number(a.amount) || 0,
+      currency: a.currency,
+      status: a.status,
+      currentStepRole: step ? step.role : null,
+      currentStepIndex: chain ? chain.currentIndex : 0,
+      totalSteps: chain ? chain.steps.length : 1,
+      submittedAt: a.submittedAt,
+      sortKey: a.submittedAt || a.createdAt || '',
+      description: a.purpose,
+      maCode: a.maCode,
+      expectedSettlementDate: a.expectedSettlementDate,
+    };
+  }
+
   registerRoute('approval.inbox', function (payload, ctx) {
     const kinds = (payload && payload.kinds) || 'all';
     const wantExpense = kinds === 'all' || kinds === 'expense';
     const wantBudget = kinds === 'all' || kinds === 'budget';
+    const wantCashAdvance = kinds === 'all' || kinds === 'cashAdvance';
 
     const out = [];
     if (wantExpense) {
@@ -85,6 +112,11 @@
       const res = BudgetService.list({ awaitingMe: true }, ctx);
       const rows = (res && res.data) || [];
       rows.forEach(function (b) { out.push(_rowFromBudget(b)); });
+    }
+    if (wantCashAdvance && typeof CashAdvanceService !== 'undefined') {
+      const res = CashAdvanceService.list({ awaitingMe: true }, ctx);
+      const rows = (res && res.data) || [];
+      rows.forEach(function (a) { out.push(_rowFromCashAdvance(a)); });
     }
 
     // Oldest-first so the top of the inbox is the most urgent.

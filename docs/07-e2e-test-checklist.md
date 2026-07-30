@@ -1,0 +1,800 @@
+# Doc 07 — End-to-End Test Checklist
+
+**Purpose.** A manual, reproducible walkthrough that exercises every
+production-critical flow across all four business roles. Run it before every
+release, after every major schema change, and once from scratch on a fresh
+spreadsheet before UAT with real users.
+
+**Convention.**
+- ✅ Expected: what a passing run looks like.
+- ⚠️ Watch for: soft-warning surfaces that should show but NOT block.
+- 🔒 Security invariant: an outcome that MUST NOT be reachable — record any
+  breach as a P0.
+
+**Test data.** Assumes `seedAll()` has been run so demo employees, clients,
+projects, budgets, and users exist. Demo login credentials are documented
+in `SETUP.md` § "Demo login accounts".
+
+---
+
+## 0. Pre-flight
+
+### 0.1 Fresh install (only when validating install script)
+| # | Step | ✅ Expected |
+|---|---|---|
+| 0.1.1 | Run `OnInstall.setupSpreadsheet()` in a blank project | 18 sheets created; ID printed to Logs |
+| 0.1.2 | Paste ID into `Config.SPREADSHEET_ID`, re-push, run `OnInstall.setupDriveRoot()` | Drive folder ID printed |
+| 0.1.3 | Set Script Property `PASSWORD_PEPPER` (any 32+ char random) | No warning on next call |
+| 0.1.4 | Run `OnInstall.seedAll()` | Roles, permissions, departments, positions, categories, admin user seeded |
+| 0.1.5 | Run `SeedDemoData.seedAll()` | ≥ 8 employees, 4 clients, 5 projects, 2 budgets, ≥ 9 expenses, 8 demo users created |
+| 0.1.6 | Deploy Web App (Execute as: Me, Access: Anyone in domain) | URL loads login screen |
+
+### 0.2 Recurring triggers
+| # | Step | ✅ Expected |
+|---|---|---|
+| 0.2.1 | Run `installNotificationTriggers()` | 2 triggers appear (hourly email queue, daily reminders) |
+| 0.2.2 | Run `installBackupTrigger()` | 1 trigger appears (daily backup at ~02:00) |
+
+---
+
+## 1. Authentication
+
+### 1.1 Login (happy path)
+| # | Step | ✅ Expected |
+|---|---|---|
+| 1.1.1 | Load Web App URL | Login screen renders; navbar hidden |
+| 1.1.2 | Enter admin email + temp password | Redirect to `/dashboard`; navbar shows role badge |
+| 1.1.3 | Reload page | Session persists (URL preserves route); no re-login |
+
+### 1.2 Login failure & lockout
+| # | Step | ✅ Expected |
+|---|---|---|
+| 1.2.1 | Login with wrong password | Toast "Invalid credentials"; failed count increments |
+| 1.2.2 | Repeat 5× consecutively | 6th attempt shows "Account locked"; row.status = `Locked` |
+| 1.2.3 | Admin flips row.status back to `Active` | User can log in again |
+| 1.2.4 | 🔒 Try to log in with the wrong password using the correct email casing changed | Still fails; email compare is case-insensitive but password compare is exact |
+
+### 1.3 Change password
+| # | Step | ✅ Expected |
+|---|---|---|
+| 1.3.1 | Navbar → user menu → Change password | Modal opens |
+| 1.3.2 | Submit with weak password (< 8, no symbol) | Inline error listing all violations |
+| 1.3.3 | Submit with mismatched confirm | "Passwords don't match" |
+| 1.3.4 | Submit valid new password | Toast success; session terminates; login screen shown |
+| 1.3.5 | Log in with new password | Success |
+| 1.3.6 | 🔒 Try old password | Fails |
+
+### 1.4 Forgot / reset password
+| # | Step | ✅ Expected |
+|---|---|---|
+| 1.4.1 | Login → "Forgot password"; submit admin email | Toast "If the email exists, a reset link was sent"; no leak of user existence |
+| 1.4.2 | Check inbox | Reset email arrives with link containing `?token=...&email=...` |
+| 1.4.3 | Click link → new-password form | Form renders pre-filled with email |
+| 1.4.4 | Submit new password | Toast success; redirect to login |
+| 1.4.5 | 🔒 Click same reset link again | "Invalid or expired token" — single-use enforced |
+| 1.4.6 | Forgot for unknown email | Same generic "If the email exists…" (no enumeration) |
+
+### 1.5 Session lifecycle
+| # | Step | ✅ Expected |
+|---|---|---|
+| 1.5.1 | Log in; wait > `SESSION_IDLE_MINUTES` idle | Next RPC returns 401-style envelope; UI redirects to login |
+| 1.5.2 | Logout via user menu | Session token removed; next RPC returns 401 |
+| 1.5.3 | 🔒 Manually delete session row, replay old token | Rejected |
+
+---
+
+## 2. Master Data (Admin only)
+
+### 2.1 Departments
+| # | Step | ✅ Expected |
+|---|---|---|
+| 2.1.1 | Settings → Departments → create "R&D" | Row appears; audit log entry |
+| 2.1.2 | Update code with duplicate value | Validation error, no write |
+| 2.1.3 | Soft-delete a department in use by ≥ 1 employee | Blocked with descriptive error |
+
+### 2.2 Positions
+| # | Step | ✅ Expected |
+|---|---|---|
+| 2.2.1 | Settings → Positions → create with min/max salary swapped | Validation error |
+| 2.2.2 | Create valid position | Row appears |
+| 2.2.3 | Soft-delete an in-use position | Blocked |
+
+### 2.3 Budget categories
+| # | Step | ✅ Expected |
+|---|---|---|
+| 2.3.1 | Settings → Categories → create "R&D-EXPERIMENT" | Row appears with unique code |
+| 2.3.2 | Duplicate code | Validation error |
+
+---
+
+## 3. Employee CRUD (Admin)
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 3.1 | Employees → New → fill required fields, save | Redirects to list; new row on top |
+| 3.2 | Same form with duplicate email | Validation error before write |
+| 3.3 | Update phone + address | ⚠️ Toast success; audit log shows old vs new |
+| 3.4 | Filter by department + status | List filters correctly; No. column re-indexes |
+| 3.5 | Empty-state after over-filtering | "No matches" empty state with filter-off icon |
+| 3.6 | Soft delete an employee with an active assignment | Blocked with descriptive error |
+| 3.7 | Soft delete an idle employee | Row disappears from default view; still queryable with `includeDeleted=true` |
+| 3.8 | 🔒 As non-Admin user, POST `employee.create` via console | Response `PERMISSION_DENIED` |
+
+---
+
+## 4. Client + Project + Milestone
+
+### 4.1 Client
+| # | Step | ✅ Expected |
+|---|---|---|
+| 4.1.1 | Clients → New → save | Row appears with auto-generated `clientCode` |
+| 4.1.2 | Update contact email to malformed | Validation error |
+| 4.1.3 | 🔒 As Employee, try `client.create` | `PERMISSION_DENIED` |
+
+### 4.2 Project
+| # | Step | ✅ Expected |
+|---|---|---|
+| 4.2.1 | Projects → New → pick client + PM + dates + contract value | Row appears; project detail loads with tabs |
+| 4.2.2 | Set startDate > endDate | Validation error |
+| 4.2.3 | Set progress = 150 | Validation error (0–100) |
+| 4.2.4 | Change status Draft → Active | Audit log records |
+| 4.2.5 | Change status Active → Draft | Blocked by state machine |
+
+### 4.3 Milestones
+| # | Step | ✅ Expected |
+|---|---|---|
+| 4.3.1 | Project detail → Milestones tab → Add 3 milestones, weights 40/30/30 | Rows saved |
+| 4.3.2 | Add 4th milestone bringing total to 130 | ⚠️ Soft warning "Weights sum to 130 (should be 100)" — still saves |
+| 4.3.3 | dueDate > project.endDate | ⚠️ Soft warning; saved |
+| 4.3.4 | Mark milestone Completed | Progress recalculates on project card |
+
+---
+
+## 5. Assignment
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 5.1 | Project detail → Team tab → Add assignment (allocation 60%, role Developer) | Row appears |
+| 5.2 | Add same employee to another project at 60% | ⚠️ Soft warning "Employee is 120% allocated"; saves |
+| 5.3 | Add same employee to same project + same role with overlap | ⚠️ Soft warning "overlap"; saves |
+| 5.4 | Add ProjectManager to two projects | No warning (multi-project role) |
+| 5.5 | Assignment start < project.start | Validation error (hard) |
+| 5.6 | Cancel assignment | Status flips; audit log |
+| 5.7 | 🔒 As Employee, `assignment.create` for someone else | `PERMISSION_DENIED` |
+| 5.8 | Workload view — Assignments → filter by role | Rows list correct; No. column present |
+
+---
+
+## 6. Budget
+
+### 6.1 Planning
+| # | Step | ✅ Expected |
+|---|---|---|
+| 6.1.1 | Budget → New → pick project + fiscal year | Draft budget created |
+| 6.1.2 | Add 3 detail lines (categories) with amounts | Each row auto-generates a unique `maCode` in sequence (BC-YYYY-001, BC-YYYY-002…) |
+| 6.1.3 | Re-open — MA codes are STABLE across saves | `maCode` unchanged |
+| 6.1.4 | Add same category twice | Validation error (unique per budget) |
+
+### 6.2 Approval chain
+Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 6.2.1 | Submit budget with `totalPlanned` = IDR 20M | Chain = `[Finance]`; status Submitted → PendingFinance |
+| 6.2.2 | Login as Finance → Approval Inbox | Budget appears; approve | Budget → Approved
+| 6.2.3 | Submit budget with `totalPlanned` = IDR 250M | Chain = `[Finance, Director]` |
+| 6.2.4 | Approve as Finance | Chain advances to Director; still PendingApproval |
+| 6.2.5 | Approve as Director | Budget → Approved |
+| 6.2.6 | Reject at any step | Budget → Rejected; approvalChain frozen showing reject reason |
+
+### 6.3 Retrofit / grandfathering
+| # | Step | ✅ Expected |
+|---|---|---|
+| 6.3.1 | Existing Approved budgets from earlier phases | Show in list as "Approved (legacy)" — no re-approval required |
+
+---
+
+## 7. Expense
+
+### 7.1 Draft + attachments
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7.1.1 | Expense → New → pick project + MA (dropdown lists budget lines) | Form pre-populates category + maCode |
+| 7.1.2 | Attach PDF receipt (< 10 MB) | File uploaded to Drive, thumbnail shown |
+| 7.1.3 | Attach 21st receipt | Validation error (max 20) |
+| 7.1.4 | Attach 60 MB file | Validation error (max 50 MB per attachment) |
+| 7.1.5 | ⚠️ Attach `.exe` receipt (see gap in security audit — currently accepted) | Uploads; note as follow-up |
+
+### 7.2 Approval chain thresholds
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7.2.1 | Submit expense IDR 3M | Chain = `[Finance]` |
+| 7.2.2 | Submit expense IDR 20M | Chain = `[PM, Finance]` |
+| 7.2.3 | Submit expense IDR 200M | Chain = `[PM, Finance, Director]` |
+| 7.2.4 | Submit expense where requester IS the PM | PM step auto-approved with note "self-approved (PM = requester)" |
+
+### 7.3 Overspend warning
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7.3.1 | Submit expense that exceeds MA remaining | ⚠️ Soft warning surfaced in response.meta.warnings; user can confirm; row saves |
+| 7.3.2 | Approver sees same warning at approve time | Warning re-computed and shown |
+
+### 7.4 Payment / realization
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7.4.1 | After final approval, Finance marks Paid | Status → Paid; expense.realizedAt set; budget realization total updates |
+| 7.4.2 | Try to mark Paid an expense still PendingFinance | Blocked by state machine |
+| 7.4.3 | 🔒 As non-Finance, try `expense.markPaid` | `PERMISSION_DENIED` |
+
+### 7.5 Reject flow
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7.5.1 | Reject with no reason | Validation error (reason ≥ 3 chars required) |
+| 7.5.2 | Reject with reason | Status → Rejected; chain frozen; notification fires |
+
+---
+
+## 7B. Cash Advance (Phase 2b)
+
+### 7B.1 Request + draft
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7B.1.1 | Cash advances → New → pick project + MA | Form pre-populates category + maCode + shows remaining vs outstanding advances |
+| 7B.1.2 | Amount = 0 | Validation error (min IDR 0.01) |
+| 7B.1.3 | Purpose < 5 chars | Validation error |
+| 7B.1.4 | expectedSettlementDate in the past | Validation error at submit time |
+| 7B.1.5 | Save draft | Status = Draft; advance appears in list with edit / delete |
+
+### 7B.2 Approval chain thresholds
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7B.2.1 | Submit advance IDR 1M | Chain = `[Finance]` (below PM threshold 2M) |
+| 7B.2.2 | Submit advance IDR 10M | Chain = `[PM, Finance]` |
+| 7B.2.3 | Submit advance IDR 50M | Chain = `[PM, Finance, Director]` |
+| 7B.2.4 | Submit advance where requester IS the PM | PM step auto-approved with note "self-approved (PM = requester)" |
+
+### 7B.3 Approve / reject
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7B.3.1 | PM approves 10M advance | Status → PendingFinance; requester + Finance get notification |
+| 7B.3.2 | Finance rejects with reason | Status → Rejected; chain frozen; requester gets notification |
+| 7B.3.3 | Requester revises rejected advance | Status → Draft; can re-submit |
+
+### 7B.4 Disburse
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7B.4.1 | After final approval, Finance clicks "Disburse" with payment method + reference | Status → Disbursed; `BudgetDetails.outstandingAdvanceAmount` +amount; requester notified |
+| 7B.4.2 | Disburse without payment method | Validation error |
+| 7B.4.3 | 🔒 As non-Finance, try `cashAdvance.disburse` | `PERMISSION_DENIED` |
+
+### 7B.5 Settlement (exact / underspend)
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7B.5.1 | Requester uploads settlement receipt PDF | File in Drive, thumbnail visible |
+| 7B.5.2 | Requester submits settlement with `actualAmount = amount` | Status → PendingSettlement |
+| 7B.5.3 | Requester submits settlement with `actualAmount < amount` | `settlementExcessAmount` shows surplus to return |
+| 7B.5.4 | Finance finalizes | Status → Settled; `outstandingAdvanceAmount` −amount; `realizedAmount` +min(actual, amount) |
+
+### 7B.6 Settlement (overspend → auto-reimbursement)
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7B.6.1 | Requester submits settlement with `actualAmount > amount` | `settlementShortAmount` = actual − amount |
+| 7B.6.2 | Finance finalizes | Status → Settled; a new Expense (Draft, status = Draft) is auto-created with linked receipt refs; `Expenses.cashAdvanceId` = advance id; `CashAdvances.linkedExpenseId` = new expense id |
+| 7B.6.3 | Requester goes to Expenses → sees auto-drafted reimbursement | Can submit through the normal expense approval chain |
+
+### 7B.7 Overdue reminder
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7B.7.1 | Create + disburse an advance; set `expectedSettlementDate` = yesterday (test seed) | Advance appears in Finance "Overdue" list |
+| 7B.7.2 | Run `ReminderService.runDailyReminders()` manually | `CASH_ADVANCE_OVERDUE` notification fired to requester + project PMs; not re-fired if run again same day |
+
+### 7B.8 Attachments hygiene
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7B.8.1 | Attach `.exe` receipt | Rejected (MIME allow-list) |
+| 7B.8.2 | Attach 60 MB file | Rejected (max 25 MB default) |
+| 7B.8.3 | Attach 21st receipt | Rejected (max 20 per advance) |
+
+---
+
+## 7C. Project Issues (Phase 2c)
+
+### 7C.1 Reporting + edit
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7C.1.1 | Log in as Employee → Issues nav → New issue with title < 3 chars | Blocked (VALIDATION_ERROR) |
+| 7C.1.2 | Report a Bug on Project A, priority=High | Row appears in list; `escalated=false`; email/bell notification fires to project PM(s) |
+| 7C.1.3 | Edit description on own Open issue | Persists; audit log records old/new |
+| 7C.1.4 | Attempt to edit someone else's issue as Employee | PERMISSION_DENIED |
+
+### 7C.2 Assign + start + resolve + close
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7C.2.1 | PM opens issue → Assign to a user | `assignedTo` set; assignee gets `ISSUE_ASSIGNED` notification |
+| 7C.2.2 | Assignee clicks Start work (without being assigned first) | Blocked (state guard) |
+| 7C.2.3 | Assignee clicks Start work when assigned | Open → InProgress; `startedAt` set |
+| 7C.2.4 | Assignee clicks Resolve with 5-char resolution | Blocked (min 10 chars) |
+| 7C.2.5 | Assignee clicks Resolve with proper resolution | InProgress → Resolved; reporter gets `ISSUE_RESOLVED` notification |
+| 7C.2.6 | Reporter clicks Close on the Resolved issue | Resolved → Closed; assignee gets `ISSUE_CLOSED` notification |
+
+### 7C.3 Reopen
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7C.3.1 | Reporter clicks Reopen on Closed issue without a reason | Blocked (VALIDATION_ERROR) |
+| 7C.3.2 | Reporter clicks Reopen with a valid reason | Closed → Open; `escalated` reset to false; assignee gets `ISSUE_ASSIGNED` re-notification |
+
+### 7C.4 Escalation
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7C.4.1 | PM clicks Escalate on an Open Critical issue with reason | `escalated=true`; escalation banner appears; recipients get `ISSUE_ESCALATED` notification |
+| 7C.4.2 | Set a Critical issue's `reportedAt` to 2d ago (via sheet edit) then run `runDailyReminders()` | Issue flipped to `escalated=true`; SLA email fires; re-run: no double-notify |
+| 7C.4.3 | Reopen the escalated issue then run `runDailyReminders()` immediately | No re-fire (flag was cleared but SLA hasn't been re-breached from the reopen instant) |
+| 7C.4.4 | Advance reportedAt again past SLA + rerun sweep | Re-fires exactly once |
+
+### 7C.5 Attachments
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7C.5.1 | Attach a PDF screenshot on an Open issue | Row appears in attachments panel; audit log records `attachmentAdded` |
+| 7C.5.2 | Attach `.exe` file | Rejected (MIME allow-list) |
+| 7C.5.3 | Attach 21st file | Rejected (max 20 per issue) |
+| 7C.5.4 | Remove attachment | Drive file trashed; row soft-deleted |
+
+### 7C.6 SLA breach labeling
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7C.6.1 | Create High issue and edit `reportedAt` to 4d ago via sheet | List row shows Age in red (4d / 3d cap) even before the daily sweep runs |
+| 7C.6.2 | Verify `isBreachingSla=true` on `issue.get` response | ✓ |
+
+### 7C.7 Milestone linkage
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7C.7.1 | Report new issue with milestoneId pointing to a milestone on the same project | Persists; detail card shows "Milestone: X" |
+| 7C.7.2 | Report issue with milestoneId belonging to a different project | Blocked (VALIDATION_ERROR) |
+
+---
+
+## 7D. Petty Cash (Phase 2d)
+
+### 7D.1 Fund lifecycle
+| # | Step | Expected |
+|---|---|---|
+| 7D.1.1 | Login as Employee -> attempt `pettyCash.openFund` via console | PERMISSION_DENIED |
+| 7D.1.2 | Login as Finance -> Petty cash nav -> Open fund -> openingBalance = 0 | Blocked (VALIDATION_ERROR: openingBalance must be > 0) |
+| 7D.1.3 | Open fund: name "Test Site", custodian = Fajar, project = Sinar Jaya, openingBalance = 3,000,000 | Row appears with status=Active, currentBalance = openingBalance, replenishThreshold auto-set to 30% |
+| 7D.1.4 | Open a second Active fund for the same custodian+project | Blocked (VALIDATION_ERROR: only one Active fund per custodian+project) |
+| 7D.1.5 | Suspend fund with 3-char reason | Blocked (VALIDATION_ERROR) |
+| 7D.1.6 | Suspend fund with 20-char reason | status -> Suspended; audit log records old/new |
+| 7D.1.7 | Attempt to post a new entry against Suspended fund | Blocked (INVALID_STATE) |
+| 7D.1.8 | Resume the fund | status -> Active |
+| 7D.1.9 | Close fund while balance > 0 | Blocked (VALIDATION_ERROR: balance must be 0) |
+
+### 7D.2 Entry lifecycle - sub-threshold auto-approve
+| # | Step | Expected |
+|---|---|---|
+| 7D.2.1 | Custodian (Fajar) -> New entry -> Spend 200,000, description "Site refreshments" | Draft row appears with entryNumber |
+| 7D.2.2 | Submit the entry | Auto-advances to Approved (under IDR 500K threshold); Finance gets `PETTY_CASH_ENTRY_APPROVED` notification |
+| 7D.2.3 | Post the entry | status -> Posted; fund.currentBalance decreases by 200,000; `balanceAfter` recorded on entry |
+| 7D.2.4 | Attempt to edit a Posted entry | Blocked (INVALID_STATE) |
+
+### 7D.3 Entry lifecycle - over-threshold Finance review
+| # | Step | Expected |
+|---|---|---|
+| 7D.3.1 | Custodian -> Spend 900,000, description "Emergency parts" without receipt | Blocked on Submit (Config.PETTY_CASH.RECEIPT_REQUIRED_ABOVE 100K -> receipt required) |
+| 7D.3.2 | Attach PDF receipt, re-submit | status -> Submitted; Finance notified `PETTY_CASH_ENTRY_SUBMITTED` |
+| 7D.3.3 | Finance clicks Approve | status -> Approved; submitter notified `PETTY_CASH_ENTRY_APPROVED` |
+| 7D.3.4 | Finance/custodian clicks Post | Fund balance decreases; notified `PETTY_CASH_ENTRY_POSTED` |
+| 7D.3.5 | Finance clicks Reject with 3-char reason | Blocked (VALIDATION_ERROR) |
+| 7D.3.6 | Finance clicks Reject with valid reason | status -> Rejected; submitter notified `PETTY_CASH_ENTRY_REJECTED`; fund balance unchanged |
+
+### 7D.4 Spend hard cap
+| # | Step | Expected |
+|---|---|---|
+| 7D.4.1 | Custodian -> Spend 6,000,000 | Blocked on save (Config.PETTY_CASH.MAX_SPEND_AMOUNT default IDR 5M) |
+| 7D.4.2 | Adjust the amount to exactly MAX_SPEND_AMOUNT | Allowed |
+
+### 7D.5 Project-scoped budget realization
+| # | Step | Expected |
+|---|---|---|
+| 7D.5.1 | Spend on a project-linked fund without budgetDetailId | Blocked (VALIDATION_ERROR: budget triad required) |
+| 7D.5.2 | Spend on project-linked fund -> Approved -> Post | `BudgetDetails.realizedAmount` on the target line increases by the spend amount; budget dashboard updates |
+
+### 7D.6 Replenishment + low-balance sweep
+| # | Step | Expected |
+|---|---|---|
+| 7D.6.1 | Post spends until currentBalance drops below replenishThreshold | Fund flagged low; on `runDailyReminders()` custodian + Finance get `PETTY_CASH_REPLENISH_NEEDED` |
+| 7D.6.2 | Re-run `runDailyReminders()` same day | No duplicate notify (freshness filter) |
+| 7D.6.3 | Custodian creates Replenishment entry for 2,000,000 -> Submit -> Approve -> Post | Fund.currentBalance INCREASES by 2,000,000; entry.balanceAfter recorded |
+
+### 7D.7 Attachments
+| # | Step | Expected |
+|---|---|---|
+| 7D.7.1 | Attach a PDF receipt on a Draft entry | Row appears; audit log records `attachmentAdded` |
+| 7D.7.2 | Attach `.exe` file | Rejected (MIME allow-list) |
+| 7D.7.3 | Attach 6th file | Rejected (Config.PETTY_CASH.MAX_ATTACHMENTS_PER_ENTRY = 5) |
+| 7D.7.4 | Attach an 11 MB PDF | Rejected (size cap 10 MB) |
+| 7D.7.5 | Remove an attachment | Drive file trashed; row soft-deleted |
+
+### 7D.8 Reconciliation
+| # | Step | Expected |
+|---|---|---|
+| 7D.8.1 | Custodian -> Fund detail -> Reconcile -> periodEnd < periodStart | Blocked (VALIDATION_ERROR) |
+| 7D.8.2 | Reconcile with physicalBalance = ledgerBalance | Draft recon created; variance = 0 |
+| 7D.8.3 | Submit; Finance clicks Approve | status -> Approved; fund.lastReconciledAt updated |
+| 7D.8.4 | Reconcile with physicalBalance = ledgerBalance - 50,000 (outside tolerance) with no varianceReason | Blocked on save (VALIDATION_ERROR) |
+| 7D.8.5 | Add varianceReason -> Submit -> Approve | Approved; an Adjustment entry auto-posts against the fund for the variance amount; balanceAfter updated |
+| 7D.8.6 | Set fund.lastReconciledAt to 45d ago via sheet, run `runDailyReminders()` | Custodian + Finance get `PETTY_CASH_RECON_OVERDUE`; re-run same day = no duplicate |
+
+### 7D.9 Dashboards
+| # | Step | Expected |
+|---|---|---|
+| 7D.9.1 | Director dashboard | "Petty cash on hand" KPI shows sum of all fund currentBalance |
+| 7D.9.2 | Finance dashboard | "Petty cash to action" (pending approve + pending post) KPI + "Funds below threshold" table + full funds table |
+| 7D.9.3 | Employee (custodian) dashboard | "Petty cash I hold" KPI + funds-I-hold table |
+
+### 7D.10 RBAC guards
+| # | Step | Expected |
+|---|---|---|
+| 7D.10.1 | Employee attempts to Approve their own entry | PERMISSION_DENIED |
+| 7D.10.2 | PM attempts `pettyCash.fund.open` | PERMISSION_DENIED |
+| 7D.10.3 | Non-custodian Employee tries to see a fund not linked to their project | Filtered out of listFunds; direct getFund returns PERMISSION_DENIED |
+
+---
+
+## 7E. Budget Requests (Phase 2e)
+
+### 7E.1 Draft lifecycle
+| # | Step | Expected |
+|---|---|---|
+| 7E.1.1 | Login as Employee → Budget requests → New | Modal opens; Project select lists all projects the user can read |
+| 7E.1.2 | Pick a project that has NO Approved budget | Source-MA select shows "No Approved budget on this project"; save blocked |
+| 7E.1.3 | Pick a project with an Approved budget, type=Increase, source MA=TOOLS, amount 3,500,000, 30-char justification | Draft row appears in list with requestNumber `BRQ-YYYY-####`; projected-impact banner shows planned + amount |
+| 7E.1.4 | Attempt to save Draft with 5-char justification | Blocked (VALIDATION_ERROR: min 15 chars) |
+| 7E.1.5 | Edit the Draft → change amount, save | Row updated; audit log records old/new; `warnings` returned when amount ≥ 25% of source planned (`LARGE_SWING`) |
+| 7E.1.6 | Delete the Draft | Row soft-deleted; a subsequent list call no longer returns it |
+| 7E.1.7 | Attempt to delete a non-Draft row | Blocked (INVALID_STATE_TRANSITION) |
+
+### 7E.2 Type branching
+| # | Step | Expected |
+|---|---|---|
+| 7E.2.1 | Type = Increase | Only source MA select is visible |
+| 7E.2.2 | Switch to Transfer | Target MA select appears; only MAs on the same budget as source appear; source MA is excluded from target options |
+| 7E.2.3 | Save a Transfer with target MA on a different budget (via crafted RPC) | Blocked (VALIDATION_ERROR: Transfer target must belong to the same budget) |
+| 7E.2.4 | Save Decrease with amount that would push planned below `realized + outstanding` | Blocked (VALIDATION_ERROR: below floor); preview banner already flagged it |
+
+### 7E.3 Approval chain routing (5M / 50M thresholds)
+| # | Step | Expected |
+|---|---|---|
+| 7E.3.1 | Submit an Increase for 3,500,000 (< PM threshold) | Chain = Finance only; status = PendingFinance |
+| 7E.3.2 | Submit an Increase for 10,000,000 (PM≤amount<Director) | Chain = PM → Finance; status = PendingPM |
+| 7E.3.3 | Submit an Increase for 75,000,000 (≥ Director threshold) | Chain = PM → Finance → Director; status = PendingPM |
+| 7E.3.4 | PM (of the project) submits a 10M Increase on their own project | Chain PM step auto-skipped; status = PendingFinance; `AUTO_APPROVED_SELF` warning surfaces |
+| 7E.3.5 | Login as Finance → Approvals inbox | Row appears with the correct current-step badge |
+| 7E.3.6 | Approve step-by-step through the ladder | Each approval advances status and fans out `_STEP_PENDING` to the next approver; requester gets `_APPROVED` on final step |
+
+### 7E.4 Apply transaction
+| # | Step | Expected |
+|---|---|---|
+| 7E.4.1 | Final Director approves a 30,000,000 Increase | Row status transitions Approved → Applied in the same call; `BudgetDetails.plannedAmount` on the source MA increases by 30M; `Budgets.totalPlanned` rolls up; audit card in the detail view shows before/after |
+| 7E.4.2 | Approve a Transfer of 20,000,000 from MARKETING to TRAVEL | Source planned drops by 20M, target rises by 20M, `Budgets.totalPlanned` unchanged; audit card shows both deltas |
+| 7E.4.3 | Approve a Decrease of 10,000,000 that leaves source above `realized + outstanding` | Source planned drops by 10M; `Budgets.totalPlanned` drops by 10M |
+| 7E.4.4 | Approve a Decrease that would land source below `realized + outstanding` (race — someone paid a big expense between submit and final approve) | Row parks in Approved with an error toast; Finance can retry once the underlying block is fixed |
+| 7E.4.5 | Notification fan-out on Apply | Requester gets `BUDGET_REQUEST_APPLIED`; project PMs on the same project also notified |
+
+### 7E.5 Reject + revise
+| # | Step | Expected |
+|---|---|---|
+| 7E.5.1 | Approver clicks Reject with 3-char reason | Blocked (VALIDATION_ERROR) |
+| 7E.5.2 | Approver clicks Reject with valid reason | Status = Rejected; reason appears at top of notes with `[Rejected on …]`; requester gets `BUDGET_REQUEST_REJECTED` notification |
+| 7E.5.3 | Requester clicks "Revise & reopen" on the Rejected row | Row returns to Draft; chain cleared; requester can edit + resubmit |
+| 7E.5.4 | Non-owner clicks Revise | PERMISSION_DENIED |
+
+### 7E.6 Stale sweep
+| # | Step | Expected |
+|---|---|---|
+| 7E.6.1 | Backdate a PendingFinance row's `submittedAt` (or `lastNudgeAt`) to > `Config.BUDGET_REQUEST.STALE_DAYS` (default 4) ago and run `runDailyReminders()` | Current approvers + requester receive `BUDGET_REQUEST_STALE`; `lastNudgeAt` bumps to today |
+| 7E.6.2 | Re-run the sweep same day | No duplicate notification (freshness filter) |
+
+### 7E.7 Dashboards
+| # | Step | Expected |
+|---|---|---|
+| 7E.7.1 | Director dashboard | "Budget requests pending" card shows total pending count + applied YTD net delta |
+| 7E.7.2 | Finance dashboard | "Budget requests to review" KPI + inbox table (project · MA · type · amount) |
+| 7E.7.3 | PM dashboard | Awaiting-my-approval count folds in budget requests pending PM on their projects; matching table |
+| 7E.7.4 | Employee dashboard | "My budget requests" KPI + table split into in-flight vs closed |
+
+### 7E.8 RBAC guards
+| # | Step | Expected |
+|---|---|---|
+| 7E.8.1 | Employee attempts to approve their own request | PERMISSION_DENIED |
+| 7E.8.2 | PM attempts to approve a request on a project they're NOT assigned to | PERMISSION_DENIED |
+| 7E.8.3 | Non-owner Employee attempts to edit someone else's Draft | PERMISSION_DENIED |
+| 7E.8.4 | Employee lists → sees only their own requests unless they have `budgetRequest.read.all` | Correct scope filtering |
+
+---
+
+## 7F. Reports Export (Phase 2f)
+
+### 7F.1 Catalogue + visibility
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7F.1.1 | Log in as Employee → Reports nav | Catalogue lists Expense Register / Cash Advance Register / Petty Cash Statement (own scope); BudgetVsActual and Project Portfolio hidden |
+| 7F.1.2 | Log in as PM | All 6 reports listed; scope badge shows "my projects" |
+| 7F.1.3 | Log in as Finance | All 6 reports listed; scope badge shows "organisation-wide" |
+| 7F.1.4 | Log in as Director | All 6 reports listed; scope badge shows "organisation-wide" |
+
+### 7F.2 Budget vs Actual
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7F.2.1 | Pick BudgetVsActual → select project + fiscal year with an Approved budget → Preview | Table renders with MA / Category / Planned / Realized / Outstanding / Remaining / Util. columns + total row |
+| 7F.2.2 | Export PDF | Drive URL opens A4 landscape PDF matching preview layout; audit `report.EXPORT` written |
+| 7F.2.3 | Export XLSX | Downloaded XLSX opens in Excel/Google Sheets with number formats + header row frozen |
+| 7F.2.4 | Export CSV | Browser downloads .csv; Drive copy also saved |
+| 7F.2.5 | Pick a fiscal year with NO budget on that project | NOT_FOUND error surfaced as friendly toast |
+| 7F.2.6 | PM tries to run BvA on a project they DO NOT manage / are assigned to | PERMISSION_DENIED |
+
+### 7F.3 Registers (Expense / Cash Advance / Budget Request)
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7F.3.1 | Set from=today-30, to=today, no project filter → Preview | All expenses/CAs/BRQs from last 30 days rendered; total row correct |
+| 7F.3.2 | Add a project filter | Table filtered to that project only |
+| 7F.3.3 | Add a status filter (`Paid` for expenses, `Settled` for CAs, `Applied` for BRQs) | Only rows in that state |
+| 7F.3.4 | Employee runs Expense Register → sees only own expenses | Rows are scoped by requesterId |
+| 7F.3.5 | Set from > to | ValidationError before render |
+| 7F.3.6 | Set range > 366 days | ValidationError "range too wide" |
+
+### 7F.4 Petty Cash Statement
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7F.4.1 | Custodian picks their fund + last 30 days → Preview | Opening balance + posted entries in order + closing balance |
+| 7F.4.2 | Employee picks another custodian's fund | PERMISSION_DENIED (fund not visible) |
+| 7F.4.3 | Export PDF | Landscape PDF; entries table has running balance column |
+
+### 7F.5 Project Portfolio
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7F.5.1 | Director → Project Portfolio → Preview | All non-deleted projects with client / PM / status / contract / planned / realized / util / progress |
+| 7F.5.2 | Filter by status = "Active" | Only Active projects shown |
+| 7F.5.3 | PM → Project Portfolio | Only projects they manage or are assigned to |
+
+### 7F.6 Deep-links from other modules
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7F.6.1 | Open an Approved Budget detail → "Budget vs Actual" button | Navigates to `#/reports/BudgetVsActual?projectId=…&fiscalYear=…` with fields pre-filled and preview button enabled |
+| 7F.6.2 | Open a Draft/Rejected Budget detail | Export button hidden |
+| 7F.6.3 | Open Expense list → "Export register" button | Navigates to `#/reports/ExpenseRegister` with sensible date defaults |
+| 7F.6.4 | Open Cash Advance list → "Export register" button | Navigates to `#/reports/CashAdvanceRegister` with defaults |
+| 7F.6.5 | Open a Petty Cash fund detail → "Statement" button | Navigates to `#/reports/PettyCashStatement?fundId=…&from=…&to=…` |
+
+### 7F.7 Renderer resilience + retention
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7F.7.1 | Export a report → check Drive `<root>/reports/<YYYY>-<MM>/` | File saved with the sensible filename; MIME correct |
+| 7F.7.2 | Check `<root>/reports/_tmp/` after several exports | No temp Sheets remain (trashed inline) |
+| 7F.7.3 | Kill the export midway (close tab during PDF render) | Nightly `runDailyBackup()` sweep trashes the orphaned temp Sheet the next morning |
+| 7F.7.4 | Wait > `Config.REPORT.RETENTION_DAYS` (30 default) | Nightly sweep trashes the export file; Drive still retains it in Trash for 30 days |
+| 7F.7.5 | Run a report that would produce > 5000 rows | ValidationError "over_cap" with hint to tighten filters; no file rendered |
+
+### 7F.8 RBAC + audit
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7F.8.1 | Any user with `report.read` runs a report | Preview works |
+| 7F.8.2 | User without `report.export` (custom role) sees the picker | Export buttons disabled with tooltip explaining preview-only |
+| 7F.8.3 | Every successful export writes one `AuditLogs` row with `action=EXPORT`, `module=report` | Row includes `entityId` (report type) + `newValue` with format, params, rowCount, fileId, fileUrl |
+
+---
+
+## 8. Approval Inbox
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 8.1 | Login as Finance → Approvals nav | Inbox lists all items where current step = user's role |
+| 8.2 | Click item → opens detail modal with approve/reject buttons | Both actions work; row leaves inbox |
+| 8.3 | Bell badge shows unread count | Updates on refresh |
+| 8.4 | Filter by module (Budget vs Expense vs Cash Advance vs Petty Cash) | Correct subset shown |
+| 8.5 | Empty state | "Nothing to approve" with inbox icon |
+
+---
+
+## 9. Dashboards
+
+### 9.1 Director
+| # | Step | ✅ Expected |
+|---|---|---|
+| 9.1.1 | Login as Director → Dashboard | KPI tiles (total contract, active projects, pending approvals, monthly burn, outstanding cash advances, open issues) |
+| 9.1.2 | Chart 1: projects by status (donut) | Renders |
+| 9.1.3 | Chart 2: monthly expense trend (line) | Renders |
+| 9.1.4 | Table: top 5 over-budget projects | Renders with No. column |
+| 9.1.5 | Table: escalated issues (Phase 2c) | Rows for `escalated=true` items with priority + age |
+| 9.1.6 | KPI: Petty cash on hand (Phase 2d) | Sum of currentBalance across all Active funds |
+
+### 9.2 PM
+| # | Step | ✅ Expected |
+|---|---|---|
+| 9.2.1 | Login as PM (budi.santoso) | KPIs: my active projects, team headcount, awaiting my approval, overdue milestones, open issues on my projects |
+| 9.2.2 | Table: my projects with progress bars | Shows only assigned projects |
+| 9.2.3 | Chart: team allocation | Renders |
+| 9.2.4 | Table: escalated issues on my projects (Phase 2c) | Filtered to my portfolio |
+
+### 9.3 Finance
+| # | Step | ✅ Expected |
+|---|---|---|
+| 9.3.1 | Login as Finance | KPIs: pending approvals, cash out this month, YTD expense, outstanding cash advances, advances-ready-to-disburse |
+| 9.3.2 | Chart: expense by category | Renders |
+| 9.3.3 | Table: pending expenses | Rows |
+| 9.3.4 | Table: outstanding cash advances (Phase 2b) | Rows with days-since-disburse + overdue badge for advances past `expectedSettlementDate` |
+| 9.3.5 | KPI: Petty cash to action (Phase 2d) | Count of entries in Submitted + Approved-pending-Post statuses |
+| 9.3.6 | Table: Funds below threshold (Phase 2d) | Only funds where currentBalance <= replenishThreshold |
+
+### 9.4 Employee
+| # | Step | ✅ Expected |
+|---|---|---|
+| 9.4.1 | Login as Employee | KPIs: my active assignments, my utilization, my pending expenses, my cash advances open, issues on my plate |
+| 9.4.2 | Table: my current assignments | Shows only own |
+| 9.4.3 | Table: my cash advances awaiting settlement (Phase 2b) | Rows with expected-settlement date + overdue flag |
+| 9.4.4 | Table: my issues (Phase 2c) | Rows for assigned-to-me + reported-and-awaiting-my-verify |
+| 9.4.5 | KPI: Petty cash I hold (Phase 2d) | Sum of currentBalance for funds where user is custodian |
+| 9.4.6 | Table: funds I hold (Phase 2d) | Row per fund with balance vs. threshold |
+| 9.4.5 | 🔒 No pending-approvals tile shown (Employee has no approval scope) |
+
+---
+
+## 10. Notifications
+
+### 10.1 In-app bell
+| # | Step | ✅ Expected |
+|---|---|---|
+| 10.1.1 | Trigger a budget submit → login as approver | Bell shows +1 badge |
+| 10.1.2 | Click bell → dropdown lists newest first | Clicking a row navigates to the target and marks read |
+| 10.1.3 | "Mark all read" | All badges cleared |
+| 10.1.4 | Poll interval passes (30s) | Badge refreshes without page reload |
+
+### 10.2 Email delivery
+| # | Step | ✅ Expected |
+|---|---|---|
+| 10.2.1 | Trigger notification → run `processEmailQueue()` manually | Email arrives at approver's mailbox |
+| 10.2.2 | Email link opens correct deep-link | Route matches |
+| 10.2.3 | Reject-with-invalid-email recipient | Row retries up to `Config.EMAIL.MAX_ATTEMPTS`, then status=`Failed` |
+
+### 10.3 Reminders
+| # | Step | ✅ Expected |
+|---|---|---|
+| 10.3.1 | Create milestone due in 3 days; run `runDailyReminders()` | Notification + email emitted |
+| 10.3.2 | Same day, run again | Idempotent — no duplicate notification |
+| 10.3.3 | Assignment ending in 7 days | Employee receives notification per preferences |
+
+### 10.4 Preferences
+| # | Step | ✅ Expected |
+|---|---|---|
+| 10.4.1 | User → Preferences → toggle "Approval emails" OFF | Save persists |
+| 10.4.2 | Trigger a new approval | In-app notification appears; email NOT sent |
+| 10.4.3 | Toggle back ON → trigger again | Both channels fire |
+
+---
+
+## 11. Backup & Perf
+
+### 11.1 Backup
+| # | Step | ✅ Expected |
+|---|---|---|
+| 11.1.1 | Run `runDailyBackup()` manually | New copy appears in Drive `backups/` folder with ISO name |
+| 11.1.2 | Run 15 times (simulate 15 days by tampering timestamps) | Oldest is pruned; only 14 copies remain |
+| 11.1.3 | `listBackups()` | Returns array sorted by date desc |
+
+### 11.2 Performance (optional, pre-UAT sanity)
+| # | Step | ✅ Expected |
+|---|---|---|
+| 11.2.1 | Run `seedPerfDummy({recordsPerSheet: 1000})` | Populates dummy rows; timing summary in logs |
+| 11.2.2 | Run `measurePerf()` twice back-to-back | 2nd run shows cache-hit acceleration in cache stats |
+| 11.2.3 | Run `cleanupPerfData()` | All PERF-BENCH rows removed |
+
+---
+
+## 12. Cross-cutting UX
+
+- ⌘/Ctrl+K search opens command bar (if enabled — future).
+- Every list shows: loading skeleton on entry → empty state OR data → error state on RPC failure with a retry link.
+- Every mutation shows a toast (`success` | `danger` | `warning` | `info`) with consistent styling.
+- Every form validates client-side first, then displays server errors mapped to fields.
+- Mobile viewport (< 768 px): sidebar collapses to hamburger; tables scroll horizontally with sticky first column; no layout overflow.
+
+---
+
+## 13. Responsive & cross-device
+
+**Purpose.** The app renders in a single-page HtmlService dialog with
+Bootstrap 5. It's designed desktop-first but the sidebar collapses and
+tables scroll horizontally on narrow viewports. Run this pass on every
+release; a broken layout on tablet is a P1 for internal deployment and a
+P0 if we open to external users.
+
+### 13.1 Test matrix
+
+Test each `viewport` at each `zoom`. Any table showing horizontal overflow
+without a scroll gesture, any text truncated to 0 width, any button hidden
+under the bottom bar, or any modal breaking out of the viewport is a fail.
+
+| Class | Viewport (CSS px) | Representative device | Zoom levels |
+|---|---|---|---|
+| Mobile-S | 360 × 640 | Small Android | 100% |
+| Mobile-M | 390 × 844 | iPhone 14/15 | 100%, 150% |
+| Mobile-L | 428 × 926 | iPhone 14 Pro Max | 100% |
+| Tablet-P | 768 × 1024 | iPad portrait | 100% |
+| Tablet-L | 1024 × 768 | iPad landscape | 100% |
+| Desktop-S | 1280 × 800 | 13" laptop | 100%, 125% |
+| Desktop-L | 1920 × 1080 | Full HD | 100% |
+
+**How to test:** Chrome DevTools → Toggle device toolbar (`Ctrl/⌘ + Shift + M`)
+→ choose viewport. Or resize the browser window and use `document.documentElement.clientWidth`
+in the console to confirm.
+
+### 13.2 Layout checklist per viewport
+
+Run once on **Mobile-M** and once on **Tablet-P** at minimum; the desktop
+sizes are covered by daily development.
+
+| # | Screen | ✅ Expected |
+|---|---|---|
+| 13.2.1 | Login | Form horizontally centered, inputs 100% width up to 480 px cap, no horizontal scroll |
+| 13.2.2 | AppShell — first paint | Sidebar collapses to a hamburger; navbar shows role badge + bell only (no side padding gap) |
+| 13.2.3 | Sidebar (opened via hamburger) | Slides in from left as an overlay; taps outside close it; scrollable if the item list is longer than viewport |
+| 13.2.4 | Dashboard KPI tiles | Stack vertically (1 column) on Mobile; 2×2 on Tablet-P |
+| 13.2.5 | Dashboard charts | Charts resize to container; no chart escapes its card |
+| 13.2.6 | Employee list table | Table has a horizontal scroll wrapper (`.table-responsive`); first column (No.) is readable without scroll |
+| 13.2.7 | Project detail tabs | Tab bar wraps to a second row if it overflows; no tab is cut off |
+| 13.2.8 | Assignment modal | Modal fits within the viewport with 16 px margin; scrolls internally if content is tall; footer buttons visible |
+| 13.2.9 | Budget detail with 8+ MA rows | Table scrolls horizontally; sticky header not required (nice-to-have) |
+| 13.2.10 | Expense create with 3 attachments | Thumbnails wrap into a grid; per-thumbnail delete "×" reachable by tap |
+| 13.2.11 | Approval inbox | Row card layout stacks amount + date below the title on Mobile; single-column on Mobile, two-column on Tablet |
+| 13.2.12 | Bell dropdown | Opens as a full-width sheet on Mobile; anchored to the bell on Tablet+ |
+| 13.2.13 | Toast notification | Positioned bottom-center on Mobile, bottom-right on Tablet+; auto-dismisses; readable |
+| 13.2.14 | Preferences page | Two-column checkbox grid collapses to one column on Mobile; save button sticky-bottom on Mobile is nice-to-have |
+| 13.2.15 | Empty state | Icon + text centered in the empty row; not clipped |
+| 13.2.16 | Error state | Error text + retry link visible without horizontal scroll |
+| 13.2.17 | Long employee name (40+ chars) | Truncates with ellipsis; full name available on tap/hover (title attribute) |
+| 13.2.18 | Big money (Rp 1.250.000.000) | Renders on one line inside its cell OR wraps cleanly; no overflow into next column |
+
+### 13.3 Interaction checklist
+
+| # | Test | ✅ Expected |
+|---|---|---|
+| 13.3.1 | Tap a table row on Mobile | Opens detail; no accidental select of adjacent element |
+| 13.3.2 | Swipe scroll a table horizontally | Smooth; no rubber-band clipping |
+| 13.3.3 | Pinch-zoom | Browser default enabled (no meta viewport `user-scalable=no`) — allows accessibility zoom |
+| 13.3.4 | Keyboard opens (Mobile) | Modal / form scrolls so the active input stays visible |
+| 13.3.5 | Rotate device portrait ↔ landscape | Layout re-flows in ≤ 300 ms without visual jank |
+
+### 13.4 Known limits
+
+- Google Apps Script HtmlService cannot install a service worker or manifest; no PWA / offline / add-to-home for Phase 1.
+- CSP is Google-controlled; custom `meta[http-equiv="Content-Security-Policy"]` tags are stripped.
+- Some enterprise MDMs prevent iframe embedding; if a user reports "blank screen on mobile" and dev-tools shows an X-Frame-Options block, escalate to their IT.
+
+Any failing row here is a follow-up ticket, not a ship-blocker unless it
+prevents completing a business-critical flow on the majority target
+(Tablet-P — the assumed deploy target for site supervisors).
+
+---
+
+## 14. Regression sign-off
+
+Before tagging a release, an owner initials every row:
+
+| Section | Owner | Date | Notes |
+|---|---|---|---|
+| 0. Pre-flight | | | |
+| 1. Auth | | | |
+| 2. Master Data | | | |
+| 3. Employee | | | |
+| 4. Client + Project | | | |
+| 5. Assignment | | | |
+| 6. Budget | | | |
+| 7. Expense | | | |
+| 8. Approval Inbox | | | |
+| 9. Dashboards | | | |
+| 10. Notifications | | | |
+| 11. Backup & Perf | | | |
+| 12. Cross-cutting UX | | | |
+| 13. Responsive & cross-device | | | |
+
+A P0 in any 🔒 row blocks the release. A P1 in any ⚠️ row is a follow-up
+ticket but does not block.

@@ -111,6 +111,49 @@ const PAYMENT_METHOD = Object.freeze({
   CORPORATE_CARD: 'CorporateCard',
 });
 
+/**
+ * Cash Advance state machine (Phase 2b).
+ *
+ *   Draft ──submit──▶ PendingPM ──approve──▶ PendingFinance ──approve──▶ PendingDirector ──approve──▶ Approved
+ *     │ (PM / Director steps skipped when the amount doesn't cross their thresholds)
+ *     │
+ *     │  reject at any step ─────▶ Rejected ──▶ Draft (revise + resubmit)
+ *     │
+ *   Approved ──disburse (Finance)──▶ Disbursed
+ *                                      │
+ *                                      │ employee submits settlement (receipts + actualAmount)
+ *                                      ▼
+ *                                PendingSettlement ──finalize (Finance)──▶ Settled
+ *
+ *   Disbursed + past expectedSettlementDate = "overdue" (derived flag, not a
+ *   distinct status). ReminderService pings requester + PM until settled.
+ */
+const CASH_ADVANCE_STATUS = Object.freeze({
+  DRAFT: 'Draft',
+  PENDING_PM: 'PendingPM',
+  PENDING_FINANCE: 'PendingFinance',
+  PENDING_DIRECTOR: 'PendingDirector',
+  APPROVED: 'Approved',
+  REJECTED: 'Rejected',
+  DISBURSED: 'Disbursed',
+  PENDING_SETTLEMENT: 'PendingSettlement',
+  SETTLED: 'Settled',
+});
+
+/**
+ * Project Issue state machine (Phase 2c).
+ *
+ *   Open ──assign──▶ Open (assignedTo set) ──start──▶ InProgress ──resolve──▶ Resolved ──close──▶ Closed
+ *                                                        │             │           │
+ *                                                        └─reopen──────┴───────────┴──▶ Open
+ *
+ * - `Open` is the entry state; assignment is orthogonal (an issue can be Open+unassigned or Open+assigned).
+ * - `InProgress` means the assignee is actively working; reporter/PM can revert.
+ * - `Resolved` is a proposed fix — reporter or PM verifies and closes.
+ * - `Closed` is terminal (can be reopened, restarting at Open).
+ * - `escalated` flag (boolean + `escalatedAt` + `escalatedTo`) is orthogonal to status, driven by
+ *   `ReminderService` SLA sweep (Critical 1d, High 3d, Med 7d, Low 14d from reportedAt).
+ */
 const ISSUE_STATUS = Object.freeze({
   OPEN: 'Open',
   IN_PROGRESS: 'InProgress',
@@ -118,12 +161,110 @@ const ISSUE_STATUS = Object.freeze({
   CLOSED: 'Closed',
 });
 
+const ISSUE_PRIORITY = Object.freeze({
+  LOW: 'Low',
+  MEDIUM: 'Medium',
+  HIGH: 'High',
+  CRITICAL: 'Critical',
+});
+
+const ISSUE_RISK_LEVEL = Object.freeze({
+  LOW: 'Low',
+  MEDIUM: 'Medium',
+  HIGH: 'High',
+});
+
+const ISSUE_CATEGORY = Object.freeze({
+  BUG: 'Bug',
+  BLOCKER: 'Blocker',
+  CHANGE_REQUEST: 'ChangeRequest',
+  QUESTION: 'Question',
+  RISK: 'Risk',
+});
+
+/**
+ * Petty Cash lifecycle (Phase 2d).
+ *
+ *   Fund:  Active ─suspend─▶ Suspended ─resume─▶ Active
+ *          Active ─close──▶ Closed (terminal)
+ *
+ *   Entry (Spend / Replenishment / Adjustment):
+ *          Draft ─submit─▶ Submitted ─approve─▶ Approved ─post─▶ Posted (updates ledger)
+ *                                    └─reject──▶ Rejected ─┘
+ *          - Small spends below `Config.PETTY_CASH.APPROVAL_THRESHOLD` skip Submitted and land Approved.
+ *          - Only Posted entries move `PettyCashFunds.currentBalance`.
+ *
+ *   Reconciliation: Draft ─submit─▶ Submitted ─approve─▶ Approved (terminal).
+ */
+const PETTY_CASH_FUND_STATUS = Object.freeze({
+  ACTIVE: 'Active',
+  SUSPENDED: 'Suspended',
+  CLOSED: 'Closed',
+});
+
+const PETTY_CASH_ENTRY_TYPE = Object.freeze({
+  SPEND: 'Spend',
+  REPLENISHMENT: 'Replenishment',
+  ADJUSTMENT: 'Adjustment',
+});
+
+const PETTY_CASH_ENTRY_STATUS = Object.freeze({
+  DRAFT: 'Draft',
+  SUBMITTED: 'Submitted',
+  APPROVED: 'Approved',
+  REJECTED: 'Rejected',
+  POSTED: 'Posted',
+});
+
+const PETTY_CASH_RECON_STATUS = Object.freeze({
+  DRAFT: 'Draft',
+  SUBMITTED: 'Submitted',
+  APPROVED: 'Approved',
+});
+
+/**
+ * Budget Request state machine (Phase 2e).
+ *
+ *   Draft ─submit─▶ PendingPM ─approve─▶ PendingFinance ─approve─▶ PendingDirector ─approve─▶ Approved ─(auto)─▶ Applied
+ *     │  (PM / Director steps skipped when the amount doesn't cross their thresholds)
+ *     │
+ *     └─ reject at any step ────▶ Rejected ──(revise)──▶ Draft
+ *
+ *   `Applied` is the terminal state that actually mutates the target
+ *   `BudgetDetails` line(s) and rolls up `Budgets.totalPlanned`. We keep
+ *   Approved distinct from Applied only so we can log the two separately
+ *   in the audit trail — the transition happens in the same transaction.
+ */
+const BUDGET_REQUEST_STATUS = Object.freeze({
+  DRAFT: 'Draft',
+  PENDING_PM: 'PendingPM',
+  PENDING_FINANCE: 'PendingFinance',
+  PENDING_DIRECTOR: 'PendingDirector',
+  APPROVED: 'Approved',
+  REJECTED: 'Rejected',
+  APPLIED: 'Applied',
+});
+
+/**
+ * `Increase`  → add `amount` to source BudgetDetail's plannedAmount.
+ * `Decrease`  → subtract from source (must stay ≥ realized + outstanding).
+ * `Transfer`  → move `amount` from source line to target line WITHIN the
+ *               same Approved Budget; net effect on totalPlanned is zero.
+ */
+const BUDGET_REQUEST_TYPE = Object.freeze({
+  INCREASE: 'Increase',
+  DECREASE: 'Decrease',
+  TRANSFER: 'Transfer',
+});
+
 const NOTIFICATION_CATEGORY = Object.freeze({
   ASSIGNMENT: 'Assignment',
   APPROVAL: 'Approval',
   MILESTONE: 'Milestone',
   BUDGET: 'Budget',
+  CASH_ADVANCE: 'CashAdvance',
   ISSUE: 'Issue',
+  PETTY_CASH: 'PettyCash',
   SYSTEM: 'System',
 });
 
@@ -144,6 +285,37 @@ const NOTIFICATION_TYPE = Object.freeze({
   BUDGET_STEP_PENDING: 'BudgetStepPending',
   BUDGET_APPROVED: 'BudgetApproved',
   BUDGET_REJECTED: 'BudgetRejected',
+  // Approvals + lifecycle — cash advances (Phase 2b)
+  CASH_ADVANCE_SUBMITTED: 'CashAdvanceSubmitted',
+  CASH_ADVANCE_STEP_PENDING: 'CashAdvanceStepPending',
+  CASH_ADVANCE_APPROVED: 'CashAdvanceApproved',
+  CASH_ADVANCE_REJECTED: 'CashAdvanceRejected',
+  CASH_ADVANCE_DISBURSED: 'CashAdvanceDisbursed',
+  CASH_ADVANCE_SETTLEMENT_SUBMITTED: 'CashAdvanceSettlementSubmitted',
+  CASH_ADVANCE_SETTLED: 'CashAdvanceSettled',
+  CASH_ADVANCE_OVERDUE: 'CashAdvanceOverdue',
+  // Issue lifecycle — Phase 2c (core lifecycle events only per scope)
+  ISSUE_REPORTED: 'IssueReported',
+  ISSUE_ASSIGNED: 'IssueAssigned',
+  ISSUE_RESOLVED: 'IssueResolved',
+  ISSUE_CLOSED: 'IssueClosed',
+  ISSUE_ESCALATED: 'IssueEscalated', // SLA breach or manual escalate
+  // Petty Cash — Phase 2d
+  PETTY_CASH_ENTRY_SUBMITTED: 'PettyCashEntrySubmitted',
+  PETTY_CASH_ENTRY_APPROVED: 'PettyCashEntryApproved',
+  PETTY_CASH_ENTRY_REJECTED: 'PettyCashEntryRejected',
+  PETTY_CASH_ENTRY_POSTED: 'PettyCashEntryPosted',
+  PETTY_CASH_REPLENISH_NEEDED: 'PettyCashReplenishNeeded', // fund balance < threshold
+  PETTY_CASH_RECON_SUBMITTED: 'PettyCashReconSubmitted',
+  PETTY_CASH_RECON_APPROVED: 'PettyCashReconApproved',
+  PETTY_CASH_RECON_OVERDUE: 'PettyCashReconOverdue',
+  // Budget Request — Phase 2e
+  BUDGET_REQUEST_SUBMITTED: 'BudgetRequestSubmitted',
+  BUDGET_REQUEST_STEP_PENDING: 'BudgetRequestStepPending',
+  BUDGET_REQUEST_APPROVED: 'BudgetRequestApproved',
+  BUDGET_REQUEST_REJECTED: 'BudgetRequestRejected',
+  BUDGET_REQUEST_APPLIED: 'BudgetRequestApplied',
+  BUDGET_REQUEST_STALE: 'BudgetRequestStale',      // pending > STALE_DAYS
   // Reminders — Phase 1f-β2
   MILESTONE_UPCOMING: 'MilestoneUpcoming',   // H-3 / H-1 / day-of
   MILESTONE_OVERDUE: 'MilestoneOverdue',      // any day past due
@@ -168,6 +340,21 @@ const AUDIT_ACTION = Object.freeze({
   LOGOUT: 'LOGOUT',
   APPROVE: 'APPROVE',
   REJECT: 'REJECT',
+  DISBURSE: 'DISBURSE',
+  SETTLE: 'SETTLE',
+  ASSIGN: 'ASSIGN',
+  RESOLVE: 'RESOLVE',
+  CLOSE: 'CLOSE',
+  REOPEN: 'REOPEN',
+  ESCALATE: 'ESCALATE',
+  POST: 'POST',
+  REPLENISH: 'REPLENISH',
+  RECONCILE: 'RECONCILE',
+  SUSPEND: 'SUSPEND',
+  RESUME: 'RESUME',
+  APPLY: 'APPLY',
+  REVISE: 'REVISE',
+  EXPORT: 'EXPORT',
   PASSWORD_CHANGE: 'PASSWORD_CHANGE',
   PASSWORD_RESET: 'PASSWORD_RESET',
   PERMISSION_DENIED: 'PERMISSION_DENIED',
@@ -185,8 +372,40 @@ const AUDIT_MODULE = Object.freeze({
   ASSIGNMENT: 'assignment',
   BUDGET: 'budget',
   EXPENSE: 'expense',
+  CASH_ADVANCE: 'cashAdvance',
   ISSUE: 'issue',
+  PETTY_CASH: 'pettyCash',
+  BUDGET_REQUEST: 'budgetRequest',
+  REPORT: 'report',
   SETTING: 'setting',
+});
+
+/**
+ * Report catalogue (Phase 2f).
+ *
+ * Each type maps 1:1 to a builder in `ReportService` and a param schema in
+ * `ReportValidator`. Values are the wire format used on the RPC surface and
+ * persisted verbatim in `AuditLogs.entityId` for export events.
+ */
+const REPORT_TYPE = Object.freeze({
+  BUDGET_VS_ACTUAL: 'BudgetVsActual',
+  EXPENSE_REGISTER: 'ExpenseRegister',
+  CASH_ADVANCE_REGISTER: 'CashAdvanceRegister',
+  PETTY_CASH_STATEMENT: 'PettyCashStatement',
+  PROJECT_PORTFOLIO: 'ProjectPortfolio',
+  BUDGET_REQUEST_REGISTER: 'BudgetRequestRegister',
+});
+
+/**
+ * Export formats. Both go through `ReportRenderer` — PDF via
+ * `?format=pdf` on the temp Sheet export URL (A4 portrait, fit-to-width);
+ * XLSX via `?format=xlsx` on the same URL. CSV kept for cheap browser
+ * downloads without hitting the export URL at all.
+ */
+const REPORT_FORMAT = Object.freeze({
+  PDF: 'pdf',
+  XLSX: 'xlsx',
+  CSV: 'csv',
 });
 
 /** Aggregation for validator whitelist checks. */
@@ -204,7 +423,19 @@ const ENUMS = Object.freeze({
   BUDGET_STATUS,
   EXPENSE_STATUS,
   PAYMENT_METHOD,
+  CASH_ADVANCE_STATUS,
   ISSUE_STATUS,
+  ISSUE_PRIORITY,
+  ISSUE_RISK_LEVEL,
+  ISSUE_CATEGORY,
+  PETTY_CASH_FUND_STATUS,
+  PETTY_CASH_ENTRY_TYPE,
+  PETTY_CASH_ENTRY_STATUS,
+  PETTY_CASH_RECON_STATUS,
+  BUDGET_REQUEST_STATUS,
+  BUDGET_REQUEST_TYPE,
+  REPORT_TYPE,
+  REPORT_FORMAT,
   NOTIFICATION_CATEGORY,
   NOTIFICATION_TYPE,
   NOTIFICATION_EMAIL_STATUS,

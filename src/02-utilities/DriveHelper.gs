@@ -78,6 +78,213 @@ const DriveHelper = (function () {
   }
 
   /**
+   * Per-cash-advance receipt folder. Settlement uploads land under
+   * `<project>/cash-advances/<CA number>/`. Falls back to a top-level
+   * `orphan-cash-advances/` folder when the project folder is missing.
+   *
+   * @param {GoogleAppsScript.Drive.Folder|null} projectFolder
+   * @param {string} advanceNumber e.g. "CA-2026-0001"
+   */
+  function ensureCashAdvanceFolder(projectFolder, advanceNumber) {
+    let parent;
+    if (projectFolder) {
+      parent = getOrCreateChild(projectFolder, 'cash-advances');
+    } else {
+      const root = getDriveRoot();
+      parent = getOrCreateChild(root, 'orphan-cash-advances');
+    }
+    return getOrCreateChild(parent, advanceNumber);
+  }
+
+  /**
+   * Per-issue evidence folder. Screenshots, logs, and any other files
+   * attached during triage / resolution land under
+   * `<project>/issues/<ISS number>/`. Falls back to a top-level
+   * `orphan-issues/` folder when the project folder is missing.
+   *
+   * @param {GoogleAppsScript.Drive.Folder|null} projectFolder
+   * @param {string} issueNumber e.g. "ISS-2026-0001"
+   */
+  function ensureIssueFolder(projectFolder, issueNumber) {
+    let parent;
+    if (projectFolder) {
+      parent = getOrCreateChild(projectFolder, 'issues');
+    } else {
+      const root = getDriveRoot();
+      parent = getOrCreateChild(root, 'orphan-issues');
+    }
+    return getOrCreateChild(parent, issueNumber);
+  }
+
+  /**
+   * Per-entry evidence folder for petty cash. Receipts and adjustment
+   * memos land under `<root>/petty-cash/<PCF number>/<PCE number>/`.
+   * Petty cash funds are org-wide (not always tied to a project) so we
+   * keep them under a dedicated `petty-cash/` root subfolder rather
+   * than nesting under a project.
+   *
+   * @param {string} fundNumber e.g. "PCF-2026-001"
+   * @param {string} entryNumber e.g. "PCE-2026-0001"
+   */
+  function ensurePettyCashEntryFolder(fundNumber, entryNumber) {
+    const root = getDriveRoot();
+    const bucket = getOrCreateChild(root, 'petty-cash');
+    const fundFolder = getOrCreateChild(bucket, fundNumber || 'orphan-fund');
+    return getOrCreateChild(fundFolder, entryNumber);
+  }
+
+  /**
+   * Report exports (Phase 2f) live under
+   *   `<root>/reports/<YYYY>-<MM>/`
+   * and temp Sheets used during rendering live under
+   *   `<root>/reports/_tmp/`
+   *
+   * Both are lazily created. Callers should trash temp sheets immediately
+   * after export; the nightly sweep only reaps orphans older than
+   * `Config.REPORT.TEMP_SHEET_TTL_MINUTES`.
+   *
+   * @returns {{root:GoogleAppsScript.Drive.Folder,
+   *            reports:GoogleAppsScript.Drive.Folder,
+   *            temp:GoogleAppsScript.Drive.Folder}}
+   */
+  function ensureReportsFolder() {
+    const root = getDriveRoot();
+    const folderName = (Config.REPORT && Config.REPORT.FOLDER_NAME) || 'reports';
+    const tempName = (Config.REPORT && Config.REPORT.TEMP_SUBFOLDER) || '_tmp';
+    const reports = getOrCreateChild(root, folderName);
+    const temp = getOrCreateChild(reports, tempName);
+    return { root: root, reports: reports, temp: temp };
+  }
+
+  function ensureReportsMonthFolder(date) {
+    const d = date instanceof Date ? date : new Date();
+    const yyyy = d.getFullYear();
+    const mm = ('0' + (d.getMonth() + 1)).slice(-2);
+    const parent = ensureReportsFolder().reports;
+    return getOrCreateChild(parent, yyyy + '-' + mm);
+  }
+
+  /**
+   * Create a temp Spreadsheet used as the intermediate rendering surface
+   * for PDF/XLSX exports. Lives under the `reports/_tmp` folder and is
+   * expected to be trashed by the caller after export.
+   *
+   * @param {string} baseName human-readable base name; will be suffixed with
+   *   a timestamp so parallel exports don't collide.
+   * @returns {GoogleAppsScript.Spreadsheet.Spreadsheet}
+   */
+  function createTempReportSpreadsheet(baseName) {
+    const stamp = Utilities.formatDate(new Date(), Config.DEFAULT_TIMEZONE || 'UTC', 'yyyyMMdd-HHmmss');
+    const clean = String(baseName || 'report').replace(/[\\/:*?"<>|]+/g, '-');
+    const name = (Config.REPORT && Config.REPORT.NAME_PREFIX ? Config.REPORT.NAME_PREFIX + ' ' : '') +
+      clean + ' ' + stamp;
+    const ss = SpreadsheetApp.create(name);
+    // Move the freshly created file (Drive default: My Drive root) into the
+    // reports/_tmp folder. Apps Script's DriveApp.getFileById + moveTo
+    // (V8) rely on Advanced Drive being off; use `parents` swap instead.
+    try {
+      const file = DriveApp.getFileById(ss.getId());
+      const temp = ensureReportsFolder().temp;
+      file.moveTo(temp);
+    } catch (e) {
+      Log && Log.warn && Log.warn('report.createTempReportSpreadsheet.moveFailed', { error: String(e) });
+    }
+    return ss;
+  }
+
+  /**
+   * Save a `Blob` produced by `ReportRenderer` into the correct
+   * `reports/<YYYY>-<MM>/` folder and return a browser-viewable Drive URL.
+   *
+   * @param {GoogleAppsScript.Base.Blob} blob
+   * @param {string} filename final filename incl. extension
+   * @returns {{fileId:string,url:string,filename:string,mimeType:string,size:number}}
+   */
+  function saveReportBlob(blob, filename) {
+    if (!blob) throw new Error('saveReportBlob: blob is required.');
+    const folder = ensureReportsMonthFolder(new Date());
+    const named = blob.setName(filename || blob.getName() || 'report');
+    const file = folder.createFile(named);
+    try {
+      file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    } catch (_e) { /* domain may forbid public link — private file is fine */ }
+    return {
+      fileId: file.getId(),
+      url: file.getUrl(),
+      filename: file.getName(),
+      mimeType: file.getMimeType(),
+      size: file.getSize(),
+    };
+  }
+
+  /**
+   * Sweep the temp folder and delete any Sheet older than TTL. Called from
+   * the nightly BackupService trigger.
+   * @returns {{trashed:number,scanned:number}}
+   */
+  function sweepReportTemp() {
+    const ttlMinutes = (Config.REPORT && Config.REPORT.TEMP_SHEET_TTL_MINUTES) || 60;
+    const cutoff = Date.now() - (ttlMinutes * 60 * 1000);
+    let trashed = 0;
+    let scanned = 0;
+    try {
+      const temp = ensureReportsFolder().temp;
+      const files = temp.getFiles();
+      while (files.hasNext()) {
+        const f = files.next();
+        scanned++;
+        try {
+          if (f.getLastUpdated().getTime() < cutoff) {
+            f.setTrashed(true);
+            trashed++;
+          }
+        } catch (_e) { /* keep scanning */ }
+      }
+    } catch (e) {
+      Log && Log.warn && Log.warn('report.sweepReportTemp.failed', { error: String(e) });
+    }
+    return { trashed: trashed, scanned: scanned };
+  }
+
+  /**
+   * Sweep exported report files older than `Config.REPORT.RETENTION_DAYS`.
+   * Set the retention to 0 to disable. Files live at
+   *   `<root>/reports/<YYYY>-<MM>/`
+   * and this walks every YYYY-MM subfolder to reap old exports.
+   *
+   * @returns {{trashed:number,scanned:number}}
+   */
+  function sweepReportExports() {
+    const retention = (Config.REPORT && Config.REPORT.RETENTION_DAYS) || 0;
+    if (retention <= 0) return { trashed: 0, scanned: 0 };
+    const cutoff = Date.now() - (retention * 24 * 60 * 60 * 1000);
+    let trashed = 0;
+    let scanned = 0;
+    try {
+      const reports = ensureReportsFolder().reports;
+      const subs = reports.getFolders();
+      while (subs.hasNext()) {
+        const sub = subs.next();
+        if (sub.getName() === (Config.REPORT.TEMP_SUBFOLDER || '_tmp')) continue;
+        const files = sub.getFiles();
+        while (files.hasNext()) {
+          const f = files.next();
+          scanned++;
+          try {
+            if (f.getLastUpdated().getTime() < cutoff) {
+              f.setTrashed(true);
+              trashed++;
+            }
+          } catch (_e) { /* keep scanning */ }
+        }
+      }
+    } catch (e) {
+      Log && Log.warn && Log.warn('report.sweepReportExports.failed', { error: String(e) });
+    }
+    return { trashed: trashed, scanned: scanned };
+  }
+
+  /**
    * Upload a receipt file from a base64-encoded payload. Meant to be
    * called from an RPC handler; the browser encodes File objects with
    * FileReader before shipping them over `google.script.run`.
@@ -136,6 +343,15 @@ const DriveHelper = (function () {
     createClientFolder: createClientFolder,
     createEmployeeFolder: createEmployeeFolder,
     ensureExpenseFolder: ensureExpenseFolder,
+    ensureCashAdvanceFolder: ensureCashAdvanceFolder,
+    ensureIssueFolder: ensureIssueFolder,
+    ensurePettyCashEntryFolder: ensurePettyCashEntryFolder,
+    ensureReportsFolder: ensureReportsFolder,
+    ensureReportsMonthFolder: ensureReportsMonthFolder,
+    createTempReportSpreadsheet: createTempReportSpreadsheet,
+    saveReportBlob: saveReportBlob,
+    sweepReportTemp: sweepReportTemp,
+    sweepReportExports: sweepReportExports,
     uploadBase64: uploadBase64,
     trashFile: trashFile,
     getFile: getFile,

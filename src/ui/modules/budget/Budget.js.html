@@ -520,6 +520,20 @@
       statusEl.className = 'badge fs-6 text-bg-' + status;
       statusEl.textContent = rec.status || '—';
 
+      // Deep-link the Budget-vs-Actual report only when a caller can
+      // actually see reports and the budget is Approved (BvA is meaningless
+      // on Draft/Rejected budgets).
+      var exportBtn = $('erp-bdg-detail-export');
+      if (exportBtn) {
+        if (ERP.can && ERP.can('report', 'read', 'own') && rec.status === 'Approved' && rec.projectId && rec.fiscalYear) {
+          exportBtn.href = '#/reports/BudgetVsActual?projectId=' +
+            encodeURIComponent(rec.projectId) + '&fiscalYear=' + encodeURIComponent(rec.fiscalYear);
+          exportBtn.hidden = false;
+        } else {
+          exportBtn.hidden = true;
+        }
+      }
+
       $('erp-bdg-detail-planned').textContent = fmtCurrencyPlain(rec.totalPlanned);
       $('erp-bdg-detail-realized').textContent = fmtCurrencyPlain(rec.totalRealized);
       var planned = num(rec.totalPlanned), realized = num(rec.totalRealized);

@@ -18,10 +18,16 @@
       <h4 class="mb-1">Expenses</h4>
       <p class="text-muted small mb-0">Draft &rarr; PM &rarr; Finance &rarr; Director &rarr; Paid, gated by amount. Paid expenses drawdown the MA line automatically.</p>
     </div>
-    <button class="btn btn-primary" id="erp-exp-new-btn">
-      <span class="material-icons align-middle me-1" style="font-size:18px;">receipt_long</span>
-      New expense
-    </button>
+    <div class="d-flex gap-2">
+      <a class="btn btn-outline-secondary" id="erp-exp-export-link" href="#/reports/ExpenseRegister" hidden>
+        <span class="material-icons align-middle me-1" style="font-size:18px;">insights</span>
+        Export register
+      </a>
+      <button class="btn btn-primary" id="erp-exp-new-btn">
+        <span class="material-icons align-middle me-1" style="font-size:18px;">receipt_long</span>
+        New expense
+      </button>
+    </div>
   </div>
 
   <div class="card mb-3">

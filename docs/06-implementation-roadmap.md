@@ -584,26 +584,189 @@ Tasks:
       cache hit vs miss, findByUser for notifications). Traceable by
       the `PERF-BENCH` marker so cleanup is safe.
 
-##### 12.9.β Phase 1g-β — Docs, E2E checklist, security audit (upcoming)
+##### 12.9.β Phase 1g-β — Docs, E2E checklist, security audit
 
-Tasks:
-- [ ] End-to-end test scenarios (manual checklist)
-- [ ] Security review self-audit (per doc 05)
-- [ ] Documentation: user manual per role (Google Doc)
-- [ ] Responsive test (mobile, tablet) — checklist
-- [ ] UAT dengan 2-3 real user, gather feedback, iterate
+Sliced into two PRs so the audit + E2E checklist ship first (reviewable and
+actionable), followed by the user-facing manual + UAT template.
+
+###### 12.9.β1 Phase 1g-β1 — E2E checklist + security self-audit ✅ DONE
+
+Deliverables:
+- `docs/07-e2e-test-checklist.md` — sectioned manual test walkthrough
+  covering pre-flight, auth (login/lockout/change/reset/session), master data,
+  employee, client/project/milestone, assignment, budget (planning + threshold
+  chain + grandfathering), expense (draft/attachments/thresholds/overspend/
+  payment/reject), approval inbox, all 4 role dashboards, notifications
+  (bell/email/reminders/preferences), backup + perf, cross-cutting UX, and a
+  regression sign-off matrix. `🔒` marks P0 blockers, `⚠️` marks soft-warning
+  surfaces.
+- `docs/08-security-self-audit.md` — structured checklist mapped to every
+  control in doc 05 § 10, with real code evidence (file + line) per row.
+  Result: 42 PASS, 9 PARTIAL, 1 FAIL, 4 N/A. Zero ship-blockers.
+  Two P1 items surfaced to fix before external users:
+  (a) Drive MIME allow-list on receipt upload,
+  (b) Audit-log every `PERMISSION_DENIED` centrally in Router.api.
+  Four P2 items filed for Phase 2 kickoff.
+
+###### 12.9.β2 Phase 1g-β2 — User manual + responsive checklist + UAT + P1 fixes ✅ DONE
+
+Deliverables:
+- `docs/09-user-manual.md` — sectioned per-role manual (Common concepts,
+  Admin, Director, PM, Finance, Employee, Troubleshooting/FAQ). Walks
+  through provisioning, dashboards, approval flows, expense submission,
+  reminders, and edge cases. Uses the LA ITPS branding and the current
+  support email.
+- `docs/07` §13 — Responsive & cross-device checklist (viewport matrix
+  Mobile-S through Desktop-L, layout + interaction sub-tables, known
+  Apps Script HtmlService limits). Sign-off matrix row added.
+- `docs/10-uat-template.md` — UAT plan-on-one-page, participant roster,
+  top-8 dry-run scripts per role (Director/PM/Finance/Employee),
+  structured feedback form (Q1–Q8 + open-ended + NPS), bug/issue log
+  schema, tracking spreadsheet schema (Roster / Feedback / Bugs /
+  Metrics tabs), retro agenda, and post-UAT sign-off gate.
+- **P1 security-audit fixes** (folded in per user's decision):
+  - `10.3.7` — `ExpenseValidator._mimeRule()` gates attachments to
+    `application/pdf` + `image/*` on both list-based and single-upload
+    paths.
+  - `10.5.3` — `Router._auditPermissionDeniedSafe()` centrally audits
+    every `PERMISSION_DENIED` in the RPC catch-block; wrapped so audit
+    failure never masks the real 4xx to the client.
+  - `10.4.4` re-verified as PASS (auto-mask was already in place via
+    `AuditService.SENSITIVE_KEYS`; original audit was overcautious).
+- `docs/08` updated: final tally **45 PASS / 7 PARTIAL / 0 FAIL / 4 N/A**.
+  Zero ship-blockers; three P2 items filed for Phase 2 kickoff.
+
+Phase 1 is now MVP-complete: install, seed, auth+RBAC, employee, client,
+project + milestones, assignment engine, budget + expense with dynamic
+approval-chain thresholds, role-aware dashboards, in-app + email
+notifications + preferences + reminders, daily backup, performance
+harness, UX polish, and a full documentation set covering setup, E2E
+tests, security audit, user manual, and UAT template.
 
 ### 12.10 Phase 2 — Nice-to-Have (Weeks 15–20)
 
-Prioritas urutan implementasi:
-1. Project Issues (issue register, escalation, resolution tracking)
-2. Petty Cash formal workflow (terpisah dari Expense)
-3. Budget Request formal workflow
-4. Reports export (PDF via HtmlService → Blob, XLSX via Sheets copy)
-5. Advanced Filter builder
-6. Bulk import CSV
-7. Google Calendar sync milestone
-8. Dark mode
+Sliced one-PR-per-feature to keep review focused. Phase 2a is a
+housekeeping warmup that closes the three P2 items left over from the
+Phase 1 security audit; Phase 2b onward each add a nice-to-have feature.
+
+##### 12.10.a Phase 2a — Audit-backlog housekeeping ✅ DONE
+
+Deliverables:
+- **10.1.9 — Session purge on role/status change.** `UserRepository.update()`
+  diffs `roleId` and `status` between old/new records; on `roleId` change
+  or a transition into `Locked` / `Inactive` it calls
+  `SessionStore.destroyForUser(id)` and logs `user.sessions_purged`. All
+  User mutation paths funnel through this method so it's a single
+  choke-point.
+- **10.3.6 — Reconcile Drive upload size caps.** New `Config.EXPENSE`
+  block: `MAX_ATTACHMENT_BYTES = 25 MB`, `MAX_UPLOAD_PAYLOAD_BYTES ≈ 34 MB`,
+  `MAX_ATTACHMENTS_PER_EXPENSE = 20`. `ExpenseValidator` reads from
+  Config; Doc 05 § 10.3 updated to match with reasoning documented.
+- **10.7.4 — `verifyDeployment()` helper.** New
+  `src/07-triggers/DeploymentVerify.gs` runs 6 checks: spreadsheet
+  openable, Drive root openable, Drive share scope safe (fails
+  `ANYONE`/`ANYONE_WITH_LINK`), `PASSWORD_PEPPER` set and long enough,
+  all expected triggers installed, `ENV` script property set. Prints a
+  human-readable checklist and returns a machine-readable envelope so a
+  release script can gate on `result.ok`.
+
+Audit tally after 2a: **48 PASS / 4 PARTIAL / 0 FAIL / 4 N/A** — all
+remaining PARTIAL items are operational (no code work outstanding).
+
+##### 12.10.b Phase 2b — Cash Advance workflow ✅ DONE
+
+Deliverables:
+- **CashAdvance domain**: two new sheets (`CashAdvances`, `CashAdvanceAttachments`) with the same MA-line denormalisation shape as Expenses; new `outstandingAdvanceAmount` column on `BudgetDetails` for advance-aware realization accounting.
+- **State machine**: `Draft → PendingPM → PendingFinance → PendingDirector → Approved → Disbursed → PendingSettlement → Settled` (+ `Rejected`). Overdue is a derived flag, not a stored state.
+- **Approval chain**: `ApprovalService.buildCashAdvanceChain()` mirrors the expense engine with intentionally lower thresholds (PM = IDR 2M, Director = IDR 20M) since advances move money out before receipts are on hand.
+- **Settlement math**: `submitSettlement` records requester's actual spend; `finalizeSettlement` releases the MA outstanding reservation, applies realized (capped at the advance amount), and auto-drafts a linked reimbursement `Expense` when actual > advance so the employee can reclaim the overage through the normal expense flow.
+- **Notifications**: 8 new event types (submit / step / approve / reject / disburse / settlement submit / settle / overdue), fanning out via the existing `NotificationService` and honouring per-user preferences.
+- **Reminder integration**: `ReminderService.runDailyReminders()` now sweeps outstanding-disbursed advances past their `expectedSettlementDate` and pings the requester + project PMs daily (freshness filter keeps re-runs idempotent).
+- **Dashboards**: Finance gets an "Outstanding cash advances" KPI + table (with overdue count); Director gets total outstanding as a top-level card; PM's approval inbox count now includes cash advances awaiting PM step; Employee gets a "Cash advances open" card + settlement-due table.
+- **Approval Inbox**: `approval.inbox` merges cash advances alongside expenses and budgets with an `expectedSettlementDate` hint.
+- **UI**: full list + detail views (`#/cash-advances` and `#/cash-advances/:id`) with role-aware action buttons, disburse / submit-settlement / finalize-settlement modals, receipt gallery, and inline approval-chain visualisation.
+- **RBAC**: `cashAdvance` resource added to `PERMISSION_MATRIX` across all six roles; PM's `approve.pm` is project-scoped; Finance owns `approve.finance`, `disburse`, and `settlement.finalize`.
+- **Migration**: `migrateCashAdvance()` idempotently creates the two new sheets and adds `outstandingAdvanceAmount` to `BudgetDetails` for pre-existing workspaces.
+- **Seed data**: 5 sample advances across Draft / PendingFinance / Approved / Disbursed (overdue) / Settled states so every state's UI and dashboard shows realistic content.
+
+##### 12.10.c Phase 2c — Project Issues ✅ DONE
+
+Deliverables:
+- **Issue domain**: expanded `ProjectIssues` schema (issueNumber, escalation fields, resolution + close markers, reopen markers, root-cause / lessons learned, tags) + new `IssueAttachments` sheet mirroring `ExpenseAttachments`.
+- **State machine**: `Open → InProgress → Resolved → Closed` with orthogonal `escalated` flag. Reopen resets to `Open` and clears the escalation flag so an SLA re-breach can re-fire.
+- **SLA auto-escalation**: `Config.ISSUE.SLA_DAYS_BY_PRIORITY` (Critical 1d, High 3d, Medium 7d, Low 14d). `ReminderService.runDailyReminders()` sweeps every non-closed issue, sets `escalated=true` once, and fires an `ISSUE_ESCALATED` notification to reporter + assignee + project PMs + explicit `escalatedTo` (idempotent by design).
+- **Notifications**: 4 core lifecycle events (`ISSUE_REPORTED`, `ISSUE_ASSIGNED`, `ISSUE_RESOLVED`, `ISSUE_CLOSED`) + `ISSUE_ESCALATED` (manual escalate or SLA sweep). All fan out via `NotificationService` and honour per-user preferences.
+- **Dashboards**: Director gets "Open issues" KPI + escalated table; PM gets "Open issues on my projects" KPI + escalated table for their portfolio; Employee gets "Issues on my plate" KPI + a mixed queue (assigned to me + resolved awaiting my verify).
+- **UI**: full list + detail views (`#/issues` and `#/issues/:id`) with priority + status filters, escalated-only filter, assign / start / resolve / close / reopen / escalate action modals, Drive attachments panel with image thumbnails.
+- **Milestone linkage**: optional `milestoneId` FK on issues; issue title table shows the linked milestone name inline.
+- **RBAC**: `issue` resource added to `PERMISSION_MATRIX` across all six roles. Employees can report + update own + close own; PM/Supervisor scope=team; Finance/Director/OM scope=all.
+- **Migration**: `migrateProjectIssues()` idempotently creates `IssueAttachments` and backfills every new Phase-2c column onto pre-existing `ProjectIssues` sheets.
+- **Seed data**: 8 sample issues across every status (Open unassigned Critical / Open assigned SLA-close / InProgress / Resolved / Closed / pre-escalated Critical / milestone-linked change request / Risk category) so dashboards and filters have realistic content out of the box.
+
+##### 12.10.d Phase 2d — Petty Cash workflow ✅ DONE
+
+Deliverables:
+- **PettyCash domain**: four new sheets — `PettyCashFunds`, `PettyCashEntries`, `PettyCashAttachments`, `PettyCashReconciliations`. Funds carry a live `currentBalance` maintained atomically by the service (never written by callers directly); entries are the ledger; attachments are Drive-backed receipts; reconciliations are periodic sign-offs.
+- **State machines** (owned by `PettyCashService`):
+  - Fund: `Active ↔ Suspended → Closed` (Close requires balance = 0).
+  - Entry: `Draft → Submitted → Approved → Posted` (+ `Rejected`); Submit auto-approves under `Config.APPROVAL.PETTY_CASH_APPROVAL_THRESHOLD` (default IDR 500K); Post is irreversible and only reversible via Adjustment.
+  - Reconciliation: `Draft → Submitted → Approved` (+ `Rejected`); auto-generates an Adjustment entry on Approve when `|variance| > Config.PETTY_CASH.VARIANCE_TOLERANCE`.
+- **Guardrails**: `Config.PETTY_CASH.MAX_SPEND_AMOUNT` (default IDR 5M) hard cap; `RECEIPT_REQUIRED_ABOVE` (default IDR 100K) gates Submit on ≥ 1 attachment; MIME allow-list + size cap + 5 attachments per entry.
+- **Budget realization**: Spend on a project-linked fund realizes against the target `BudgetDetails` line on Post — same accounting flow used by Expense so dashboards stay coherent.
+- **Notifications**: 8 new event types (entry submitted / approved / rejected / posted, replenishment needed low balance, recon submitted / approved / overdue) fanning out via `NotificationService` and honouring per-user preferences.
+- **Reminders**: `ReminderService.runDailyReminders()` now sweeps two new signals — funds below `replenishThreshold` (`PETTY_CASH_REPLENISH_NEEDED` to custodian + Finance) and funds without an Approved recon within `Config.PETTY_CASH.RECON_OVERDUE_DAYS` (default 30) days (`PETTY_CASH_RECON_OVERDUE`).
+- **Dashboards**: Director gets "Petty cash on hand" total; Finance gets "Petty cash to action" (pending approval + pending post) KPI, "Funds below threshold" table, and a full funds table; Employee (custodian) gets "Petty cash I hold" KPI + funds I hold table.
+- **UI**: full list + detail views (`#/petty-cash` and `#/petty-cash/:fundId`) with Funds / Entries tabs, filters (status, type, mine, date range), Open Fund / New Entry / Reject Entry / Reconcile Fund modals, ledger view with balance-after column, receipt gallery, and reconciliation history.
+- **RBAC**: `pettyCash` resource added to `PERMISSION_MATRIX` across all six roles with granular actions (`read`, `create`, `update`, `delete`, `approve`, `post`, `reconcile`, `fund.open`, `fund.close`, `fund.suspend`) and appropriate scopes (`own`, `team`, `all`).
+- **Migration**: `migratePettyCash()` idempotently creates the four new sheets and ensures every column exists on pre-existing workspaces.
+- **Seed data**: 2 sample funds (one project-linked site fund, one HQ office fund) + 15 entries spread across Draft / Submitted / Approved / Rejected / Posted for both types and both funds + 1 completed monthly reconciliation on the site fund so every dashboard card, filter, and role view has realistic content out of the box.
+
+##### 12.10.e Phase 2e — Budget Request formal workflow ✅ DONE
+
+Deliverables:
+- **BudgetRequest domain**: new `BudgetRequests` sheet with denormalised MA columns (source `budgetDetailId` + `categoryId` + `maCode`; optional `target*` triplet for Transfer). Applied requests carry before/after snapshots (`appliedBudgetDetailBefore/After`, `appliedTargetDetailBefore/After`) so the audit trail records the exact planned-figure delta, not just the request amount.
+- **Types**: `Increase` (adds to a single MA), `Decrease` (subtracts; must respect `realized + outstanding + MAX_DECREASE_HEADROOM`), `Transfer` (moves budget between two MAs on the SAME approved budget; net-zero on `Budget.totalPlanned`).
+- **State machine**: `Draft → PendingPM → PendingFinance → PendingDirector → Approved → Applied` (+ `Rejected → revise → Draft`). `Approved → Applied` happens in the same transaction as the final approval so there is no phantom "Approved but not moved" row — the delta lands on `BudgetDetails` (and `Budgets.totalPlanned` for Increase/Decrease) inside the same lock window.
+- **Approval chain**: `ApprovalService.buildBudgetRequestChain()` reuses the shared engine with dedicated thresholds — PM step ≥ `Config.APPROVAL.BUDGET_REQUEST_PM_THRESHOLD` (5M), Director step ≥ `Config.APPROVAL.BUDGET_REQUEST_DIRECTOR_THRESHOLD` (50M). Finance is always in the chain. Self-approval auto-skip applies to the PM step only.
+- **Guardrails** (service-side, needing cross-record lookups): parent Budget must be `Approved` (mid-cycle revisions only); Decrease/Transfer source respects `realized + outstanding + MAX_DECREASE_HEADROOM`; Transfer target must live on the same budget as source.
+- **Soft warnings**: `LARGE_SWING` (amount ≥ 25% of source planned), `MA_OVER_PLAN_HISTORY` (source MA already increased ≥ 2× this cycle), `AUTO_APPROVED_SELF` (chain skipped a step where requester = approver).
+- **Notifications**: 6 new event types (`BUDGET_REQUEST_SUBMITTED`, `_STEP_PENDING`, `_APPROVED`, `_REJECTED`, `_APPLIED`, `_STALE`) fanning out via `NotificationService` and honouring per-user preferences.
+- **Reminders**: `ReminderService.runDailyReminders()` now sweeps pending budget requests older than `Config.BUDGET_REQUEST.STALE_DAYS` (default 4) and pings the current approver + requester (`BUDGET_REQUEST_STALE`), freshness-filtered by `lastNudgeAt` so re-runs don't spam.
+- **Dashboards**: Director gets "Budget requests pending" KPI + applied-YTD delta card; Finance gets "Budget requests to review" KPI + inbox table (project + MA + amount + type); PM's approval inbox count folds in budget requests awaiting the PM step on their projects; Employee gets "My budget requests" KPI + in-flight/closed table.
+- **UI**: full list + detail views (`#/budget-requests` and `#/budget-requests/:id`) with filters (project, status, type, mine, awaiting me), type-aware create/edit modal (Transfer branch renders the target-MA picker limited to the same budget), projected-impact preview that flags floor violations before submit, reject-with-reason modal, applied-delta audit card on completed requests, and inline approval-chain visualisation.
+- **RBAC**: `budgetRequest` resource added to `PERMISSION_MATRIX` across all six roles with granular actions (`read`, `create`, `update`, `delete`, `approve.pm`, `approve.finance`, `approve.director`) and appropriate scopes (`own`, `team`, `all`).
+- **Migration**: `migrateBudgetRequests()` idempotently creates the sheet and ensures every column exists on pre-existing workspaces.
+- **Seed data**: 7 sample requests across Draft / PendingPM / PendingFinance / PendingDirector / Applied Increase / Applied Transfer / Rejected states so every dashboard card, list filter, and detail action has realistic content out of the box.
+
+##### 12.10.f Phase 2f — Reports export ✅ DONE
+
+Deliverables:
+- **Reports catalogue** (6 out of the box): `BudgetVsActual`, `ExpenseRegister`, `CashAdvanceRegister`, `PettyCashStatement`, `ProjectPortfolio`, `BudgetRequestRegister`. Each report is a pure builder `_build<Name>(params, ctx)` in `ReportService.gs` that returns a **structured spec** (headers + rows + optional total row + meta) — no format-specific glue in the builders themselves.
+- **Renderer pipeline** (`ReportRenderer.gs`): shared "structured spec → temp Google Sheet → PDF/XLSX Blob" flow. PDF and XLSX both go through the same code path — a temp Sheet is created under `<DRIVE_ROOT>/reports/_tmp/`, the spec is written with proper cell widths / alignment / number formats / freeze rows, then exported via `docs.google.com/spreadsheets/{id}/export?format=<pdf|xlsx>` with the caller's OAuth token via `UrlFetchApp`. The temp Sheet is trashed immediately after export. CSV is rendered in-memory (no temp Sheet, no `UrlFetchApp` round-trip) for cheap browser downloads.
+- **Output storage**: final files land in `<DRIVE_ROOT>/reports/<YYYY>-<MM>/` with per-file "Anyone with the link — Viewer" sharing (falls back to private if domain policy forbids). Files older than `Config.REPORT.RETENTION_DAYS` (default 30) are trashed by the nightly `runDailyBackup()` sweep, which also reaps any orphaned temp Sheets older than `Config.REPORT.TEMP_SHEET_TTL_MINUTES`.
+- **Guardrails**: `Config.REPORT.MAX_ROWS_PER_REPORT` (default 5000) caps any single export to keep it inside the 30s `UrlFetchApp` deadline; date-range reports additionally reject spans > 366 days at the validator layer so the client is forced to narrow before hitting the row cap.
+- **RBAC**: new `report` resource with `read` + `export` actions. Director / Finance / OM get `all` scope; PM gets `own` scope; Supervisor / Employee get `own` (they can only see their own expenses/CAs/petty-cash entries in the register outputs). Every builder additionally applies the caller's project-visibility scope (assignments + PM'd projects) so scope-team roles never see rows for projects they don't own.
+- **Audit**: `report.EXPORT` action logged for every successful export with `{ type, format, params, rowCount, fileId, fileUrl }`.
+- **RPC surface**:
+  - `report.list` → catalogue of reports the caller can see, with params + defaults + allowed formats
+  - `report.run`  → build the spec + preview data on-screen (no file produced; cheap enough for filter changes)
+  - `report.export` → build + render + save + audit; returns Drive URL (and inline CSV text for the CSV format so the client can trigger an instant download)
+- **UI**: new `#/reports` page with a two-column layout — report picker on the left, dynamic params form on the right (project select, date range, fund select, status enum, year), an on-screen preview table (identical to the PDF/XLSX layout), and Export PDF / XLSX / CSV buttons. Shows a session-scoped export history with "Open" deep-links to the saved Drive files.
+- **Deep-links** ("Export" affordances) from existing modules:
+  - Budget detail → BvA report pre-filled with `projectId` + `fiscalYear`, shown only for Approved budgets
+  - Expense list → Expense Register with last-30-days default
+  - Cash Advance list → Cash Advance Register with last-30-days default
+  - Petty Cash Fund detail → Petty Cash Statement pre-filled with `fundId` + last-30-days
+- **Nightly maintenance**: `BackupService.runDailyBackup()` now also invokes `DriveHelper.sweepReportTemp()` and `.sweepReportExports()` so retention runs on the same trigger.
+- **Feature flag**: `Config.FEATURES.REPORT_EXPORT` flipped to `true`.
+- **Docs**: this section, ERD unchanged (no new sheet), `05-security` updated with the new permission matrix rows + audit action, `07-e2e` §7F test checklist, `09-user-manual` sections for Finance / Director / PM / employee.
+
+##### 12.10.g Remaining Phase 2 features (one PR each)
+
+1. **Phase 2g — Advanced Filter builder**
+2. **Phase 2h — Bulk import CSV**
+3. **Phase 2i — Google Calendar sync** for milestones
+4. **Phase 2j — Dark mode**
 
 ### 12.11 Phase 3 — Future (On Demand)
 

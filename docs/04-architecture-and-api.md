@@ -61,6 +61,15 @@ erp-system/
 │   │   ├── BudgetDetailRepository.gs
 │   │   ├── BudgetCategoryRepository.gs
 │   │   ├── ExpenseRepository.gs
+│   │   ├── ExpenseAttachmentRepository.gs
+│   │   ├── CashAdvanceRepository.gs
+│   │   ├── CashAdvanceAttachmentRepository.gs
+│   │   ├── ProjectIssueRepository.gs
+│   │   ├── IssueAttachmentRepository.gs
+│   │   ├── PettyCashFundRepository.gs
+│   │   ├── PettyCashEntryRepository.gs
+│   │   ├── PettyCashAttachmentRepository.gs
+│   │   ├── PettyCashReconciliationRepository.gs
 │   │   ├── NotificationRepository.gs
 │   │   ├── AuditLogRepository.gs
 │   │   └── SettingRepository.gs
@@ -74,6 +83,12 @@ erp-system/
 │   │   ├── AssignmentService.gs
 │   │   ├── BudgetService.gs
 │   │   ├── ExpenseService.gs
+│   │   ├── CashAdvanceService.gs
+│   │   ├── ProjectIssueService.gs
+│   │   ├── PettyCashService.gs
+│   │   ├── BudgetRequestService.gs
+│   │   ├── ReportRenderer.gs
+│   │   ├── ReportService.gs
 │   │   ├── ApprovalService.gs
 │   │   ├── NotificationService.gs
 │   │   ├── EmailService.gs
@@ -87,7 +102,12 @@ erp-system/
 │   │   ├── ProjectValidator.gs
 │   │   ├── AssignmentValidator.gs
 │   │   ├── BudgetValidator.gs
-│   │   └── ExpenseValidator.gs
+│   │   ├── ExpenseValidator.gs
+│   │   ├── CashAdvanceValidator.gs
+│   │   ├── IssueValidator.gs
+│   │   ├── PettyCashValidator.gs
+│   │   ├── BudgetRequestValidator.gs
+│   │   └── ReportValidator.gs
 │   │
 │   ├── 06-controllers/
 │   │   ├── AuthController.gs
@@ -97,6 +117,11 @@ erp-system/
 │   │   ├── AssignmentController.gs
 │   │   ├── BudgetController.gs
 │   │   ├── ExpenseController.gs
+│   │   ├── CashAdvanceController.gs
+│   │   ├── IssueController.gs
+│   │   ├── PettyCashController.gs
+│   │   ├── BudgetRequestController.gs
+│   │   ├── ReportController.gs
 │   │   ├── DashboardController.gs
 │   │   └── NotificationController.gs
 │   │
@@ -148,6 +173,14 @@ erp-system/
 │       │   ├── expenses/
 │       │   │   ├── ExpenseList.html
 │       │   │   └── ExpenseForm.html
+│       │   ├── cashAdvance/
+│       │   │   ├── CashAdvance.html
+│       │   │   ├── CashAdvanceDetail.html
+│       │   │   └── CashAdvance.js.html
+│       │   ├── pettyCash/
+│       │   │   ├── PettyCash.html
+│       │   │   ├── PettyCashFundDetail.html
+│       │   │   └── PettyCash.js.html
 │       │   └── settings/
 │       │       ├── UserManagement.html
 │       │       └── SystemConfig.html
@@ -287,6 +320,87 @@ Semua controller return:
 | `expense.reject` | `{id, comment}` |
 | `expense.markPaid` | `{id, paymentMethod, paidAt}` |
 | `expense.myPending` | `{}` |
+
+**Cash Advance (Phase 2b)**
+| Action | Payload |
+|---|---|
+| `cashAdvance.list` | `{status?, projectId?, requesterId?, awaitingMe?, page, pageSize}` |
+| `cashAdvance.get` | `{id}` |
+| `cashAdvance.upsert` | `{id?, projectId, budgetDetailId, amount, purpose, expectedSettlementDate, notes?}` |
+| `cashAdvance.submit` | `{id, comment?}` |
+| `cashAdvance.approve` | `{id, comment?}` |
+| `cashAdvance.reject` | `{id, reason}` |
+| `cashAdvance.revise` | `{id, comment?}` (requester bounces rejected back to Draft) |
+| `cashAdvance.disburse` | `{id, paymentMethod, paymentReference?, disbursedAt?}` (Finance) |
+| `cashAdvance.attachReceipt` | `{cashAdvanceId, filename, mimeType, dataBase64}` (settlement receipts) |
+| `cashAdvance.removeAttachment` | `{attachmentId}` |
+| `cashAdvance.submitSettlement` | `{id, actualAmount, notes?}` (requester) |
+| `cashAdvance.finalizeSettlement` | `{id, comment?}` (Finance; auto-drafts overspend Expense) |
+| `cashAdvance.delete` | `{id}` (Draft only) |
+| `cashAdvance.listOutstanding` | `{}` (Finance dashboard) |
+
+**Project Issues (Phase 2c)**
+| Action | Payload |
+|---|---|
+| `issue.list` | `{projectId?, milestoneId?, status?, priority?, category?, assignedTo?, reportedBy?, mine?, openOnly?, escalatedOnly?}` |
+| `issue.get` | `{id}` — returns issue + attachments |
+| `issue.listOpen` | `{}` — Open/InProgress across visible projects (dashboards) |
+| `issue.assignableUsers` | `{}` — active users for the assignee dropdown |
+| `issue.upsert` | `{id?, projectId, milestoneId?, title, description?, category, priority, riskLevel?, dueDate?, assignedTo?, tags?, notes?}` |
+| `issue.assign` | `{id, assignedTo, comment?}` |
+| `issue.start` | `{id}` (Open → InProgress; requires assignee) |
+| `issue.resolve` | `{id, resolution, rootCause?, lessonsLearned?}` |
+| `issue.close` | `{id, comment?}` |
+| `issue.reopen` | `{id, reopenReason}` (clears `escalated` flag) |
+| `issue.escalate` | `{id, escalationReason, escalatedTo?}` |
+| `issue.attach` | `{issueId, filename, mimeType, dataBase64}` |
+| `issue.removeAttachment` | `{id}` |
+| `issue.delete` | `{id}` (Open + unassigned only) |
+
+**Petty Cash (Phase 2d)**
+| Action | Payload |
+|---|---|
+| `pettyCash.listFunds` | `{status?, custodianId?, projectId?, mine?}` |
+| `pettyCash.getFund` | `{id}` — fund + latest recon + entry count |
+| `pettyCash.openFund` | `{name, custodianUserId, projectId?, openingBalance, replenishThreshold?, notes?}` (Finance) |
+| `pettyCash.updateFund` | `{id, name?, replenishThreshold?, notes?}` |
+| `pettyCash.suspendFund` | `{id, reason}` (Finance) |
+| `pettyCash.resumeFund` | `{id}` (Finance) |
+| `pettyCash.closeFund` | `{id, reason}` (Finance; requires balance === 0) |
+| `pettyCash.listEntries` | `{fundId?, status?, type?, mine?, dateFrom?, dateTo?}` |
+| `pettyCash.getEntry` | `{id}` — entry + attachments |
+| `pettyCash.upsertEntry` | `{id?, fundId, type, amount, entryDate, description, vendor?, projectId?, budgetDetailId?, categoryId?, notes?}` (Draft only) |
+| `pettyCash.submitEntry` | `{id}` — auto-approves under threshold |
+| `pettyCash.approveEntry` | `{id, comment?}` (Finance) |
+| `pettyCash.rejectEntry` | `{id, rejectReason}` (Finance) |
+| `pettyCash.postEntry` | `{id}` (Finance / custodian; moves fund balance atomically) |
+| `pettyCash.deleteEntry` | `{id}` (Draft or Rejected only) |
+| `pettyCash.attach` | `{entryId, filename, mimeType, dataBase64}` |
+| `pettyCash.removeAttachment` | `{id}` |
+| `pettyCash.listRecons` | `{fundId}` |
+| `pettyCash.upsertReconciliation` | `{id?, fundId, periodStart, periodEnd, physicalBalance, varianceReason?}` |
+| `pettyCash.submitReconciliation` | `{id}` |
+| `pettyCash.approveReconciliation` | `{id, comment?}` (Finance; auto-generates Adjustment if variance ≠ 0) |
+
+**Budget Request (Phase 2e)**
+| Action | Payload |
+|---|---|
+| `budgetRequest.list` | `{projectId?, budgetId?, budgetDetailId?, status?, type?, requesterId?, mine?, awaitingMe?}` |
+| `budgetRequest.get` | `{id}` — request + source/target MA joins + decorated chain |
+| `budgetRequest.upsert` | `{id?, projectId, budgetDetailId, type, amount, currency?, justification, targetBudgetDetailId?, notes?}` (Draft only) |
+| `budgetRequest.submit` | `{id}` — builds chain via `ApprovalService.buildBudgetRequestChain`; auto-Applies if the chain lands terminal-Approved in the same call |
+| `budgetRequest.approve` | `{id, note?}` — advances chain; final approver auto-Applies the delta to `BudgetDetails` and rolls up `Budgets.totalPlanned` |
+| `budgetRequest.reject` | `{id, reason}` — any Pending* → Rejected |
+| `budgetRequest.revise` | `{id}` — Rejected → Draft; owner only |
+| `budgetRequest.delete` | `{id}` — Draft only |
+| `budgetRequest.listPending` | `{}` — every row in a Pending* state (used by reminder sweep + dashboards) |
+
+**Reports (Phase 2f)**
+| Action | Payload |
+|---|---|
+| `report.list` | `{}` — catalogue of reports the caller can see, with params + defaults + allowed formats |
+| `report.run` | `{type, params}` — build a structured spec + preview data (no file produced) |
+| `report.export` | `{type, format, params}` where `format ∈ pdf|xlsx|csv` — renders via `ReportRenderer` (temp Sheet → export URL for PDF/XLSX; in-memory for CSV), saves under `<DRIVE_ROOT>/reports/<YYYY>-<MM>/`, and writes an `AUDIT_ACTION.EXPORT` row. Returns `{fileId, fileUrl, filename, mimeType, size, rowCount, csv?}` (CSV also inlined so the browser can trigger an instant download) |
 
 **Dashboard**
 | Action | Payload |
