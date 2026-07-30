@@ -699,6 +699,41 @@ Retention: mirrors the parent — never auto-purged.
 
 **Related enum**: `TIMESHEET_STATUS` (`Draft` / `Submitted` / `Approved` / `Rejected` / `Locked`). **Related Config**: `Config.TIMESHEET` block (see §12.11.a). **Feature flag**: `Config.FEATURES.TIMESHEET`.
 
+#### 3.4.17j `ClientUsers` (Phase 3c-α)
+
+External-tenant login records for the Client Portal. 1:1 with a
+`Clients` row. Kept in a separate sheet from `Users` so:
+- a client contact email can shadow a staff email without breaking either login,
+- staff-only helpers (Employee auto-link, theme, notifications preferences) never fire for client logins,
+- session enumeration by `userId` is trivially bounded to one table,
+- portal lock-out thresholds are isolated from staff lock-out thresholds.
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `CLU_*` |
+| clientId | string | FK → Clients.id, immutable after insert |
+| email | string | Unique within `ClientUsers`, lowercased on write |
+| passwordHash | string | bcrypt-style (`Hasher.hash`) |
+| displayName | string | Optional, ≤ 120 chars |
+| status | enum | `Active` / `Inactive` / `Locked` (reuses `USER_STATUS`) |
+| lastLoginAt | datetime | Set by `ClientAuthService.login` on success |
+| failedLoginCount | int | Reset on success; triggers lock-out at `Config.PORTAL.LOGIN_MAX_ATTEMPTS` |
+| passwordResetToken | string | 48-char opaque token; cleared on use |
+| passwordResetExpiry | datetime | Reset link TTL (30 min) |
+| invitedBy | string | FK → Users.id — staff who provisioned |
+| invitedAt | datetime | |
+| createdAt / createdBy / updatedAt / updatedBy / isDeleted | (audit columns) | |
+
+Invariants:
+- `clientId` is immutable — moving a portal user between tenants requires delete + re-invite.
+- `email` uniqueness enforced at insert time by `ClientUserRepository.findByEmail`.
+- Password change and status change (`→ Locked` / `→ Inactive`) automatically purge all live sessions for that user via `SessionStore.destroyForUser`.
+- Rows are never hard-deleted; soft-delete (`isDeleted=true`) is used so audit chain survives.
+
+Retention: kept indefinitely (external-tenant compliance).
+
+**Related enum**: `ROLE_CODES.CLIENT`. **Related Config**: `Config.PORTAL` block (see §12.11.c). **Feature flag**: `Config.FEATURES.CLIENT_PORTAL`.
+
 #### 3.4.18 `Notifications`
 | Column | Type | Constraint |
 |---|---|---|

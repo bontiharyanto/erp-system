@@ -8,7 +8,12 @@
  * invalidate any session.
  *
  * Layout in ScriptProperties: key = 'session:<token>', value = JSON payload:
- *   { userId, roleCode, employeeId, createdAt, expiresAt, ip, ua }
+ *   { userId, roleCode, employeeId, clientId, createdAt, expiresAt, ip, ua }
+ *
+ * `employeeId` is populated for staff users (their Employee row).
+ * `clientId`   is populated for CLIENT users (Phase 3c-α — Client Portal).
+ * Both fields are optional; a session may have neither (e.g. an ADMIN
+ * user who is not linked to an Employee row).
  */
 
 const SessionStore = (function () {
@@ -42,16 +47,47 @@ const SessionStore = (function () {
       : Config.SESSION_IDLE_MINUTES * 60 * 1000;
   }
 
-  function create(userId, roleCode, employeeId, remember, meta) {
+  /**
+   * Create a new session.
+   *
+   * @param {string} userId
+   * @param {string} roleCode
+   * @param {string|null} employeeId  — staff only (null for CLIENT)
+   * @param {boolean|Object} rememberOrOptions
+   *   Legacy usage: pass a boolean `remember` flag.
+   *   New usage (Phase 3c-α): pass an options object
+   *     `{ remember?: boolean, clientId?: string, ttlMs?: number }`.
+   *   `clientId` populates the session for CLIENT users so
+   *   `ctx.clientId` is available on every RPC.
+   *   `ttlMs` overrides the default idle TTL — used by the Portal so
+   *   client sessions expire faster than staff sessions.
+   * @param {{ ip?: string, ua?: string }=} meta
+   */
+  function create(userId, roleCode, employeeId, rememberOrOptions, meta) {
+    let remember = false;
+    let clientId = null;
+    let overrideTtl = null;
+    if (typeof rememberOrOptions === 'object' && rememberOrOptions !== null) {
+      remember = !!rememberOrOptions.remember;
+      clientId = rememberOrOptions.clientId || null;
+      overrideTtl = (typeof rememberOrOptions.ttlMs === 'number'
+        && rememberOrOptions.ttlMs > 0)
+        ? rememberOrOptions.ttlMs
+        : null;
+    } else {
+      remember = !!rememberOrOptions;
+    }
     const token = makeToken();
     const now = nowMs();
+    const ttl = overrideTtl != null ? overrideTtl : ttlMs(remember);
     const payload = {
       userId: userId,
       roleCode: roleCode,
       employeeId: employeeId || null,
+      clientId: clientId,
       createdAt: now,
-      expiresAt: now + ttlMs(!!remember),
-      remember: !!remember,
+      expiresAt: now + ttl,
+      remember: remember,
       ip: meta && meta.ip ? meta.ip : null,
       ua: meta && meta.ua ? meta.ua : null,
     };

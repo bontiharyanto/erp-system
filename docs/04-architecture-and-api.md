@@ -525,6 +525,43 @@ Design notes:
 - **Reminders + auto-lock** — `TimesheetService.runWeeklyReminderSweep(bucket)` guards internally on `Config.TIMESHEET.REMINDER_DAY` / `REMINDER_HOUR`; `TimesheetService.runAutoLockSweep(bucket)` guards on `AUTO_LOCK_AFTER_DAYS` (0 disables). Both are called from `ReminderService.runDailyReminders` so no new trigger is needed — the existing 07:00 daily trigger picks them up. The Friday-15:00 timing means the daily 07:00 run misses the nag; the nag only fires on manual invocation from the ad-hoc RPCs unless orgs move the trigger later or invoke via the UI on Friday.
 - **Feature flag** — `Config.FEATURES.TIMESHEET`. Sidebar entry, dashboard cards, and approval-inbox filter all carry `data-feature="TIMESHEET"`.
 
+**Client Portal (Phase 3c-α)**
+
+External-tenant, read-only front door. Everything under a single `portal.*` prefix so the client-facing attack surface is unambiguous. Public routes (session-optional) live in `Constants.PUBLIC_ACTIONS`; authenticated routes are all guarded by `_clientOnly` which requires `ctx.roleCode === 'CLIENT'` regardless of what the permissions matrix says.
+
+| Action | Auth | Payload |
+|---|---|---|
+| `portal.auth.login` | public | `{email, password, remember?}` — issues a CLIENT session with `session.clientId` populated |
+| `portal.auth.forgot` | public | `{email}` — silent on unknown email; emails a 30-min reset link with `?app=portal&route=reset&token=…&email=…` |
+| `portal.auth.reset` | public | `{email, token, newPassword}` — constant-time token compare via `Hasher_.constantTimeEqual_`; destroys all active sessions for the user on success |
+| `portal.auth.logout` | CLIENT | `{}` |
+| `portal.auth.me` | CLIENT | `{}` — bootstraps the SPA with `{user, permissions}` |
+| `portal.auth.changePassword` | CLIENT | `{oldPassword, newPassword}` — forces re-login |
+| `portal.dashboard` | CLIENT | `{}` — `{counts: {active, completed, total}, nextMilestone, upcomingMilestones}` for the caller's own client only |
+| `portal.project.list` | CLIENT | `{}` — projects for `ctx.clientId` only, sanitised via `_scrubProject` (no manager/contract value/notes) |
+| `portal.project.get` | CLIENT | `{id}` — tenant-verified; returns `NotFound` (not `PermissionDenied`) on foreign IDs so nothing leaks |
+| `portal.milestone.listByProject` | CLIENT | `{projectId}` — sanitised via `_scrubMilestone` (no weight) |
+| `portal.files.list` | CLIENT | `{projectId}` — walks whitelisted Drive subfolders (`Config.PORTAL.VISIBLE_SUBFOLDERS`, default `contracts` + `photos` + `reports`); `receipts/` is excluded because per-expense subfolder names leak internal IDs |
+
+Shell branching:
+
+```
+GET /exec?app=portal          → Router.doGet → PortalShell.html + portal.js runtime
+GET /exec (default)           → AppShell.html (staff)
+```
+
+`doGet` also checks `Config.FEATURES.CLIENT_PORTAL` — if the flag is off, requests for `?app=portal` fall back to the staff shell.
+
+Design notes:
+
+- **Tenant isolation** — every `portal.*` handler reads `ctx.clientId` from the session and *ignores* any client-supplied `clientId` in the payload. `portal.project.get` and `portal.files.list` re-read the project record and refuse to answer when `project.clientId !== ctx.clientId`.
+- **Sanitiser layer** — `PortalService._scrubProject / _scrubMilestone / _scrubFile` are the source of truth for the CLIENT-visible contract. Adding a new field to those functions is the *only* way to expose it to a client.
+- **Session shape** — extended `SessionStore.create(userId, roleCode, employeeId, options, meta)` where `options` can be `{remember, clientId, ttlMs}`. Existing staff-side calls (`create(userId, role, empId, remember, meta)`) still work because the signature accepts a boolean or an object in position 4.
+- **Own auth path** — `ClientAuthService` mirrors `AuthService` symbol-for-symbol but writes to `ClientUsers` and never invokes the staff-only Employee auto-link. This keeps the two flows fully separable so a future SSO / magic-link migration touches both in parallel.
+- **Session TTL** — client sessions default to `Config.PORTAL.SESSION_IDLE_MINUTES` (2 h). "Remember me" caps at `SESSION_REMEMBER_DAYS` (7 d, vs staff 30 d). Rationale: the portal only exposes read data but is still an external attack surface — short expiry limits stolen-token blast radius.
+- **Lock-out** — `Config.PORTAL.LOGIN_MAX_ATTEMPTS` (default 8) lives independently of `Config.LOGIN_MAX_ATTEMPTS`. An attacker enumerating passwords against the portal cannot lock a staff user out because the failed-login counter for staff lives on a different row in a different sheet.
+- **Feature flag** — `Config.FEATURES.CLIENT_PORTAL`. `PortalService._requireFeature` throws when off; sidebar / topbar / server-side routing all gate on this one boolean.
+
 **Dashboard**
 | Action | Payload |
 |---|---|

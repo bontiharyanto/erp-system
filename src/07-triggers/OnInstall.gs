@@ -410,6 +410,38 @@ const OnInstall = (function () {
       'description',    // free-form, per-entry
     ],
 
+    // Phase 3c-α — Client Portal auth.
+    //
+    // A ClientUser is 1:1 with a Client row and can only sign in through
+    // the portal (`?app=portal`). It is intentionally a *separate* sheet
+    // from Users so:
+    //   - a Client's contact email can shadow a staff email without
+    //     colliding on the login flow;
+    //   - staff-only helpers (Employee auto-link, theme, etc.) never
+    //     accidentally fire for a client login;
+    //   - session enumeration by userId is trivially bounded to one
+    //     table when tracing lock-out or password-reset issues.
+    //
+    // `email` is unique within this sheet (enforced by
+    // ClientUserRepository.findByEmail + insert). `passwordHash` mirrors
+    // the Users schema; the same Hasher/AuditService pipeline is reused.
+    // `invitedBy` / `invitedAt` record which staff member provisioned the
+    // account so an OM can audit whether a client login is legitimate.
+    [SHEETS.CLIENT_USERS]: [
+      'id',
+      'clientId',        // FK → Clients.id (immutable after insert)
+      'email',           // unique within ClientUsers, lowercased on write
+      'passwordHash',
+      'displayName',     // e.g. "Ibu Sari (PT MediCare)"
+      'status',          // Active | Inactive | Locked (reuses USER_STATUS)
+      'lastLoginAt',
+      'failedLoginCount',
+      'passwordResetToken',
+      'passwordResetExpiry',
+      'invitedBy',       // Users.id of the staff who created the account
+      'invitedAt',
+    ],
+
     [SHEETS.NOTIFICATIONS]: [
       'id', 'userId', 'category', 'type',
       'title', 'body', 'link',
@@ -560,6 +592,9 @@ const OnInstall = (function () {
       { code: 'OM', name: 'Operation Manager', description: 'Cross-project oversight' },
       { code: 'SUPERVISOR', name: 'Site Supervisor', description: 'Field / on-site supervision' },
       { code: 'EMPLOYEE', name: 'Employee', description: 'View own assignments' },
+      // Phase 3c-α — Client Portal role. Belongs to an external tenant
+      // (a Clients row), not to staff.
+      { code: 'CLIENT', name: 'Client', description: 'External client-portal user (read-only own tenant)' },
     ];
     const now = DateUtil.nowIso();
     const created = [];
@@ -573,6 +608,7 @@ const OnInstall = (function () {
       created.push(r.code);
     });
     console.log('Roles seeded: ' + created.join(', ') || '(no new roles)');
+    return { created: created.length };
   }
 
   function seedPermissions() {
@@ -584,7 +620,7 @@ const OnInstall = (function () {
     if (lastRow > 1) sheet.deleteRows(2, lastRow - 1);
 
     const roleCodeToId = {};
-    ['ADMIN', 'DIRECTOR', 'FINANCE', 'PM', 'OM', 'SUPERVISOR', 'EMPLOYEE'].forEach(function (code) {
+    ['ADMIN', 'DIRECTOR', 'FINANCE', 'PM', 'OM', 'SUPERVISOR', 'EMPLOYEE', 'CLIENT'].forEach(function (code) {
       roleCodeToId[code] = _findByCode(SHEETS.ROLES, code);
     });
 
@@ -602,6 +638,7 @@ const OnInstall = (function () {
       sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
     }
     console.log('Permissions seeded: ' + rows.length + ' rows.');
+    return { created: rows.length };
   }
 
   function seedDepartments() {
@@ -1713,6 +1750,55 @@ const OnInstall = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // migrateClientPortal — Phase 3c-α retrofit
+  //
+  // Provisioning for the Client Portal MVP:
+  //   1. Ensure the `ClientUsers` sheet exists with the full schema.
+  //   2. Re-seed roles so the new `CLIENT` role gets a row in `Roles`
+  //      (idempotent — seedRoles skips any code already present).
+  //   3. Re-seed permissions so the new `portal.*` grants land in the
+  //      `Permissions` sheet. Existing rows are left untouched;
+  //      seedPermissions is additive.
+  //
+  // Safe to run repeatedly. No data backfill needed — `ClientUsers`
+  // is populated by staff via a future "invite" UI (Phase 3c-β) or by
+  // pasting rows manually into the sheet.
+  // -------------------------------------------------------------------------
+  function migrateClientPortal() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = { sheetsCreated: [], columnsAdded: {}, rolesSeeded: 0, permsSeeded: 0 };
+
+    _ensureSheet(ss, SHEETS.CLIENT_USERS, SCHEMA[SHEETS.CLIENT_USERS], result);
+    _ensureColumns(ss, SHEETS.CLIENT_USERS, SCHEMA[SHEETS.CLIENT_USERS], result);
+
+    // Re-run the role + permission seeds so CLIENT role and its portal.*
+    // grants land in the Roles / Permissions sheets. Both seeds are
+    // idempotent — they inspect what's already there and only insert
+    // missing rows.
+    try {
+      const seedRolesResult = seedRoles({ userId: 'system.migrate' });
+      result.rolesSeeded = (seedRolesResult && seedRolesResult.created) || 0;
+    } catch (e) {
+      console.warn('migrateClientPortal.seedRoles failed: ' + e.message);
+    }
+    try {
+      const seedPermsResult = seedPermissions({ userId: 'system.migrate' });
+      result.permsSeeded = (seedPermsResult && seedPermsResult.created) || 0;
+    } catch (e) {
+      console.warn('migrateClientPortal.seedPermissions failed: ' + e.message);
+    }
+
+    console.log('Client Portal migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    console.log('  roles seeded (new): ' + result.rolesSeeded);
+    console.log('  permissions seeded (new): ' + result.permsSeeded);
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
   // migrateUserTheme — Phase 2j retrofit
   //
   // Appends the `theme` column to `Users`. Blank cells are interpreted
@@ -1758,6 +1844,7 @@ const OnInstall = (function () {
       ['migrateCalendarSync',    migrateCalendarSync],
       ['migrateUserTheme',       migrateUserTheme],
       ['migrateTimesheet',       migrateTimesheet],
+      ['migrateClientPortal',    migrateClientPortal],
     ];
     const summary = { ok: [], failed: [] };
     steps.forEach(function (pair) {
@@ -1872,6 +1959,7 @@ const OnInstall = (function () {
     migrateCalendarSync: migrateCalendarSync,
     migrateUserTheme: migrateUserTheme,
     migrateTimesheet: migrateTimesheet,
+    migrateClientPortal: migrateClientPortal,
     migrateAll: migrateAll,
     authorizeAllScopes: authorizeAllScopes,
     installNotificationTriggers: installNotificationTriggers,
@@ -1993,6 +2081,10 @@ function migrateUserTheme() {
 
 function migrateTimesheet() {
   return OnInstall.migrateTimesheet();
+}
+
+function migrateClientPortal() {
+  return OnInstall.migrateClientPortal();
 }
 
 function migrateAll() {

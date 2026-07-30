@@ -403,6 +403,93 @@ const DriveHelper = (function () {
     return f ? f.getUrl() : null;
   }
 
+  /**
+   * List files visible to CLIENT users under a project's Drive folder.
+   *
+   * Phase 3c-α — Client Portal MVP. Walks a curated subset of the
+   * project's subfolder tree (default: `contracts`, `photos`, `reports`
+   * per `Config.PORTAL.VISIBLE_SUBFOLDERS`) and returns a flat file list
+   * enriched with a display subfolder tag.
+   *
+   * Deliberately does NOT descend into the `receipts` subfolder (which
+   * contains per-expense subfolders keyed by internal expense numbers)
+   * — that would leak internal accounting IDs to clients. It also does
+   * NOT recurse deeper than one level: only files directly under the
+   * whitelisted subfolders are returned. This keeps the list bounded
+   * and predictable regardless of how project managers organise
+   * per-milestone material inside.
+   *
+   * Best-effort — any thrown SDK error on a single subfolder or file is
+   * logged and skipped so a partial permission failure never blows up
+   * the entire portal Documents page.
+   *
+   * @param {string} projectDriveFolderId Project folder id
+   *   (from Projects.driveFolderId). Passing an empty or invalid id
+   *   returns an empty array.
+   * @param {{ subfolders?: string[] }=} opts
+   * @returns {Array<{
+   *   fileId:string, filename:string, mimeType:string, size:number,
+   *   updatedAt:string, url:string, subfolder:string
+   * }>}
+   */
+  function listProjectClientFolders(projectDriveFolderId, opts) {
+    if (!projectDriveFolderId) return [];
+    const allowedSubfolders = (opts && opts.subfolders)
+      || (Config.PORTAL && Config.PORTAL.VISIBLE_SUBFOLDERS)
+      || ['contracts', 'photos', 'reports'];
+
+    let projectFolder;
+    try {
+      projectFolder = DriveApp.getFolderById(projectDriveFolderId);
+    } catch (e) {
+      Log && Log.warn && Log.warn('portal.listProjectFiles.no_project_folder', {
+        driveFolderId: projectDriveFolderId,
+        err: String(e && e.message),
+      });
+      return [];
+    }
+
+    const out = [];
+    allowedSubfolders.forEach(function (name) {
+      let subIter;
+      try {
+        subIter = projectFolder.getFoldersByName(name);
+      } catch (_) {
+        return;
+      }
+      if (!subIter.hasNext()) return;
+      const sub = subIter.next();
+      let files;
+      try {
+        files = sub.getFiles();
+      } catch (_) {
+        return;
+      }
+      while (files.hasNext()) {
+        try {
+          const f = files.next();
+          out.push({
+            fileId: f.getId(),
+            filename: f.getName(),
+            mimeType: f.getMimeType(),
+            size: f.getSize(),
+            updatedAt: f.getLastUpdated().toISOString(),
+            url: f.getUrl(),
+            subfolder: name,
+          });
+        } catch (_) {
+          // Skip files we cannot read — corrupted metadata / permission
+          // downgrade. The list is best-effort by design.
+        }
+      }
+    });
+    // Newest first so the client sees fresh docs at the top of the page.
+    out.sort(function (a, b) {
+      return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+    });
+    return out;
+  }
+
   return {
     ensureRootChildren: ensureRootChildren,
     createProjectFolder: createProjectFolder,
@@ -427,5 +514,6 @@ const DriveHelper = (function () {
     getFile: getFile,
     fileExists: fileExists,
     fileUrl: fileUrl,
+    listProjectClientFolders: listProjectClientFolders,
   };
 })();

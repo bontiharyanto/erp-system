@@ -40,18 +40,46 @@ const UI_BASE = 'src/ui/';
  * Apps Script executions are single-threaded within a script, so mutating
  * a global here between doGet() and its own include() calls is race-free.
  */
-const _RequestContext = { initialRoute: '', initialToken: '', initialEmail: '' };
+const _RequestContext = {
+  initialRoute: '',
+  initialToken: '',
+  initialEmail: '',
+  // Phase 3c-α — Client Portal (`?app=portal`). Non-empty means the
+  // portal shell is being rendered instead of the staff AppShell.
+  appMode: '',
+};
 
 /**
  * Web App entry — returns the SPA shell.
+ *
+ * Two shells are supported:
+ *   `?app=portal` → the CLIENT-facing portal shell (Phase 3c-α).
+ *                   Different HTML, different sidebar, different runtime
+ *                   JS bundle; no staff modules loaded.
+ *   default       → the staff AppShell (all existing modules).
+ *
+ * Only the `app` query param determines the branch — session state is
+ * intentionally NOT consulted at doGet time. That keeps a staff member
+ * from being auto-redirected into the portal shell just because they
+ * are logged in as a CLIENT in another tab, and vice versa. Auth is
+ * always enforced client-side via `ERP.session` + server-side via the
+ * per-RPC role checks.
+ *
  * @param {GoogleAppsScript.Events.DoGet} e
  */
 function doGet(e) {
   _RequestContext.initialRoute = (e && e.parameter && e.parameter.route) || '';
   _RequestContext.initialToken = (e && e.parameter && e.parameter.token) || '';
   _RequestContext.initialEmail = (e && e.parameter && e.parameter.email) || '';
+  _RequestContext.appMode = (e && e.parameter && e.parameter.app) || '';
 
-  const template = HtmlService.createTemplateFromFile(UI_BASE + 'layouts/AppShell');
+  const isPortal = _RequestContext.appMode === 'portal'
+    && Config.FEATURES && Config.FEATURES.CLIENT_PORTAL;
+
+  const shellPath = isPortal ? 'layouts/PortalShell' : 'layouts/AppShell';
+  const titleSuffix = isPortal ? ' — Client Portal' : ' ERP';
+
+  const template = HtmlService.createTemplateFromFile(UI_BASE + shellPath);
   template.appName = Config.COMPANY_NAME;
   template.supportEmail = Config.SUPPORT_EMAIL;
   template.version = Config.VERSION;
@@ -59,9 +87,10 @@ function doGet(e) {
   template.initialRoute = _RequestContext.initialRoute;
   template.initialToken = _RequestContext.initialToken;
   template.initialEmail = _RequestContext.initialEmail;
+  template.appMode = _RequestContext.appMode;
   const html = template
     .evaluate()
-    .setTitle(Config.COMPANY_NAME + ' ERP')
+    .setTitle(Config.COMPANY_NAME + titleSuffix)
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
   return html;
@@ -92,6 +121,7 @@ function include(path) {
   t.initialRoute = _RequestContext.initialRoute;
   t.initialToken = _RequestContext.initialToken;
   t.initialEmail = _RequestContext.initialEmail;
+  t.appMode = _RequestContext.appMode;
   return t.evaluate().getContent();
 }
 
@@ -134,6 +164,10 @@ function api(action, payload, sessionToken) {
       userId: session ? session.userId : null,
       roleCode: session ? session.roleCode : null,
       employeeId: session ? session.employeeId : null,
+      // Phase 3c-α — Client Portal. Populated for CLIENT sessions only;
+      // null for staff. PortalService uses it to force-scope every
+      // "portal.*" read to the caller's own Client row.
+      clientId: session ? (session.clientId || null) : null,
       sessionToken: sessionToken || null,
       action: action,
     };

@@ -437,6 +437,36 @@ const Config = Object.freeze({
     AUTO_LOCK_AFTER_DAYS: 0,
   },
 
+  /**
+   * Client Portal (Phase 3c-α).
+   *
+   * Knobs:
+   *   SESSION_IDLE_MINUTES : client sessions expire faster than staff
+   *                          (2 h default vs 8 h) — clients typically
+   *                          just check status and log out.
+   *   SESSION_REMEMBER_DAYS : "Remember me" TTL. Kept short (7 d) since
+   *                          the portal only exposes read data but is
+   *                          still an external attack surface.
+   *   LOGIN_MAX_ATTEMPTS   : lock-out threshold for CLIENT users.
+   *                          Independent from staff so an attacker
+   *                          hitting the portal can't lock staff logins.
+   *   ALLOW_DOCUMENTS      : master switch for the "Documents" tab.
+   *                          When false, only Projects + Milestones are
+   *                          reachable through the portal.
+   *   VISIBLE_SUBFOLDERS   : Drive subfolders under each project that
+   *                          are exposed to CLIENT users. Any subfolder
+   *                          not listed here is filtered out — e.g.
+   *                          `receipts` is hidden because it may leak
+   *                          per-expense IDs and internal numbers.
+   */
+  PORTAL: {
+    SESSION_IDLE_MINUTES: 120,
+    SESSION_REMEMBER_DAYS: 7,
+    LOGIN_MAX_ATTEMPTS: 8,
+    ALLOW_DOCUMENTS: true,
+    VISIBLE_SUBFOLDERS: ['contracts', 'photos', 'reports'],
+  },
+
   /** Audit log retention (days). Set to 0 for indefinite. */
   AUDIT_LOG_RETENTION_DAYS: 0,
 
@@ -468,6 +498,7 @@ const Config = Object.freeze({
     CALENDAR_SYNC: true, // Phase 2i
     DARK_MODE: true, // Phase 2j
     TIMESHEET: true, // Phase 3a
+    CLIENT_PORTAL: true, // Phase 3c-α — Client-facing read-only portal
   },
 
   /** Environment: 'dev' | 'staging' | 'prod'. Read from ScriptProperties at boot. */

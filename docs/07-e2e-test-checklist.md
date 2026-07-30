@@ -1029,6 +1029,111 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 
 ---
 
+## 7L. Client Portal (Phase 3c-α)
+
+### 7L.1 Migration
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7L.1.1 | Run `migrateClientPortal()` on a fresh Sheet | Creates `ClientUsers` sheet with the full 12-column schema (id, clientId, email, passwordHash, displayName, status, lastLoginAt, failedLoginCount, passwordResetToken, passwordResetExpiry, invitedBy, invitedAt) + audit columns |
+| 7L.1.2 | Run again on an existing Sheet | Idempotent — no duplicate rows; `_ensureColumns` no-ops |
+| 7L.1.3 | Verify `Roles` sheet | Contains new `CLIENT` row after migration |
+| 7L.1.4 | Verify `Permissions` sheet | Contains `portal.*` rows for the CLIENT role (`portal.read.own`, `portal.project.read.own`, `portal.milestone.read.own`, `portal.files.read.own`, `portal.profile.read.own`, `portal.profile.update.own`) |
+| 7L.1.5 | `migrateAll()` includes `migrateClientPortal` | Runs in order after `migrateTimesheet` |
+
+### 7L.2 Provision a client portal user
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7L.2.1 | Manually insert a `ClientUsers` row (via Sheet or a future admin UI) | `clientId` FK to an existing `Clients` row; `passwordHash` via `Hasher.hash`; `status=Active` |
+| 7L.2.2 | Open `<script-url>/exec?app=portal` in a private browser | Portal shell paints with "Sign in to view your projects" login card |
+| 7L.2.3 | Verify network tab | Only `portal.js.html` (+ Head + PortalTopBar) inline, zero staff module JS loaded |
+
+### 7L.3 Login / logout / me
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7L.3.1 | Login with valid credentials | Redirect to `#/dashboard`; user menu shows `displayName + clientName`; session token stored under `localStorage['erp.portal.session']` (staff session under `erp.session` is untouched) |
+| 7L.3.2 | Reload page while signed in | `portal.auth.me` bootstraps; user + permissions rehydrated; dashboard renders |
+| 7L.3.3 | Login with wrong password 8 times | Row flips to `status=Locked`; next attempt returns "Account locked after too many failed attempts." |
+| 7L.3.4 | Login while the linked `Clients` row has `isDeleted=true` | Denied with "Client account is no longer available." |
+| 7L.3.5 | Sign out via user menu | `portal.auth.logout` audits the event; localStorage cleared; redirected to `#/login` |
+| 7L.3.6 | Sign in to portal + sign in to staff app in the same browser (two tabs) | Both sessions coexist — `erp.session` (staff) and `erp.portal.session` (client) do not collide |
+
+### 7L.4 Password reset
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7L.4.1 | Forgot → enter email → submit | Toast + email with a reset link containing `?app=portal&route=reset&token=…&email=…`; link opens the portal reset page (not the staff one) |
+| 7L.4.2 | Reset with expired token (> 30 min old) | "Invalid or expired reset link." |
+| 7L.4.3 | Reset succeeds | All live sessions for the user are destroyed; email confirmation is sent; user is bounced to `#/login` |
+| 7L.4.4 | Change password from Profile | Requires old + new; on success signs out and prompts re-login |
+
+### 7L.5 Dashboard
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7L.5.1 | Dashboard KPI cards | Counts scope to the caller's `clientId` only — never shows any other tenant's project |
+| 7L.5.2 | Next milestone | Displays the earliest not-Completed milestone across the tenant's active projects; badge "Overdue" if `dueDate < today` |
+| 7L.5.3 | Upcoming table | Truncated to 5; sorted by `dueDate` asc |
+| 7L.5.4 | Client has zero projects | Dashboard renders with 0 counts + "No upcoming milestones yet." (no crash) |
+
+### 7L.6 Project list + detail
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7L.6.1 | Projects page | Only projects where `Project.clientId === session.clientId` appear; sorted Active-first then start-date desc |
+| 7L.6.2 | Card fields | Shows projectNumber, name, description (truncated), status badge, progress bar, milestoneCount, endDate/startDate |
+| 7L.6.3 | Card omits staff fields | No manager name, no contract value, no notes, no internal drive folder ID |
+| 7L.6.4 | Click card → project detail | Shows sanitised project + full milestone list; renders progress % |
+| 7L.6.5 | Enter a foreign project ID in the URL hash (`#/project/<other-tenant-project-id>`) | Server returns `NotFound` (not `PermissionDenied` — that would leak existence); UI shows the error alert |
+
+### 7L.7 Documents
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7L.7.1 | Documents page loads project selector | Populated with only the caller's own projects |
+| 7L.7.2 | Select a project with files under `contracts/`, `photos/`, `reports/` | Files listed grouped by subfolder, newest first; each row shows filename, size, mimeType icon, updated date, and opens Drive URL in a new tab |
+| 7L.7.3 | Project has files only in `receipts/` | Documents page shows the empty state — receipts subfolder is intentionally hidden |
+| 7L.7.4 | Set `Config.PORTAL.VISIBLE_SUBFOLDERS = ['photos']` and reload | Only `photos/` files appear; other subfolders vanish |
+| 7L.7.5 | Set `Config.PORTAL.ALLOW_DOCUMENTS = false` | `portal.files.list` returns `{rows: [], disabled: true}`; page shows an empty state |
+| 7L.7.6 | Project has no `driveFolderId` (project failed folder creation at insert time) | Empty state, no crash |
+
+### 7L.8 Tenant isolation invariants
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7L.8.1 | Payload smuggling — send `portal.project.list` with a forged `clientId` in the payload | Server ignores it; response contains only the caller's own projects |
+| 7L.8.2 | Payload smuggling — send `portal.project.get` with a foreign `id` | `NotFound` (not `PermissionDenied`) |
+| 7L.8.3 | Payload smuggling — send `portal.files.list` with a foreign `projectId` | `NotFound` |
+| 7L.8.4 | Session forgery — take a staff session token and hit `portal.dashboard` | Denied by `_clientOnly` guard with `PermissionError` |
+| 7L.8.5 | Session forgery — take a CLIENT session token and hit a staff `expense.list` RPC | Denied by `PermissionService.require` — CLIENT holds no `expense.*` grants |
+
+### 7L.9 Feature flag
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7L.9.1 | `Config.FEATURES.CLIENT_PORTAL = false` | `Router.doGet(?app=portal)` falls back to staff shell (no portal HTML served); every `portal.*` RPC throws "Client Portal is disabled." from `_requireFeature` |
+| 7L.9.2 | Flip back to true | All portal routes work again without re-migration |
+
+### 7L.10 Session TTL + lock-out isolation
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7L.10.1 | Sign in without "Remember me" | Session expires after `Config.PORTAL.SESSION_IDLE_MINUTES` idle (default 2 h) — much shorter than staff 8 h |
+| 7L.10.2 | Sign in with "Remember me" | Session lives up to `Config.PORTAL.SESSION_REMEMBER_DAYS` (default 7 d) — much shorter than staff 30 d |
+| 7L.10.3 | Trigger 8 bad passwords for a portal user | Portal user's `failedLoginCount` hits `Config.PORTAL.LOGIN_MAX_ATTEMPTS`; row goes Locked; a staff user with an unrelated email is NOT affected |
+
+### 7L.11 Audit
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7L.11.1 | Verify `AuditLogs` sheet after login / logout / bad password | Rows land under module `clientAuth` with correct `action` (`LOGIN`, `LOGOUT`, `LOGIN_FAILED`) |
+| 7L.11.2 | Failed login reasons distinguishable | Bad email → reason `unknown_email`; bad password → `bad_password`; locked account → `locked`; deleted client → `client_deleted` |
+| 7L.11.3 | Password reset flow | `PASSWORD_RESET` audits with `stage: 'requested'` then `stage: 'completed'` |
+
+---
+
 ## 8. Approval Inbox
 
 | # | Step | ✅ Expected |

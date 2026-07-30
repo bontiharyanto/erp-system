@@ -455,4 +455,68 @@
       border-color: #dee2e6 !important;
     }
   }
+
+  /* -----------------------------------------------------------------
+   * Client Portal shell (Phase 3c-α)
+   *
+   * A single-column layout with a top bar — no sidebar. Reuses the
+   * theme tokens so light/dark work out of the box.
+   * ----------------------------------------------------------------- */
+  .erp-portal-app {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--erp-bg, var(--erp-surface));
+  }
+
+  .erp-portal-topbar {
+    background: var(--erp-surface);
+    border-bottom: 1px solid var(--erp-border);
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+  .erp-portal-topbar > .container {
+    padding-top: 12px;
+    padding-bottom: 12px;
+  }
+  .erp-portal-brand {
+    color: var(--erp-text);
+    display: inline-flex;
+    align-items: center;
+  }
+  .erp-portal-brand .material-icons {
+    color: var(--erp-accent);
+  }
+  #erp-portal-nav .nav-link,
+  .erp-portal-mobile-nav .nav-link {
+    color: var(--erp-text-muted);
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-size: 0.925rem;
+    white-space: nowrap;
+  }
+  #erp-portal-nav .nav-link:hover,
+  .erp-portal-mobile-nav .nav-link:hover {
+    background: var(--erp-surface-muted);
+    color: var(--erp-accent);
+    text-decoration: none;
+  }
+  #erp-portal-nav .nav-link.active,
+  .erp-portal-mobile-nav .nav-link.active {
+    background: var(--erp-accent-soft);
+    color: var(--erp-accent);
+    font-weight: 500;
+  }
+  .erp-portal-mobile-nav {
+    background: var(--erp-surface-muted);
+    border-top: 1px solid var(--erp-border);
+  }
+  .erp-portal-content {
+    flex: 1;
+    padding: 0;
+  }
+  .erp-portal-content > .container {
+    max-width: 1200px;
+  }
 </style>

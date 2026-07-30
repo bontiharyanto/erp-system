@@ -13,6 +13,11 @@ const ROLE_CODES = Object.freeze({
   OPERATION_MANAGER: 'OM',
   SITE_SUPERVISOR: 'SUPERVISOR',
   EMPLOYEE: 'EMPLOYEE',
+  // Phase 3c-α — Client Portal role. Belongs to an external tenant (a
+  // row in the Clients master), not to the org's payroll. CLIENT users
+  // are stored in the separate ClientUsers sheet and can only reach the
+  // portal.* RPC surface (all other resources are denied).
+  CLIENT: 'CLIENT',
 });
 
 const USER_STATUS = Object.freeze({
@@ -389,6 +394,11 @@ const AUDIT_MODULE = Object.freeze({
   IMPORT: 'import',
   CALENDAR: 'calendar',
   TIMESHEET: 'timesheet',
+  // Phase 3c-α — Client Portal MVP. `clientAuth` scopes CLIENT-side
+  // login/logout/password events; `portal` scopes read events on
+  // portal.* RPC handlers.
+  CLIENT_AUTH: 'clientAuth',
+  PORTAL: 'portal',
   SETTING: 'setting',
 });
 

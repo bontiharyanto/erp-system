@@ -344,6 +344,27 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'timesheet', action: 'update', scope: 'own' },
     { resource: 'timesheet', action: 'submit', scope: 'own' },
   ],
+
+  // Phase 3c-α — Client Portal role.
+  //
+  // A CLIENT user represents an external tenant (linked 1:1 to a row in
+  // the Clients master table). Their entire capability surface is the
+  // `portal.*` resource namespace — they intentionally do NOT hold any
+  // permission on staff-facing resources (project / expense / etc.), so
+  // even if a stale session leaks past a controller-level guard, the
+  // service-layer PermissionService.require checks will still deny.
+  //
+  // Scope is always 'own', where "own" is resolved server-side against
+  // `session.clientId`. Nothing here grants access to other tenants'
+  // data — cross-client access is impossible by construction.
+  CLIENT: [
+    { resource: 'portal', action: 'read', scope: 'own' },
+    { resource: 'portal.project', action: 'read', scope: 'own' },
+    { resource: 'portal.milestone', action: 'read', scope: 'own' },
+    { resource: 'portal.files', action: 'read', scope: 'own' },
+    { resource: 'portal.profile', action: 'read', scope: 'own' },
+    { resource: 'portal.profile', action: 'update', scope: 'own' },
+  ],
 });
 
 /**

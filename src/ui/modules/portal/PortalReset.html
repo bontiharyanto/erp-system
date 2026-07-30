@@ -1,0 +1,43 @@
+<div class="erp-auth-card">
+  <div class="erp-auth-brand">
+    <span class="material-icons">business_center</span>
+    <span data-erp-brand></span>
+    <span class="badge bg-primary-subtle text-primary-emphasis ms-2 small align-middle">Client Portal</span>
+  </div>
+  <div class="erp-auth-title">Set a new password</div>
+  <div class="erp-auth-subtitle">The reset link is valid for 30 minutes.</div>
+
+  <form id="erp-portal-reset-form" novalidate>
+    <input type="hidden" name="token" />
+
+    <div class="mb-3">
+      <label for="erp-portal-reset-email" class="form-label">Email</label>
+      <input type="email" class="form-control" id="erp-portal-reset-email" name="email" autocomplete="email" required />
+      <div class="invalid-feedback d-block" data-field-error="email"></div>
+    </div>
+
+    <div class="mb-3">
+      <label for="erp-portal-reset-password" class="form-label">New password</label>
+      <div class="input-group">
+        <input type="password" class="form-control" id="erp-portal-reset-password" name="newPassword" autocomplete="new-password" required />
+        <button type="button" class="btn btn-outline-secondary" data-toggle-visibility="erp-portal-reset-password" tabindex="-1" aria-label="Show password">
+          <span class="material-icons">visibility</span>
+        </button>
+      </div>
+      <div class="invalid-feedback d-block" data-field-error="newPassword"></div>
+      <div class="form-text">
+        Minimum 8 characters, mix of letters and numbers recommended.
+      </div>
+    </div>
+
+    <div class="alert alert-danger py-2 px-3 d-none" id="erp-portal-reset-alert" role="alert"></div>
+
+    <button type="submit" class="btn btn-primary w-100" id="erp-portal-reset-submit">
+      Set new password
+    </button>
+  </form>
+
+  <div class="erp-auth-footer">
+    <a href="#/login" class="text-decoration-none">Back to sign in</a>
+  </div>
+</div>

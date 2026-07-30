@@ -7,6 +7,7 @@
 /** Sheet name → logical table mapping. Must match sheets created by OnInstall. */
 const SHEETS = Object.freeze({
   USERS: 'Users',
+  CLIENT_USERS: 'ClientUsers',
   ROLES: 'Roles',
   PERMISSIONS: 'Permissions',
   EMPLOYEES: 'Employees',
@@ -44,6 +45,7 @@ const SHEETS = Object.freeze({
 /** ID prefixes per entity. */
 const ID_PREFIX = Object.freeze({
   USER: 'USR',
+  CLIENT_USER: 'CLU',
   ROLE: 'ROLE',
   PERM: 'PERM',
   EMPLOYEE: 'EMP',
@@ -125,6 +127,11 @@ const PUBLIC_ACTIONS = Object.freeze([
   'auth.forgot',
   'auth.reset',
   'system.health',
+  // Phase 3c-α — Client Portal MVP. Portal auth routes must be reachable
+  // without a session because the visitor doesn't have one yet.
+  'portal.auth.login',
+  'portal.auth.forgot',
+  'portal.auth.reset',
 ]);
 
 /** Reasonable defaults for LockService. */

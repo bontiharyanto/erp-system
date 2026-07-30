@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<!--
+  PortalShell — Phase 3c-α (Client Portal MVP).
+
+  Served by Router.doGet when `?app=portal` is present. Deliberately
+  built as a separate shell (rather than a role-branch inside AppShell)
+  so no staff module JS is loaded into the client's browser — the
+  attack surface visible to a CLIENT user is exactly the templates and
+  scripts below, and nothing else.
+
+  Reuses layouts/Head (fonts, Bootstrap, theme boot script) and
+  assets/app.css (styling tokens) so the two apps look consistent, but
+  runs on its own tiny `assets/portal.js` runtime with its own session
+  storage keys so a staff session in the same browser does not collide
+  with a client session.
+-->
+<html lang="id">
+  <head>
+    <?!= include('layouts/Head') ?>
+  </head>
+  <body>
+    <div class="erp-portal-app" id="erp-portal-app" style="display:none;">
+      <?!= include('layouts/PortalTopBar') ?>
+      <main class="erp-portal-content">
+        <div class="container" id="erp-portal-content-root">
+          <div class="erp-empty-state">
+            <span class="material-icons">hourglass_empty</span>
+            <h5 class="mt-3">Loading…</h5>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <div class="erp-toast-container"></div>
+
+    <!--
+      Portal templates. Only what a CLIENT user needs — no staff modules,
+      no admin surfaces. Everything server-rendered as <template> blocks
+      so the runtime can extract them on demand.
+    -->
+    <template id="erp-portal-tpl-login"><?!= include('modules/portal/PortalLogin') ?></template>
+    <template id="erp-portal-tpl-forgot"><?!= include('modules/portal/PortalForgot') ?></template>
+    <template id="erp-portal-tpl-reset"><?!= include('modules/portal/PortalReset') ?></template>
+    <template id="erp-portal-tpl-dashboard"><?!= include('modules/portal/PortalDashboard') ?></template>
+    <template id="erp-portal-tpl-projects"><?!= include('modules/portal/PortalProjectList') ?></template>
+    <template id="erp-portal-tpl-project-detail"><?!= include('modules/portal/PortalProjectDetail') ?></template>
+    <template id="erp-portal-tpl-documents"><?!= include('modules/portal/PortalDocuments') ?></template>
+    <template id="erp-portal-tpl-profile"><?!= include('modules/portal/PortalProfile') ?></template>
+    <template id="erp-portal-tpl-change-password"><?!= include('modules/portal/PortalChangePassword') ?></template>
+
+    <?!= include('assets/portal.js') ?>
+  </body>
+</html>

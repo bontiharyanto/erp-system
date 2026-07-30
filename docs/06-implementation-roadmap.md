@@ -853,7 +853,7 @@ Deliverables:
 ### 12.11 Phase 3 — Future (On Demand)
 
 - ✅ Timesheet & billable hours (Phase 3a — DONE, see §12.11.a)
-- Client-facing portal
+- ✅ Client-facing portal — read-only MVP (Phase 3c-α — DONE, see §12.11.c)
 - Invoice generation
 - Looker Studio dashboard
 - WhatsApp API integration
@@ -954,6 +954,104 @@ Deliverables:
   `04-architecture-and-api` (service + RPC + state machine),
   `05-security` (RBAC + audit + lock semantics), `07-e2e` §7K test
   checklist, `09-user-manual` sections for every role.
+
+#### 12.11.c Phase 3c-α — Client-facing portal (read-only MVP) ✅ DONE
+
+External clients now have their own front door. A single web-app URL
+(`/exec?app=portal`) serves a tenant-scoped SPA where a client can see
+the projects, milestones, and shared documents for their own Client
+row — and nothing else. Explicitly read-only in this alpha; comments,
+uploads, and invoice download land in Phase 3c-β.
+
+Deliverables:
+- **New sheet**: `ClientUsers` (separate from `Users`) — 1:1 with a
+  `Clients` row, own passwords, own lock-out counter. Kept independent
+  from staff auth so a client contact's email can shadow a staff email,
+  staff-only helpers (Employee auto-link, theme storage) never fire for
+  client logins, and session enumeration is trivially bounded to one
+  table. `id` uses new prefix `CLU-…`.
+- **New role**: `ROLE_CODES.CLIENT`. Seeded by `seedRoles()` and
+  granted only these permission entries via `PERMISSION_MATRIX`:
+  `portal.read.own`, `portal.project.read.own`,
+  `portal.milestone.read.own`, `portal.files.read.own`,
+  `portal.profile.read.own`, `portal.profile.update.own`. No admin
+  resource is granted, so even a mis-seeded permissions row cannot
+  give a CLIENT access to staff data.
+- **Auth path**: new `ClientAuthService` mirroring `AuthService`
+  (login / logout / forgot / reset / changePassword / me) but writing
+  to `ClientUsers`. Session payload carries `clientId` in addition to
+  `userId` / `roleCode`; `Router.gs` attaches `ctx.clientId` on every
+  request. Client sessions default to `Config.PORTAL.SESSION_IDLE_MINUTES`
+  (2 h, vs 8 h staff) and `Config.PORTAL.LOGIN_MAX_ATTEMPTS` (8 vs 5
+  staff) so the portal cannot be used to lock out staff logins.
+- **RPC surface** (`PortalController`, `portal.*` namespace):
+  `portal.auth.login` (public), `portal.auth.forgot` (public),
+  `portal.auth.reset` (public), `portal.auth.logout`,
+  `portal.auth.me`, `portal.auth.changePassword`, `portal.dashboard`,
+  `portal.project.list`, `portal.project.get`,
+  `portal.milestone.listByProject`, `portal.files.list`. Every
+  authenticated route is wrapped in a `_clientOnly` guard so a leaked
+  staff token cannot hit portal RPCs even if the permissions matrix
+  were mis-seeded.
+- **Tenant isolation invariants**:
+  1. Client-supplied `clientId` is never trusted — the server forces
+     `clientId = ctx.clientId` from the session.
+  2. `portal.project.get` and `portal.files.list` verify the loaded
+     project's `clientId` matches the session and throw `NotFound` (not
+     `PermissionDenied`) on mismatch, so foreign project IDs cannot be
+     enumerated.
+  3. `PortalService._scrubProject / _scrubMilestone / _scrubFile`
+     strip staff-only fields (managerId, contractValue, notes,
+     internal drive folder IDs, milestone weights) before returning a
+     payload — the sanitiser layer *is* the client-visible contract.
+- **Drive browsing**: new `DriveHelper.listProjectClientFolders` walks
+  only the whitelisted project subfolders defined by
+  `Config.PORTAL.VISIBLE_SUBFOLDERS` (default `contracts`, `photos`,
+  `reports`). `receipts/` is deliberately excluded — its per-expense
+  subfolder names would leak internal expense IDs. One-level walk only,
+  best-effort — any per-file / per-folder SDK error is logged and
+  skipped so a partial permission failure never breaks the Documents
+  page.
+- **UI**: separate `PortalShell.html` served when `?app=portal` is
+  present, with its own `PortalTopBar` (Dashboard / Projects /
+  Documents + user menu + Sign out) and its own `assets/portal.js`
+  runtime. No staff module JS is loaded — the attack surface visible
+  to a CLIENT user is exactly the portal templates and portal runtime,
+  nothing else. Own localStorage keys (`erp.portal.*`) so a staff
+  session and a client session can coexist in the same browser.
+- **Pages**: PortalLogin, PortalForgot, PortalReset, PortalDashboard
+  (project counts + next milestone + upcoming list), PortalProjectList
+  (progress-bar cards grouped by status), PortalProjectDetail
+  (milestone table + progress + start/end dates), PortalDocuments
+  (project selector + grouped by subfolder + Drive URL passthrough),
+  PortalProfile, PortalChangePassword.
+- **Migration**: new idempotent `migrateClientPortal()` creates the
+  `ClientUsers` sheet and re-runs `seedRoles()` / `seedPermissions()`
+  so an existing workspace picks up the `CLIENT` role + `portal.*`
+  grants on the next install. Wired into `migrateAll()`.
+- **Config**: new `Config.PORTAL` block —
+  `SESSION_IDLE_MINUTES`, `SESSION_REMEMBER_DAYS`,
+  `LOGIN_MAX_ATTEMPTS`, `ALLOW_DOCUMENTS`, `VISIBLE_SUBFOLDERS`.
+- **Feature flag**: `Config.FEATURES.CLIENT_PORTAL` set to `true`.
+  `Router.doGet` refuses to render the portal shell when the flag is
+  off, and `PortalService._requireFeature` short-circuits every RPC
+  handler with a plain `Error` so flipping the flag is one edit.
+- **Audit**: new `AUDIT_MODULE.CLIENT_AUTH` for login / logout /
+  password events and `AUDIT_MODULE.PORTAL` reserved for future read /
+  write events (Phase 3c-β).
+- **Deliberately out of scope for the alpha** (park these in Phase
+  3c-β / 3c-γ):
+  - Comment on a project / milestone.
+  - Upload to a `client-uploads/` subfolder.
+  - Invite-a-client flow with server-generated temporary password.
+  - Client-visible issue tracker.
+  - Invoice download link (waits on Phase 3b).
+  - PORTAL notification category with per-user email preferences.
+- **Docs**: this section, `02-db-design` (`ClientUsers` schema),
+  `04-architecture-and-api` (portal RPC catalog + shell branching),
+  `05-security` (tenant isolation invariants + audit surface),
+  `07-e2e` §7L test checklist, `09-user-manual` sections for Admin /
+  OM (invite flow) and Client (portal walk-through).
 
 ### 12.12 Testing Strategy
 

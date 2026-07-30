@@ -1,0 +1,919 @@
+<script>
+  /**
+   * Client Portal runtime — Phase 3c-α.
+   *
+   * A deliberately small SPA client for CLIENT users. Owns:
+   *   - Session token persistence (separate localStorage keys from
+   *     the staff app so a browser can hold both sessions at once).
+   *   - RPC wrapper (ERP.api → google.script.run.api)
+   *   - Hash router (login / forgot / reset / dashboard / projects /
+   *     project / documents / profile / change-password)
+   *   - Auth flows against `portal.auth.*` — never `auth.*`.
+   *   - Theme toggle (reuses the Phase 2j three-state pattern).
+   *
+   * Route handlers live at the bottom of the file so the whole runtime
+   * fits in one script tag. Every route handler:
+   *   1. Materialises the corresponding <template> into the content root
+   *   2. Wires event handlers
+   *   3. Calls the portal.* RPC needed for that view
+   *
+   * Zero dependencies on staff-side app.js — this file is the entire
+   * client for CLIENT users.
+   */
+  (function () {
+    'use strict';
+
+    /* ----- localStorage keys — separate from staff so both can coexist. ----- */
+    var SESSION_KEY = 'erp.portal.session';
+    var USER_KEY = 'erp.portal.user';
+    var PERMS_KEY = 'erp.portal.permissions';
+    var THEME_KEY = 'erp.theme'; // Shared theme with staff so the OS pref is respected
+
+    var ERP = (window.ERP = window.ERP || {
+      appName: '<?= appName ?>',
+      supportEmail: '<?= supportEmail ?>',
+      env: '<?= env ?>',
+      version: '<?= version ?>',
+      routes: {},
+    });
+
+    ERP.session = {
+      get: function () {
+        try { return localStorage.getItem(SESSION_KEY) || null; } catch (_) { return null; }
+      },
+      set: function (token) {
+        try {
+          if (token) localStorage.setItem(SESSION_KEY, token);
+          else localStorage.removeItem(SESSION_KEY);
+        } catch (_) {}
+      },
+      getUser: function () {
+        try {
+          var raw = localStorage.getItem(USER_KEY);
+          return raw ? JSON.parse(raw) : null;
+        } catch (_) { return null; }
+      },
+      setUser: function (user) {
+        try {
+          if (user) localStorage.setItem(USER_KEY, JSON.stringify(user));
+          else localStorage.removeItem(USER_KEY);
+        } catch (_) {}
+      },
+      getPermissions: function () {
+        try {
+          var raw = localStorage.getItem(PERMS_KEY);
+          return raw ? JSON.parse(raw) : [];
+        } catch (_) { return []; }
+      },
+      setPermissions: function (perms) {
+        try {
+          if (perms) localStorage.setItem(PERMS_KEY, JSON.stringify(perms));
+          else localStorage.removeItem(PERMS_KEY);
+        } catch (_) {}
+      },
+      clear: function () {
+        this.set(null);
+        this.setUser(null);
+        this.setPermissions(null);
+      },
+    };
+
+    /* ----- Theme toggle (three-state, mirrors staff app) ----- */
+
+    var THEME_META_LIGHT = '#0d6efd';
+    var THEME_META_DARK = '#151a24';
+
+    function applyTheme(pref) {
+      var mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+      var effective = pref === 'auto' ? ((mq && mq.matches) ? 'dark' : 'light') : pref;
+      document.documentElement.setAttribute('data-bs-theme', effective);
+      document.documentElement.setAttribute('data-erp-theme-pref', pref);
+      var meta = document.getElementById('erp-meta-theme-color');
+      if (meta) meta.setAttribute('content', effective === 'dark' ? THEME_META_DARK : THEME_META_LIGHT);
+      updateThemeToggleIcon();
+    }
+
+    function currentThemePref() {
+      try { return localStorage.getItem(THEME_KEY) || 'auto'; } catch (_) { return 'auto'; }
+    }
+
+    function setThemePref(pref) {
+      try { localStorage.setItem(THEME_KEY, pref); } catch (_) {}
+      applyTheme(pref);
+    }
+
+    function updateThemeToggleIcon() {
+      var btn = document.getElementById('erp-portal-theme-toggle');
+      if (!btn) return;
+      var pref = currentThemePref();
+      var icon = btn.querySelector('.material-icons');
+      var iconMap = { light: 'light_mode', dark: 'dark_mode', auto: 'brightness_auto' };
+      var titleMap = { light: 'Theme: Light (click for dark)', dark: 'Theme: Dark (click for auto)', auto: 'Theme: Auto (click for light)' };
+      if (icon) icon.textContent = iconMap[pref] || 'light_mode';
+      btn.setAttribute('title', titleMap[pref] || 'Theme');
+    }
+
+    /* ----- RPC ----- */
+
+    ERP.api = function (action, payload) {
+      return new Promise(function (resolve, reject) {
+        var token = ERP.session.get();
+        google.script.run
+          .withSuccessHandler(function (envelope) {
+            if (!envelope || envelope.ok !== true) {
+              reject((envelope && envelope.error) || { code: 'UNKNOWN', message: 'No response.' });
+              return;
+            }
+            resolve(envelope.data);
+          })
+          .withFailureHandler(function (err) {
+            reject({
+              code: 'TRANSPORT_ERROR',
+              message: err && err.message ? err.message : String(err),
+            });
+          })
+          .api(action, payload || {}, token);
+      });
+    };
+
+    /* ----- Helpers ----- */
+
+    function escapeHtml(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+    ERP.escapeHtml = escapeHtml;
+
+    function toast(message, type) {
+      var container = document.querySelector('.erp-toast-container');
+      if (!container) {
+        container = document.createElement('div');
+        container.className = 'erp-toast-container';
+        document.body.appendChild(container);
+      }
+      var t = ({ success: 1, danger: 1, warning: 1, info: 1, secondary: 1 }[type]) ? type : 'info';
+      var el = document.createElement('div');
+      el.className = 'toast align-items-center text-bg-' + t + ' border-0 mb-2 show';
+      el.setAttribute('role', 'alert');
+      el.innerHTML =
+        '<div class="d-flex"><div class="toast-body">' +
+        escapeHtml(message) +
+        '</div><button type="button" class="btn-close btn-close-white me-2 m-auto" aria-label="Close"></button></div>';
+      container.appendChild(el);
+      el.querySelector('.btn-close').addEventListener('click', function () { el.remove(); });
+      setTimeout(function () { el.remove(); }, 4500);
+    }
+    ERP.toast = toast;
+
+    function blockLoading(text) {
+      return (
+        '<div class="text-center text-muted py-5">' +
+        '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>' +
+        escapeHtml(text || 'Loading…') +
+        '</div>'
+      );
+    }
+    function blockEmpty(opts) {
+      opts = opts || {};
+      return (
+        '<div class="erp-empty-state">' +
+        '<span class="material-icons">' + escapeHtml(opts.icon || 'inbox') + '</span>' +
+        '<h5 class="mt-3">' + escapeHtml(opts.title || 'Nothing to show') + '</h5>' +
+        (opts.subtitle ? '<p class="mb-0">' + opts.subtitle + '</p>' : '') +
+        '</div>'
+      );
+    }
+    function blockError(err, opts) {
+      opts = opts || {};
+      var msg = (err && err.message) || 'Failed to load.';
+      var retry = opts.retrySelector
+        ? ' <a href="#" class="link-danger ms-2" data-role="' + escapeHtml(opts.retrySelector) + '">Retry</a>'
+        : '';
+      return (
+        '<div class="alert alert-danger d-flex align-items-center mb-0" role="alert">' +
+        '<span class="material-icons me-2">error_outline</span>' +
+        '<div>' + escapeHtml(msg) + retry + '</div>' +
+        '</div>'
+      );
+    }
+    ERP.ui = { blockLoading: blockLoading, blockEmpty: blockEmpty, blockError: blockError };
+
+    function showFieldErrors(errors, formEl) {
+      if (!errors || !formEl) return;
+      formEl.querySelectorAll('[data-field-error]').forEach(function (el) { el.textContent = ''; });
+      Object.keys(errors).forEach(function (name) {
+        var slot = formEl.querySelector('[data-field-error="' + name + '"]');
+        if (slot) slot.textContent = errors[name];
+      });
+    }
+    function clearAlerts(scopeEl) {
+      if (!scopeEl) return;
+      scopeEl.querySelectorAll('.alert').forEach(function (a) {
+        a.classList.add('d-none');
+        a.textContent = '';
+      });
+    }
+    function setAlert(el, message, type) {
+      if (!el) return;
+      el.classList.remove('d-none', 'alert-success', 'alert-danger', 'alert-warning');
+      el.classList.add('alert-' + (type || 'danger'));
+      el.textContent = message || '';
+    }
+
+    function fmtDate(iso) {
+      if (!iso) return '—';
+      try {
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return escapeHtml(iso);
+        return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+      } catch (_) { return escapeHtml(iso); }
+    }
+    function fmtBytes(n) {
+      var b = Number(n) || 0;
+      if (b < 1024) return b + ' B';
+      if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
+      if (b < 1024 * 1024 * 1024) return (b / 1048576).toFixed(1) + ' MB';
+      return (b / 1073741824).toFixed(2) + ' GB';
+    }
+    function statusBadge(status) {
+      var map = {
+        Draft: 'bg-secondary',
+        Active: 'bg-primary',
+        OnHold: 'bg-warning text-dark',
+        Completed: 'bg-success',
+        Cancelled: 'bg-danger',
+        Pending: 'bg-secondary',
+        InProgress: 'bg-primary',
+      };
+      var cls = map[status] || 'bg-secondary';
+      return '<span class="badge ' + cls + '">' + escapeHtml(status || '—') + '</span>';
+    }
+
+    /* ----- Shell mode ----- */
+
+    function ensureAuthWrapper() {
+      var el = document.getElementById('erp-portal-auth-wrapper');
+      if (el) return el;
+      el = document.createElement('div');
+      el.id = 'erp-portal-auth-wrapper';
+      el.className = 'erp-auth-wrapper';
+      document.body.appendChild(el);
+      return el;
+    }
+
+    function setShellMode(mode) {
+      var app = document.getElementById('erp-portal-app');
+      var authWrap = ensureAuthWrapper();
+      if (mode === 'auth') {
+        if (app) app.style.display = 'none';
+        authWrap.style.display = 'flex';
+      } else {
+        if (app) app.style.display = '';
+        authWrap.style.display = 'none';
+      }
+    }
+
+    function templateHtml(id) {
+      var tpl = document.getElementById(id);
+      if (!tpl) return '<div class="erp-auth-card">Missing template: ' + escapeHtml(id) + '</div>';
+      return tpl.innerHTML;
+    }
+
+    function renderAuthView(templateId) {
+      setShellMode('auth');
+      var wrap = ensureAuthWrapper();
+      wrap.innerHTML = templateHtml(templateId);
+      bindPartialAffordances(wrap);
+    }
+
+    function bindPartialAffordances(scope) {
+      scope.querySelectorAll('[data-erp-brand]').forEach(function (n) { n.textContent = ERP.appName; });
+      var supportEmail = ERP.supportEmail || '';
+      scope.querySelectorAll('[data-erp-support]').forEach(function (n) {
+        n.textContent = supportEmail;
+        n.setAttribute('href', 'mailto:' + supportEmail);
+      });
+      scope.querySelectorAll('[data-toggle-visibility]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var inputId = btn.getAttribute('data-toggle-visibility');
+          var input = document.getElementById(inputId);
+          if (!input) return;
+          var isPwd = input.type === 'password';
+          input.type = isPwd ? 'text' : 'password';
+          var icon = btn.querySelector('.material-icons');
+          if (icon) icon.textContent = isPwd ? 'visibility_off' : 'visibility';
+        });
+      });
+    }
+
+    /* ----- Router ----- */
+
+    ERP.registerRoute = function (name, handler) { ERP.routes[name] = handler; };
+
+    ERP.initialRoute = '<?= initialRoute ?>';
+    ERP.initialQuery = {
+      token: '<?= (typeof initialToken !== "undefined") ? initialToken : "" ?>',
+      email: '<?= (typeof initialEmail !== "undefined") ? initialEmail : "" ?>',
+    };
+
+    function initialQueryParams() {
+      var params = new URLSearchParams();
+      if (ERP.initialQuery.token) params.set('token', ERP.initialQuery.token);
+      if (ERP.initialQuery.email) params.set('email', ERP.initialQuery.email);
+      return params;
+    }
+
+    function currentRoute() {
+      var hash = window.location.hash;
+      if (!hash && ERP.initialRoute) {
+        return { name: ERP.initialRoute, params: [], query: initialQueryParams() };
+      }
+      var path = (hash || '#/dashboard').replace(/^#\/?/, '');
+      var parts = path.split('/');
+      return { name: parts[0] || 'dashboard', params: parts.slice(1), query: null };
+    }
+
+    var PUBLIC_ROUTES = { login: 1, forgot: 1, reset: 1 };
+
+    function render() {
+      var route = currentRoute();
+      var user = ERP.session.getUser();
+      var isAuthed = !!(user && ERP.session.get());
+
+      if (!isAuthed && !PUBLIC_ROUTES[route.name]) {
+        window.location.hash = '#/login';
+        return;
+      }
+      if (isAuthed && PUBLIC_ROUTES[route.name] && route.name !== 'reset') {
+        window.location.hash = '#/dashboard';
+        return;
+      }
+
+      if (PUBLIC_ROUTES[route.name]) {
+        var handler = ERP.routes[route.name];
+        if (handler) handler(null, route);
+        else renderAuthView('erp-portal-tpl-login');
+        return;
+      }
+
+      // Signed-in view.
+      setShellMode('app');
+      applyUserAffordances();
+
+      var content = document.getElementById('erp-portal-content-root');
+      if (!content) return;
+
+      document.querySelectorAll('#erp-portal-nav [data-route], .erp-portal-mobile-nav [data-route]').forEach(function (link) {
+        var name = link.getAttribute('data-route');
+        // Project detail and documents both count as "projects" for nav highlight
+        var current = route.name === 'project' ? 'projects' : route.name;
+        link.classList.toggle('active', name === current);
+      });
+
+      var view = ERP.routes[route.name];
+      if (view) {
+        try { view(content, route); }
+        catch (e) {
+          console.error(e);
+          content.innerHTML = blockError({ message: 'Failed to render view: ' + e.message });
+          toast('Failed to render view.', 'danger');
+        }
+      } else {
+        content.innerHTML = blockEmpty({
+          icon: 'construction',
+          title: 'Coming soon',
+          subtitle: 'This page is not yet available in the portal.',
+        });
+      }
+    }
+
+    function applyUserAffordances() {
+      var user = ERP.session.getUser();
+      var menu = document.getElementById('erp-portal-user-menu');
+      if (menu) menu.hidden = !user;
+      if (user) {
+        var nameEl = document.getElementById('erp-portal-user-name');
+        var clientEl = document.getElementById('erp-portal-user-client');
+        if (nameEl) nameEl.textContent = user.displayName || user.email || '';
+        if (clientEl) clientEl.textContent = user.clientName ? user.clientName : (user.clientCode || '');
+      }
+    }
+
+    window.addEventListener('hashchange', render);
+
+    /* ================= Auth routes ================= */
+
+    ERP.registerRoute('login', function () {
+      renderAuthView('erp-portal-tpl-login');
+      var form = document.getElementById('erp-portal-login-form');
+      var alertEl = document.getElementById('erp-portal-login-alert');
+      var btn = document.getElementById('erp-portal-login-submit');
+      if (!form) return;
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        clearAlerts(form.parentElement);
+        showFieldErrors({}, form);
+        var payload = {
+          email: form.email.value.trim(),
+          password: form.password.value,
+          remember: form.remember.checked,
+        };
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Signing in…';
+        ERP.api('portal.auth.login', payload)
+          .then(function (data) {
+            ERP.session.set(data.session.token);
+            ERP.session.setUser(data.user);
+            ERP.session.setPermissions(data.permissions || []);
+            window.location.hash = '#/dashboard';
+            render();
+            toast('Signed in.', 'success');
+          })
+          .catch(function (err) {
+            if (err && err.details && err.details.fields) {
+              showFieldErrors(err.details.fields, form);
+            } else {
+              setAlert(alertEl, (err && err.message) || 'Sign-in failed. Please try again.');
+            }
+          })
+          .then(function () {
+            btn.disabled = false;
+            btn.innerHTML =
+              '<span class="material-icons align-middle me-2" style="font-size:20px;">login</span>Sign in';
+          });
+      });
+    });
+
+    ERP.registerRoute('forgot', function () {
+      renderAuthView('erp-portal-tpl-forgot');
+      var form = document.getElementById('erp-portal-forgot-form');
+      var alertEl = document.getElementById('erp-portal-forgot-alert');
+      var successEl = document.getElementById('erp-portal-forgot-alert-success');
+      var btn = document.getElementById('erp-portal-forgot-submit');
+      if (!form) return;
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        clearAlerts(form.parentElement);
+        showFieldErrors({}, form);
+        btn.disabled = true;
+        btn.textContent = 'Sending…';
+        ERP.api('portal.auth.forgot', { email: form.email.value.trim() })
+          .then(function (data) {
+            setAlert(successEl, (data && data.message) || 'If an account exists, a reset link has been sent.', 'success');
+            form.reset();
+          })
+          .catch(function (err) {
+            if (err && err.details && err.details.fields) showFieldErrors(err.details.fields, form);
+            else setAlert(alertEl, (err && err.message) || 'Could not send reset link.');
+          })
+          .then(function () {
+            btn.disabled = false;
+            btn.textContent = 'Send reset link';
+          });
+      });
+    });
+
+    ERP.registerRoute('reset', function (_content, route) {
+      renderAuthView('erp-portal-tpl-reset');
+      var form = document.getElementById('erp-portal-reset-form');
+      var alertEl = document.getElementById('erp-portal-reset-alert');
+      var btn = document.getElementById('erp-portal-reset-submit');
+      if (!form) return;
+
+      var email = (route && route.query && route.query.get('email')) || '';
+      var token = (route && route.query && route.query.get('token')) || '';
+      if (email) form.email.value = email;
+      if (token) form.token.value = token;
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        clearAlerts(form.parentElement);
+        showFieldErrors({}, form);
+        btn.disabled = true;
+        btn.textContent = 'Updating…';
+        ERP.api('portal.auth.reset', {
+          email: form.email.value.trim(),
+          token: form.token.value,
+          newPassword: form.newPassword.value,
+        })
+          .then(function () {
+            ERP.session.clear();
+            toast('Password updated. Please sign in.', 'success');
+            window.location.hash = '#/login';
+          })
+          .catch(function (err) {
+            if (err && err.details && err.details.fields) showFieldErrors(err.details.fields, form);
+            else setAlert(alertEl, (err && err.message) || 'Password reset failed.');
+          })
+          .then(function () {
+            btn.disabled = false;
+            btn.textContent = 'Set new password';
+          });
+      });
+    });
+
+    /* ================= Authenticated content routes ================= */
+
+    ERP.registerRoute('dashboard', function (content) {
+      content.innerHTML = templateHtml('erp-portal-tpl-dashboard');
+      var user = ERP.session.getUser() || {};
+      var greetEl = document.getElementById('erp-portal-dashboard-greeting');
+      if (greetEl) {
+        var name = user.displayName || user.email || 'there';
+        greetEl.textContent = 'Halo, ' + name;
+      }
+      var wrap = document.getElementById('erp-portal-dashboard-body');
+      wrap.innerHTML = blockLoading('Loading dashboard…');
+
+      ERP.api('portal.dashboard', {}).then(function (data) {
+        var counts = data.counts || { active: 0, completed: 0, total: 0 };
+        var next = data.nextMilestone;
+        var upcoming = data.upcomingMilestones || [];
+
+        var overduePill = next && next.isOverdue
+          ? ' <span class="badge bg-danger ms-2">Overdue</span>' : '';
+
+        var upcomingRows = upcoming.length
+          ? upcoming.map(function (u) {
+              var flag = u.isOverdue ? '<span class="badge bg-danger ms-2">Overdue</span>' : '';
+              return (
+                '<tr>' +
+                '<td><a href="#/project/' + encodeURIComponent(u.projectId) + '" class="text-decoration-none">' +
+                escapeHtml(u.projectName) + '</a><div class="small text-muted">' + escapeHtml(u.projectNumber) + '</div></td>' +
+                '<td>' + escapeHtml(u.milestone.name) + flag + '</td>' +
+                '<td class="text-nowrap">' + fmtDate(u.milestone.dueDate) + '</td>' +
+                '<td>' + statusBadge(u.milestone.status) + '</td>' +
+                '</tr>'
+              );
+            }).join('')
+          : '<tr><td colspan="4" class="text-center text-muted py-4">No upcoming milestones. </td></tr>';
+
+        wrap.innerHTML =
+          '<div class="row g-3 mb-4">' +
+          card('Active projects', counts.active, 'trending_up') +
+          card('Completed projects', counts.completed, 'task_alt') +
+          card('Total projects', counts.total, 'folder') +
+          '</div>' +
+          '<div class="row g-3 mb-4">' +
+          '<div class="col-md-6">' +
+          '<div class="card h-100">' +
+          '<div class="card-body">' +
+          '<div class="text-muted text-uppercase small fw-semibold">Next milestone</div>' +
+          (next
+            ? '<div class="fs-4 fw-semibold mt-1">' + escapeHtml(next.milestone.name) + overduePill + '</div>' +
+              '<div class="text-muted small mt-1">' + escapeHtml(next.projectName) + ' — due ' + fmtDate(next.milestone.dueDate) + '</div>' +
+              '<a class="btn btn-outline-primary btn-sm mt-3" href="#/project/' + encodeURIComponent(next.projectId) + '">Open project</a>'
+            : '<div class="text-muted mt-2">No upcoming milestones yet.</div>') +
+          '</div></div></div>' +
+          '<div class="col-md-6">' +
+          '<div class="card h-100"><div class="card-body">' +
+          '<div class="text-muted text-uppercase small fw-semibold">Quick links</div>' +
+          '<div class="list-group list-group-flush mt-2">' +
+          '<a href="#/projects" class="list-group-item list-group-item-action"><span class="material-icons align-middle me-2" style="font-size:18px;">folder_open</span>Browse all my projects</a>' +
+          '<a href="#/documents" class="list-group-item list-group-item-action"><span class="material-icons align-middle me-2" style="font-size:18px;">description</span>Browse documents</a>' +
+          '<a href="#/profile" class="list-group-item list-group-item-action"><span class="material-icons align-middle me-2" style="font-size:18px;">person</span>My profile</a>' +
+          '</div></div></div></div></div>' +
+          '<div class="card"><div class="card-body p-0">' +
+          '<div class="p-3 border-bottom"><strong>Upcoming milestones</strong></div>' +
+          '<div class="table-responsive"><table class="table mb-0 align-middle">' +
+          '<thead><tr><th>Project</th><th>Milestone</th><th>Due</th><th>Status</th></tr></thead>' +
+          '<tbody>' + upcomingRows + '</tbody></table></div></div></div>';
+      }).catch(function (err) {
+        wrap.innerHTML = blockError(err);
+      });
+    });
+
+    function card(label, value, icon) {
+      return (
+        '<div class="col-md-4"><div class="card h-100"><div class="card-body d-flex align-items-center gap-3">' +
+        '<span class="material-icons text-primary" style="font-size:36px;">' + escapeHtml(icon) + '</span>' +
+        '<div><div class="fs-3 fw-semibold">' + escapeHtml(String(value)) + '</div>' +
+        '<div class="text-muted small">' + escapeHtml(label) + '</div></div>' +
+        '</div></div></div>'
+      );
+    }
+
+    ERP.registerRoute('projects', function (content) {
+      content.innerHTML = templateHtml('erp-portal-tpl-projects');
+      var wrap = document.getElementById('erp-portal-projects-body');
+      wrap.innerHTML = blockLoading('Loading your projects…');
+
+      ERP.api('portal.project.list', {}).then(function (data) {
+        var rows = (data && data.rows) || [];
+        if (!rows.length) {
+          wrap.innerHTML = blockEmpty({
+            icon: 'folder_open',
+            title: 'No projects yet',
+            subtitle: 'When your project starts, it will show up here.',
+          });
+          return;
+        }
+        var html = '<div class="row g-3">';
+        rows.forEach(function (p) {
+          var progress = Math.max(0, Math.min(100, Math.round((p.progress || 0) * (p.progress > 1 ? 1 : 100))));
+          // The server may return progress as 0..1 or 0..100 depending on
+          // how the underlying repo stored it. Normalise.
+          if (p.progress > 1) progress = Math.round(p.progress);
+          else progress = Math.round((p.progress || 0) * 100);
+          html +=
+            '<div class="col-md-6 col-xl-4"><div class="card h-100">' +
+            '<div class="card-body">' +
+            '<div class="d-flex justify-content-between align-items-start mb-2">' +
+            '<div class="small text-muted">' + escapeHtml(p.projectNumber) + '</div>' +
+            statusBadge(p.status) +
+            '</div>' +
+            '<h5 class="mb-2"><a class="text-decoration-none stretched-link" href="#/project/' + encodeURIComponent(p.id) + '">' + escapeHtml(p.name) + '</a></h5>' +
+            (p.description ? '<p class="text-muted small mb-3">' + escapeHtml(p.description).slice(0, 140) + (p.description.length > 140 ? '…' : '') + '</p>' : '') +
+            '<div class="d-flex justify-content-between small text-muted mb-1"><span>Progress</span><span>' + progress + '%</span></div>' +
+            '<div class="progress" style="height:6px;"><div class="progress-bar" role="progressbar" style="width:' + progress + '%"></div></div>' +
+            '<div class="mt-3 d-flex justify-content-between text-muted small">' +
+            '<span>' + escapeHtml(p.milestoneCount || 0) + ' milestones</span>' +
+            '<span>' + (p.endDate ? 'Due ' + fmtDate(p.endDate) : (p.startDate ? 'Started ' + fmtDate(p.startDate) : '')) + '</span>' +
+            '</div></div></div></div>';
+        });
+        html += '</div>';
+        wrap.innerHTML = html;
+      }).catch(function (err) {
+        wrap.innerHTML = blockError(err);
+      });
+    });
+
+    ERP.registerRoute('project', function (content, route) {
+      content.innerHTML = templateHtml('erp-portal-tpl-project-detail');
+      var wrap = document.getElementById('erp-portal-project-body');
+      var titleEl = document.getElementById('erp-portal-project-title');
+      var id = route.params[0];
+      if (!id) {
+        wrap.innerHTML = blockError({ message: 'Missing project id.' });
+        return;
+      }
+      wrap.innerHTML = blockLoading('Loading project…');
+
+      ERP.api('portal.project.get', { id: id }).then(function (p) {
+        var progress = p.progress > 1 ? Math.round(p.progress) : Math.round((p.progress || 0) * 100);
+        titleEl.textContent = p.name;
+
+        var milestones = p.milestones || [];
+        var msRows = milestones.length
+          ? milestones.map(function (m) {
+              return (
+                '<tr>' +
+                '<td><div>' + escapeHtml(m.name) + '</div>' +
+                (m.description ? '<div class="small text-muted">' + escapeHtml(m.description).slice(0, 120) + (m.description.length > 120 ? '…' : '') + '</div>' : '') +
+                '</td>' +
+                '<td class="text-nowrap">' + fmtDate(m.dueDate) + '</td>' +
+                '<td class="text-nowrap">' + (m.completedAt ? fmtDate(m.completedAt) : '—') + '</td>' +
+                '<td>' + statusBadge(m.status) + '</td>' +
+                '</tr>'
+              );
+            }).join('')
+          : '<tr><td colspan="4" class="text-center text-muted py-4">No milestones yet.</td></tr>';
+
+        wrap.innerHTML =
+          '<div class="row g-3 mb-4">' +
+          '<div class="col-md-8">' +
+          '<div class="card"><div class="card-body">' +
+          '<div class="d-flex justify-content-between align-items-start mb-2">' +
+          '<div class="small text-muted">' + escapeHtml(p.projectNumber) + '</div>' +
+          statusBadge(p.status) + '</div>' +
+          '<h4 class="mb-3">' + escapeHtml(p.name) + '</h4>' +
+          (p.description ? '<p class="text-muted">' + escapeHtml(p.description) + '</p>' : '') +
+          '<div class="row g-3 mt-1">' +
+          info('Priority', p.priority || '—') +
+          info('Type', p.projectType || '—') +
+          info('Start', fmtDate(p.startDate)) +
+          info('End', fmtDate(p.endDate)) +
+          '</div></div></div></div>' +
+          '<div class="col-md-4">' +
+          '<div class="card h-100"><div class="card-body">' +
+          '<div class="text-muted text-uppercase small fw-semibold">Progress</div>' +
+          '<div class="fs-2 fw-semibold mt-1">' + progress + '%</div>' +
+          '<div class="progress mt-2" style="height:8px;"><div class="progress-bar" role="progressbar" style="width:' + progress + '%"></div></div>' +
+          '<a class="btn btn-outline-primary btn-sm mt-3" href="#/documents?project=' + encodeURIComponent(p.id) + '">Documents</a>' +
+          '</div></div></div>' +
+          '</div>' +
+          '<div class="card"><div class="card-body p-0">' +
+          '<div class="p-3 border-bottom"><strong>Milestones</strong></div>' +
+          '<div class="table-responsive"><table class="table mb-0 align-middle">' +
+          '<thead><tr><th>Name</th><th>Due</th><th>Completed</th><th>Status</th></tr></thead>' +
+          '<tbody>' + msRows + '</tbody></table></div></div></div>';
+      }).catch(function (err) {
+        wrap.innerHTML = blockError(err);
+      });
+    });
+
+    function info(label, value) {
+      return (
+        '<div class="col-sm-6 col-md-3"><div class="small text-muted text-uppercase fw-semibold">' + escapeHtml(label) + '</div>' +
+        '<div class="mt-1">' + escapeHtml(value) + '</div></div>'
+      );
+    }
+
+    ERP.registerRoute('documents', function (content, route) {
+      content.innerHTML = templateHtml('erp-portal-tpl-documents');
+      var wrap = document.getElementById('erp-portal-documents-body');
+      var selectEl = document.getElementById('erp-portal-documents-project');
+      wrap.innerHTML = blockLoading('Loading projects…');
+
+      var initialProject = null;
+      if (route && route.name === 'documents') {
+        var qs = new URLSearchParams((window.location.hash.split('?')[1]) || '');
+        initialProject = qs.get('project');
+      }
+
+      ERP.api('portal.project.list', {}).then(function (data) {
+        var rows = (data && data.rows) || [];
+        if (!rows.length) {
+          wrap.innerHTML = blockEmpty({
+            icon: 'description',
+            title: 'No documents yet',
+            subtitle: 'Documents show up once your project has files.',
+          });
+          selectEl.innerHTML = '<option value="">— no projects —</option>';
+          selectEl.disabled = true;
+          return;
+        }
+        selectEl.innerHTML = rows.map(function (p) {
+          return '<option value="' + escapeHtml(p.id) + '">' + escapeHtml(p.projectNumber + ' — ' + p.name) + '</option>';
+        }).join('');
+
+        var toLoad = initialProject && rows.some(function (r) { return r.id === initialProject; })
+          ? initialProject
+          : rows[0].id;
+        selectEl.value = toLoad;
+
+        loadFiles(toLoad, wrap);
+        selectEl.addEventListener('change', function () {
+          loadFiles(selectEl.value, wrap);
+        });
+      }).catch(function (err) {
+        wrap.innerHTML = blockError(err);
+      });
+    });
+
+    function loadFiles(projectId, wrap) {
+      wrap.innerHTML = blockLoading('Loading documents…');
+      ERP.api('portal.files.list', { projectId: projectId }).then(function (data) {
+        var rows = (data && data.rows) || [];
+        if (!rows.length) {
+          wrap.innerHTML = blockEmpty({
+            icon: 'folder_open',
+            title: 'No documents in this project yet',
+            subtitle: 'When your account manager uploads contracts, photos, or reports, they will appear here.',
+          });
+          return;
+        }
+        var grouped = {};
+        rows.forEach(function (f) {
+          var k = f.subfolder || 'files';
+          if (!grouped[k]) grouped[k] = [];
+          grouped[k].push(f);
+        });
+        var html = '';
+        Object.keys(grouped).sort().forEach(function (folder) {
+          html += '<h6 class="text-uppercase text-muted small fw-semibold mt-3 mb-2">' + escapeHtml(folder) + '</h6>';
+          html += '<div class="list-group mb-3">';
+          grouped[folder].forEach(function (f) {
+            var iconMap = {
+              'application/pdf': 'picture_as_pdf',
+              'image/jpeg': 'image', 'image/png': 'image', 'image/webp': 'image', 'image/gif': 'image',
+            };
+            var icon = iconMap[f.mimeType] || 'insert_drive_file';
+            html +=
+              '<a href="' + escapeHtml(f.url) + '" target="_blank" rel="noopener" class="list-group-item list-group-item-action d-flex align-items-center gap-3">' +
+              '<span class="material-icons text-muted">' + icon + '</span>' +
+              '<div class="flex-grow-1">' +
+              '<div class="fw-semibold">' + escapeHtml(f.filename) + '</div>' +
+              '<div class="small text-muted">' + fmtBytes(f.size) + ' · Updated ' + fmtDate(f.updatedAt) + '</div>' +
+              '</div>' +
+              '<span class="material-icons text-muted">open_in_new</span>' +
+              '</a>';
+          });
+          html += '</div>';
+        });
+        wrap.innerHTML = html;
+      }).catch(function (err) {
+        wrap.innerHTML = blockError(err);
+      });
+    }
+
+    ERP.registerRoute('profile', function (content) {
+      content.innerHTML = templateHtml('erp-portal-tpl-profile');
+      var wrap = document.getElementById('erp-portal-profile-body');
+      wrap.innerHTML = blockLoading('Loading profile…');
+      ERP.api('portal.auth.me', {}).then(function (data) {
+        var user = data.user || {};
+        ERP.session.setUser(user);
+        applyUserAffordances();
+        wrap.innerHTML =
+          '<dl class="row mb-0">' +
+          '<dt class="col-sm-3">Name</dt><dd class="col-sm-9">' + escapeHtml(user.displayName || '—') + '</dd>' +
+          '<dt class="col-sm-3">Email</dt><dd class="col-sm-9">' + escapeHtml(user.email || '—') + '</dd>' +
+          '<dt class="col-sm-3">Client</dt><dd class="col-sm-9">' + escapeHtml(user.clientName || user.clientCode || '—') + '</dd>' +
+          '<dt class="col-sm-3">Status</dt><dd class="col-sm-9">' + statusBadge(user.status || 'Active') + '</dd>' +
+          '<dt class="col-sm-3">Last sign-in</dt><dd class="col-sm-9">' + fmtDate(user.lastLoginAt) + '</dd>' +
+          '</dl>' +
+          '<hr>' +
+          '<a class="btn btn-outline-primary" href="#/change-password">' +
+          '<span class="material-icons align-middle me-1" style="font-size:18px;">lock</span>Change password</a>';
+      }).catch(function (err) {
+        wrap.innerHTML = blockError(err);
+      });
+    });
+
+    ERP.registerRoute('change-password', function (content) {
+      content.innerHTML = templateHtml('erp-portal-tpl-change-password');
+      bindPartialAffordances(content);
+      var form = document.getElementById('erp-portal-change-form');
+      var alertEl = document.getElementById('erp-portal-change-alert');
+      var successEl = document.getElementById('erp-portal-change-alert-success');
+      var btn = document.getElementById('erp-portal-change-submit');
+      if (!form) return;
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        clearAlerts(form.parentElement);
+        showFieldErrors({}, form);
+        if (form.newPassword.value !== form.confirmPassword.value) {
+          showFieldErrors({ confirmPassword: 'Passwords do not match.' }, form);
+          return;
+        }
+        btn.disabled = true;
+        btn.textContent = 'Updating…';
+        ERP.api('portal.auth.changePassword', {
+          oldPassword: form.oldPassword.value,
+          newPassword: form.newPassword.value,
+        })
+          .then(function () {
+            setAlert(successEl, 'Password updated. Sign in again with your new password.', 'success');
+            ERP.session.clear();
+            setTimeout(function () { window.location.hash = '#/login'; }, 1200);
+          })
+          .catch(function (err) {
+            if (err && err.details && err.details.fields) showFieldErrors(err.details.fields, form);
+            else setAlert(alertEl, (err && err.message) || 'Could not change password.');
+          })
+          .then(function () {
+            btn.disabled = false;
+            btn.textContent = 'Change password';
+          });
+      });
+    });
+
+    /* ================= Global affordances ================= */
+
+    document.addEventListener('DOMContentLoaded', function () {
+      applyTheme(currentThemePref());
+
+      var themeBtn = document.getElementById('erp-portal-theme-toggle');
+      if (themeBtn) {
+        themeBtn.addEventListener('click', function () {
+          var order = ['light', 'dark', 'auto'];
+          var cur = currentThemePref();
+          var next = order[(order.indexOf(cur) + 1) % order.length];
+          setThemePref(next);
+        });
+      }
+
+      var logoutBtn = document.getElementById('erp-portal-logout-btn');
+      if (logoutBtn) {
+        logoutBtn.addEventListener('click', function (e) {
+          e.preventDefault();
+          var token = ERP.session.get();
+          function cleanup() {
+            ERP.session.clear();
+            window.location.hash = '#/login';
+            render();
+            toast('Signed out.', 'info');
+          }
+          if (!token) { cleanup(); return; }
+          ERP.api('portal.auth.logout', {}).then(cleanup, cleanup);
+        });
+      }
+
+      /**
+       * Bootstrap. If we have a session token, hit portal.auth.me to
+       * verify + refresh the user payload before painting. Otherwise
+       * go straight to login. This handles: expired token in
+       * localStorage, revoked account, or a stale user profile.
+       */
+      var hasToken = !!ERP.session.get();
+      if (!hasToken) { render(); return; }
+      ERP.api('portal.auth.me', {}).then(function (data) {
+        if (data && data.user) {
+          ERP.session.setUser(data.user);
+          ERP.session.setPermissions(data.permissions || []);
+        }
+        render();
+      }).catch(function () {
+        ERP.session.clear();
+        render();
+      });
+    });
+  })();
+</script>
