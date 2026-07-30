@@ -97,6 +97,27 @@ const SessionStore = (function () {
   }
 
   /**
+   * Update the `employeeId` field on an existing session in-place.
+   *
+   * Used by AuthService when a User row gets auto-linked to an Employee
+   * record after the session was already created (see Phase 3a follow-up).
+   * Without this, the current tab would need a full logout / re-login for
+   * `ctx.employeeId` (which Router reads from the session on every RPC)
+   * to become non-null.
+   *
+   * Silently no-ops when the session does not exist / has expired.
+   * Preserves expiry, remember flag, and all other session fields.
+   */
+  function setEmployeeId(token, employeeId) {
+    const p = get(token);
+    if (!p) return null;
+    p.employeeId = employeeId || null;
+    PropertiesService.getScriptProperties().setProperty(key(token), JSON.stringify(p));
+    CacheService.getScriptCache().put(key(token), JSON.stringify(p), Config.CACHE_TTL.SESSION);
+    return p;
+  }
+
+  /**
    * Kills every session for a given user (used on password change / role change).
    * O(n) over ScriptProperties; acceptable since sessions are bounded.
    */
@@ -122,5 +143,6 @@ const SessionStore = (function () {
     touch: touch,
     destroy: destroy,
     destroyForUser: destroyForUser,
+    setEmployeeId: setEmployeeId,
   };
 })();
