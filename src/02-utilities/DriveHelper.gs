@@ -97,6 +97,26 @@ const DriveHelper = (function () {
   }
 
   /**
+   * Per-issue evidence folder. Screenshots, logs, and any other files
+   * attached during triage / resolution land under
+   * `<project>/issues/<ISS number>/`. Falls back to a top-level
+   * `orphan-issues/` folder when the project folder is missing.
+   *
+   * @param {GoogleAppsScript.Drive.Folder|null} projectFolder
+   * @param {string} issueNumber e.g. "ISS-2026-0001"
+   */
+  function ensureIssueFolder(projectFolder, issueNumber) {
+    let parent;
+    if (projectFolder) {
+      parent = getOrCreateChild(projectFolder, 'issues');
+    } else {
+      const root = getDriveRoot();
+      parent = getOrCreateChild(root, 'orphan-issues');
+    }
+    return getOrCreateChild(parent, issueNumber);
+  }
+
+  /**
    * Upload a receipt file from a base64-encoded payload. Meant to be
    * called from an RPC handler; the browser encodes File objects with
    * FileReader before shipping them over `google.script.run`.
@@ -156,6 +176,7 @@ const DriveHelper = (function () {
     createEmployeeFolder: createEmployeeFolder,
     ensureExpenseFolder: ensureExpenseFolder,
     ensureCashAdvanceFolder: ensureCashAdvanceFolder,
+    ensureIssueFolder: ensureIssueFolder,
     uploadBase64: uploadBase64,
     trashFile: trashFile,
     getFile: getFile,

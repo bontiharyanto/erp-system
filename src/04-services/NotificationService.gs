@@ -430,6 +430,122 @@ const NotificationService = (function () {
     });
   }
 
+  // -----------------------------------------------------------------
+  // Emit — Project Issues (Phase 2c)
+  //
+  // Core lifecycle events: Reported / Assigned / Resolved / Closed +
+  // Escalated (fired by the SLA sweep or manual escalate action).
+  // -----------------------------------------------------------------
+
+  function emitIssueReported(issue, ctx) {
+    if (!issue) return;
+    _safe(function () {
+      // Notify project PMs so they know a new item hit their tray.
+      const recipients = _projectManagersFor(issue.projectId);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.ISSUE,
+        type: NOTIFICATION_TYPE.ISSUE_REPORTED,
+        title: 'New ' + (issue.priority || 'issue') + ' issue reported',
+        body: _actorLabel(ctx) + ' reported "' + (issue.title || 'issue') +
+          '" (' + (issue.issueNumber || issue.id) + '). ' +
+          'Category: ' + (issue.category || '—') +
+          ', Priority: ' + (issue.priority || '—') + '.',
+        link: '#/issues/' + issue.id,
+        relatedType: 'issue',
+        relatedId: issue.id,
+      }, ctx);
+    });
+  }
+
+  function emitIssueAssigned(issue, ctx) {
+    if (!issue || !issue.assignedTo) return;
+    _safe(function () {
+      _emitToMany([issue.assignedTo], {
+        category: NOTIFICATION_CATEGORY.ISSUE,
+        type: NOTIFICATION_TYPE.ISSUE_ASSIGNED,
+        title: 'You were assigned an issue',
+        body: (issue.issueNumber || issue.id) + ' — "' + (issue.title || 'issue') +
+          '" was assigned to you by ' + _actorLabel(ctx) +
+          '. Priority: ' + (issue.priority || '—') + '.',
+        link: '#/issues/' + issue.id,
+        relatedType: 'issue',
+        relatedId: issue.id,
+      }, ctx);
+    });
+  }
+
+  function emitIssueResolved(issue, ctx) {
+    if (!issue) return;
+    _safe(function () {
+      // Reporter verifies the fix; PMs get visibility.
+      const recipients = [issue.reportedBy]
+        .concat(_projectManagersFor(issue.projectId))
+        .filter(Boolean);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.ISSUE,
+        type: NOTIFICATION_TYPE.ISSUE_RESOLVED,
+        title: 'Issue resolved — please verify',
+        body: (issue.issueNumber || issue.id) + ' — "' + (issue.title || 'issue') +
+          '" was marked resolved by ' + _actorLabel(ctx) +
+          '. Verify the fix then close it, or reopen if it isn\u2019t right.',
+        link: '#/issues/' + issue.id,
+        relatedType: 'issue',
+        relatedId: issue.id,
+      }, ctx);
+    });
+  }
+
+  function emitIssueClosed(issue, ctx) {
+    if (!issue) return;
+    _safe(function () {
+      // Assignee learns their work was accepted; PMs get visibility.
+      const recipients = [issue.assignedTo, issue.reportedBy]
+        .concat(_projectManagersFor(issue.projectId))
+        .filter(Boolean);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.ISSUE,
+        type: NOTIFICATION_TYPE.ISSUE_CLOSED,
+        title: 'Issue closed',
+        body: (issue.issueNumber || issue.id) + ' — "' + (issue.title || 'issue') +
+          '" was closed by ' + _actorLabel(ctx) + '.',
+        link: '#/issues/' + issue.id,
+        relatedType: 'issue',
+        relatedId: issue.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Fired by manual escalation OR by ReminderService's daily SLA sweep.
+   *
+   * Signature mirrors emitCashAdvanceOverdue: the caller can pre-filter
+   * recipients for daily idempotency; when omitted, we fall back to
+   * (reporter + project PMs + explicit escalatedTo target).
+   */
+  function emitIssueEscalated(issue, recipientUserIds, ctx) {
+    if (!issue) return;
+    _safe(function () {
+      const recipients = (recipientUserIds && recipientUserIds.length)
+        ? recipientUserIds
+        : [issue.reportedBy, issue.assignedTo, issue.escalatedTo]
+            .concat(_projectManagersFor(issue.projectId))
+            .filter(Boolean);
+      const isSla = ctx && ctx.systemActor === 'sla-sweep';
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.ISSUE,
+        type: NOTIFICATION_TYPE.ISSUE_ESCALATED,
+        title: isSla ? 'Issue escalated — SLA breached' : 'Issue escalated',
+        body: (issue.issueNumber || issue.id) + ' — "' + (issue.title || 'issue') +
+          '" (' + (issue.priority || '—') + ') was escalated' +
+          (isSla ? ' automatically after exceeding its SLA.' : ' by ' + _actorLabel(ctx) + '.') +
+          (issue.escalationReason ? ' Reason: ' + issue.escalationReason + '.' : ''),
+        link: '#/issues/' + issue.id,
+        relatedType: 'issue',
+        relatedId: issue.id,
+      }, ctx);
+    });
+  }
+
   function emitBudgetRejected(budget, chain, ctx, reason) {
     if (!budget) return;
     _safe(function () {
@@ -674,6 +790,12 @@ const NotificationService = (function () {
     emitCashAdvanceSettlementSubmitted: emitCashAdvanceSettlementSubmitted,
     emitCashAdvanceSettled: emitCashAdvanceSettled,
     emitCashAdvanceOverdue: emitCashAdvanceOverdue,
+    // Project issues (Phase 2c)
+    emitIssueReported: emitIssueReported,
+    emitIssueAssigned: emitIssueAssigned,
+    emitIssueResolved: emitIssueResolved,
+    emitIssueClosed: emitIssueClosed,
+    emitIssueEscalated: emitIssueEscalated,
     // Reminders (Phase 1f-β2)
     emitMilestoneReminder: emitMilestoneReminder,
     emitAssignmentEndingReminder: emitAssignmentEndingReminder,

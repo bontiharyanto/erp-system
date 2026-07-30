@@ -689,16 +689,29 @@ Deliverables:
 - **Migration**: `migrateCashAdvance()` idempotently creates the two new sheets and adds `outstandingAdvanceAmount` to `BudgetDetails` for pre-existing workspaces.
 - **Seed data**: 5 sample advances across Draft / PendingFinance / Approved / Disbursed (overdue) / Settled states so every state's UI and dashboard shows realistic content.
 
-##### 12.10.c Remaining Phase 2 features (one PR each)
+##### 12.10.c Phase 2c — Project Issues ✅ DONE
 
-1. **Phase 2c — Project Issues** (issue register, escalation, resolution tracking)
-2. **Phase 2d — Petty Cash** formal workflow (separate from Expense + Cash Advance)
-3. **Phase 2e — Budget Request** formal workflow
-4. **Phase 2f — Reports export** (PDF via HtmlService → Blob, XLSX via Sheets copy)
-5. **Phase 2g — Advanced Filter builder**
-6. **Phase 2h — Bulk import CSV**
-7. **Phase 2i — Google Calendar sync** for milestones
-8. **Phase 2j — Dark mode**
+Deliverables:
+- **Issue domain**: expanded `ProjectIssues` schema (issueNumber, escalation fields, resolution + close markers, reopen markers, root-cause / lessons learned, tags) + new `IssueAttachments` sheet mirroring `ExpenseAttachments`.
+- **State machine**: `Open → InProgress → Resolved → Closed` with orthogonal `escalated` flag. Reopen resets to `Open` and clears the escalation flag so an SLA re-breach can re-fire.
+- **SLA auto-escalation**: `Config.ISSUE.SLA_DAYS_BY_PRIORITY` (Critical 1d, High 3d, Medium 7d, Low 14d). `ReminderService.runDailyReminders()` sweeps every non-closed issue, sets `escalated=true` once, and fires an `ISSUE_ESCALATED` notification to reporter + assignee + project PMs + explicit `escalatedTo` (idempotent by design).
+- **Notifications**: 4 core lifecycle events (`ISSUE_REPORTED`, `ISSUE_ASSIGNED`, `ISSUE_RESOLVED`, `ISSUE_CLOSED`) + `ISSUE_ESCALATED` (manual escalate or SLA sweep). All fan out via `NotificationService` and honour per-user preferences.
+- **Dashboards**: Director gets "Open issues" KPI + escalated table; PM gets "Open issues on my projects" KPI + escalated table for their portfolio; Employee gets "Issues on my plate" KPI + a mixed queue (assigned to me + resolved awaiting my verify).
+- **UI**: full list + detail views (`#/issues` and `#/issues/:id`) with priority + status filters, escalated-only filter, assign / start / resolve / close / reopen / escalate action modals, Drive attachments panel with image thumbnails.
+- **Milestone linkage**: optional `milestoneId` FK on issues; issue title table shows the linked milestone name inline.
+- **RBAC**: `issue` resource added to `PERMISSION_MATRIX` across all six roles. Employees can report + update own + close own; PM/Supervisor scope=team; Finance/Director/OM scope=all.
+- **Migration**: `migrateProjectIssues()` idempotently creates `IssueAttachments` and backfills every new Phase-2c column onto pre-existing `ProjectIssues` sheets.
+- **Seed data**: 8 sample issues across every status (Open unassigned Critical / Open assigned SLA-close / InProgress / Resolved / Closed / pre-escalated Critical / milestone-linked change request / Risk category) so dashboards and filters have realistic content out of the box.
+
+##### 12.10.d Remaining Phase 2 features (one PR each)
+
+1. **Phase 2d — Petty Cash** formal workflow (separate from Expense + Cash Advance)
+2. **Phase 2e — Budget Request** formal workflow
+3. **Phase 2f — Reports export** (PDF via HtmlService → Blob, XLSX via Sheets copy)
+4. **Phase 2g — Advanced Filter builder**
+5. **Phase 2h — Bulk import CSV**
+6. **Phase 2i — Google Calendar sync** for milestones
+7. **Phase 2j — Dark mode**
 
 ### 12.11 Phase 3 — Future (On Demand)
 

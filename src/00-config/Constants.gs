@@ -17,6 +17,7 @@ const SHEETS = Object.freeze({
   MILESTONES: 'ProjectMilestones',
   ASSIGNMENTS: 'ProjectAssignments',
   ISSUES: 'ProjectIssues',
+  ISSUE_ATTACHMENTS: 'IssueAttachments',
   BUDGET_CATEGORIES: 'BudgetCategories',
   BUDGETS: 'Budgets',
   BUDGET_DETAILS: 'BudgetDetails',
@@ -43,6 +44,7 @@ const ID_PREFIX = Object.freeze({
   MILESTONE: 'MIL',
   ASSIGNMENT: 'ASN',
   ISSUE: 'ISS',
+  ISSUE_ATTACHMENT: 'ISA',
   BUDGET_CATEGORY: 'BCT',
   BUDGET: 'BDG',
   BUDGET_DETAIL: 'BDL',
@@ -89,6 +91,7 @@ const REGEX = Object.freeze({
   CLIENT_CODE: /^CLI-\d{4,}$/,
   EXPENSE_NUMBER: /^EXP-\d{4}-\d{4,}$/,
   CASH_ADVANCE_NUMBER: /^CA-\d{4}-\d{4,}$/,
+  ISSUE_NUMBER: /^ISS-\d{4}-\d{4,}$/,
 });
 
 /** Public actions that skip session authentication. */

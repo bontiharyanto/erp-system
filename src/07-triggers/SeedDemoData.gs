@@ -1183,6 +1183,189 @@ const SeedDemoData = (function () {
       '; disbursed=' + disbursedApplied + ' settled=' + settledApplied);
   }
 
+  // ---------- Project Issues (Phase 2c) ----------
+  //
+  // Eight sample issues covering every terminal + escalation combination:
+  //   1. Open + unassigned + Critical (reported today; SLA 1d — will
+  //      escalate on tomorrow's sweep)
+  //   2. Open + assigned + High (reported 5d ago; SLA breached on the
+  //      sweep — the seed leaves `escalated=false` so the first sweep
+  //      run will flip it)
+  //   3. InProgress + Medium
+  //   4. Resolved + Low
+  //   5. Closed + Bug (full lifecycle)
+  //   6. Escalated Critical (already-escalated to a Director user)
+  //   7. Change request + linked to a milestone
+  //   8. Risk category — no assignee, medium priority
+  //
+  // Idempotent: skips rows whose (project, title) match an existing
+  // issue.
+
+  const ISSUES = [
+    { projectName: 'Sinar Jaya HQ Tower',
+      title: 'Concrete cure quality below spec on 2F slab',
+      description: 'Sampling test on 2F concrete shows compressive strength ~24 MPa vs 28 MPa spec. Investigate mix ratio and curing conditions.',
+      category: 'Bug', priority: 'Critical', riskLevel: 'High',
+      status: 'Open', reportedDaysAgo: 0,
+      reporterEmail: 'fajar.nugroho@acme.example',
+      assigneeEmail: null,
+    },
+    { projectName: 'Sinar Jaya HQ Tower',
+      title: 'Rebar delivery late by 2 weeks',
+      description: 'Supplier confirmed the next rebar shipment slipped from 2026-07-15 to 2026-07-29. This will affect the structural frame milestone.',
+      category: 'Blocker', priority: 'High', riskLevel: 'High',
+      status: 'Open', reportedDaysAgo: 5,
+      reporterEmail: 'budi.santoso@acme.example',
+      assigneeEmail: 'deni.kurniawan@acme.example',
+    },
+    { projectName: 'Core Banking Migration',
+      title: 'Data migration script fails on legacy account records',
+      description: 'Batch 3 (account records with pre-2015 metadata) throws NPE on the target schema. Need mapping for two missing columns.',
+      category: 'Bug', priority: 'Medium', riskLevel: 'Medium',
+      status: 'InProgress', reportedDaysAgo: 3,
+      reporterEmail: 'citra.dewi@acme.example',
+      assigneeEmail: 'gita.rahayu@acme.example',
+    },
+    { projectName: 'Core Banking Migration',
+      title: 'Clarify audit log retention requirements',
+      description: 'Compliance mentioned indefinite retention, but BAU says 7 years. Please confirm.',
+      category: 'Question', priority: 'Low', riskLevel: 'Low',
+      status: 'Resolved', reportedDaysAgo: 8, resolvedDaysAgo: 2,
+      resolution: 'Confirmed with compliance: 7 years is sufficient — indefinite was a misstatement in the initial requirements doc.',
+      reporterEmail: 'hendra.lesmana@acme.example',
+      assigneeEmail: 'citra.dewi@acme.example',
+    },
+    { projectName: 'Sinar Jaya HQ Tower',
+      title: 'Site fencing damaged by neighboring construction',
+      description: 'North fence section knocked down by adjacent contractor. Need to reinstall and coordinate a shared boundary agreement.',
+      category: 'Bug', priority: 'Medium', riskLevel: 'Medium',
+      status: 'Closed', reportedDaysAgo: 20, resolvedDaysAgo: 15, closedDaysAgo: 12,
+      resolution: 'Fence reinstalled by our contractor at neighbor\u2019s cost. Shared boundary agreement signed on 2026-07-15.',
+      rootCause: 'Adjacent site\u2019s crane operator missed the boundary flag during a lift.',
+      lessonsLearned: 'Add explicit boundary flags for shared perimeters and re-flag weekly.',
+      reporterEmail: 'fajar.nugroho@acme.example',
+      assigneeEmail: 'deni.kurniawan@acme.example',
+    },
+    { projectName: 'Core Banking Migration',
+      title: 'Production cutover date at risk',
+      description: 'UAT defect count is trending upward instead of down; if the trend continues we\u2019ll miss the Dec 15 cutover.',
+      category: 'Risk', priority: 'Critical', riskLevel: 'High',
+      status: 'Open', reportedDaysAgo: 2,
+      preescalated: true, escalationReason: 'Director sign-off needed on the cutover date.',
+      escalatedToEmail: 'andi.wijaya@acme.example',
+      reporterEmail: 'citra.dewi@acme.example',
+      assigneeEmail: 'citra.dewi@acme.example',
+    },
+    { projectName: 'Sinar Jaya HQ Tower',
+      title: 'Client requests additional loading bay on B1',
+      description: 'Client wants an extra loading bay on B1. Impact on structural design + delivery date to be assessed.',
+      category: 'ChangeRequest', priority: 'Medium', riskLevel: 'Medium',
+      status: 'InProgress', reportedDaysAgo: 6,
+      milestoneName: 'MEP Systems',
+      reporterEmail: 'budi.santoso@acme.example',
+      assigneeEmail: 'deni.kurniawan@acme.example',
+    },
+    { projectName: 'Sinar Jaya HQ Tower',
+      title: 'Concrete supplier alternative sourcing plan',
+      description: 'Given the recent QC issue, evaluate a second supplier we can rotate in when volumes exceed 200 m3/day.',
+      category: 'Risk', priority: 'Medium', riskLevel: 'Medium',
+      status: 'Open', reportedDaysAgo: 1,
+      reporterEmail: 'budi.santoso@acme.example',
+      assigneeEmail: null,
+    },
+  ];
+
+  function seedIssues() {
+    console.log('--- Seeding project issues ---');
+    try {
+      OnInstall.migrateProjectIssues();
+    } catch (e) {
+      console.warn('ProjectIssue migration failed: ' + String(e && e.message || e));
+    }
+
+    let inserted = 0, skipped = 0, escalated = 0;
+
+    LockHelper.withLock(function () {
+      ISSUES.forEach(function (spec) {
+        const proj = ProjectRepository.findAll().find(function (p) {
+          return p.name === spec.projectName;
+        });
+        if (!proj) {
+          console.warn('Skipping issue — project not found: ' + spec.projectName);
+          skipped++; return;
+        }
+
+        // Idempotency: skip if a same-title issue already exists on this project.
+        const dupe = ProjectIssueRepository.findByProject(proj.id).find(function (i) {
+          return String(i.title || '').toLowerCase() === String(spec.title || '').toLowerCase();
+        });
+        if (dupe) { skipped++; return; }
+
+        const reporter = spec.reporterEmail ? UserRepository.findByEmail(spec.reporterEmail) : null;
+        const assignee = spec.assigneeEmail ? UserRepository.findByEmail(spec.assigneeEmail) : null;
+        const escalatedTo = spec.escalatedToEmail ? UserRepository.findByEmail(spec.escalatedToEmail) : null;
+        const reporterId = (reporter && reporter.id) || 'system';
+        const assigneeId = assignee ? assignee.id : '';
+        const escalatedToId = escalatedTo ? escalatedTo.id : '';
+
+        // Optional milestone linkage.
+        let milestoneId = '';
+        if (spec.milestoneName) {
+          const ms = MilestoneRepository.findByProject(proj.id).find(function (m) {
+            return m.name === spec.milestoneName;
+          });
+          if (ms) milestoneId = ms.id;
+        }
+
+        function iso(offsetMs) { return new Date(Date.now() + offsetMs).toISOString(); }
+        const reportedAt = iso(-(Number(spec.reportedDaysAgo) || 0) * 86400000);
+        const resolvedAt = spec.resolvedDaysAgo != null ? iso(-Number(spec.resolvedDaysAgo) * 86400000) : '';
+        const closedAt = spec.closedDaysAgo != null ? iso(-Number(spec.closedDaysAgo) * 86400000) : '';
+        const nowIso = DateUtil.nowIso();
+
+        const record = {
+          issueNumber: IdGenerator.nextSequential('ISSUE', 'ISS-{year}-{seq:4}'),
+          projectId: proj.id,
+          milestoneId: milestoneId,
+          title: spec.title,
+          description: spec.description || '',
+          category: spec.category,
+          priority: spec.priority,
+          riskLevel: spec.riskLevel || 'Medium',
+          status: spec.status || 'Open',
+          reportedBy: reporterId,
+          reportedAt: reportedAt,
+          assignedTo: assigneeId,
+          assignedAt: assigneeId ? reportedAt : '',
+          assignedBy: assigneeId ? reporterId : '',
+          startedAt: spec.status === 'InProgress' ? iso(-(Number(spec.reportedDaysAgo || 0) - 1) * 86400000) : '',
+          dueDate: '',
+          resolvedAt: resolvedAt,
+          resolvedBy: resolvedAt ? (assigneeId || reporterId) : '',
+          resolution: spec.resolution || '',
+          closedAt: closedAt,
+          closedBy: closedAt ? reporterId : '',
+          reopenedAt: '', reopenedBy: '', reopenReason: '',
+          rootCause: spec.rootCause || '',
+          lessonsLearned: spec.lessonsLearned || '',
+          escalated: !!spec.preescalated,
+          escalatedAt: spec.preescalated ? nowIso : '',
+          escalatedBy: spec.preescalated ? reporterId : '',
+          escalatedTo: escalatedToId,
+          escalationReason: spec.preescalated ? (spec.escalationReason || 'Manual escalation.') : '',
+          tags: spec.tags || '',
+          notes: '',
+        };
+
+        ProjectIssueRepository.insert(record, SYSTEM_CTX);
+        inserted++;
+        if (spec.preescalated) escalated++;
+      });
+    });
+
+    console.log('Issues inserted=' + inserted + ' skipped=' + skipped + ' pre-escalated=' + escalated);
+  }
+
   // ---------- Demo login accounts ----------
   //
   // Creates one User row per role code so you can log in as each
@@ -1402,6 +1585,7 @@ const SeedDemoData = (function () {
     seedBudgets();
     seedExpenses();
     seedCashAdvances();
+    seedIssues();
     seedDemoUsers();
     seedNotifications();
     console.log('==========================================================');
@@ -1419,6 +1603,7 @@ const SeedDemoData = (function () {
     seedBudgets: seedBudgets,
     seedExpenses: seedExpenses,
     seedCashAdvances: seedCashAdvances,
+    seedIssues: seedIssues,
     seedDemoUsers: seedDemoUsers,
     seedNotifications: seedNotifications,
     seedAll: seedAll,
@@ -1459,6 +1644,10 @@ function seedDemoExpenses() {
 
 function seedDemoCashAdvances() {
   return SeedDemoData.seedCashAdvances();
+}
+
+function seedDemoIssues() {
+  return SeedDemoData.seedIssues();
 }
 
 function seedDemoUsers() {

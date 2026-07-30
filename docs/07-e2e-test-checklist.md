@@ -297,6 +297,62 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 
 ---
 
+## 7C. Project Issues (Phase 2c)
+
+### 7C.1 Reporting + edit
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7C.1.1 | Log in as Employee → Issues nav → New issue with title < 3 chars | Blocked (VALIDATION_ERROR) |
+| 7C.1.2 | Report a Bug on Project A, priority=High | Row appears in list; `escalated=false`; email/bell notification fires to project PM(s) |
+| 7C.1.3 | Edit description on own Open issue | Persists; audit log records old/new |
+| 7C.1.4 | Attempt to edit someone else's issue as Employee | PERMISSION_DENIED |
+
+### 7C.2 Assign + start + resolve + close
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7C.2.1 | PM opens issue → Assign to a user | `assignedTo` set; assignee gets `ISSUE_ASSIGNED` notification |
+| 7C.2.2 | Assignee clicks Start work (without being assigned first) | Blocked (state guard) |
+| 7C.2.3 | Assignee clicks Start work when assigned | Open → InProgress; `startedAt` set |
+| 7C.2.4 | Assignee clicks Resolve with 5-char resolution | Blocked (min 10 chars) |
+| 7C.2.5 | Assignee clicks Resolve with proper resolution | InProgress → Resolved; reporter gets `ISSUE_RESOLVED` notification |
+| 7C.2.6 | Reporter clicks Close on the Resolved issue | Resolved → Closed; assignee gets `ISSUE_CLOSED` notification |
+
+### 7C.3 Reopen
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7C.3.1 | Reporter clicks Reopen on Closed issue without a reason | Blocked (VALIDATION_ERROR) |
+| 7C.3.2 | Reporter clicks Reopen with a valid reason | Closed → Open; `escalated` reset to false; assignee gets `ISSUE_ASSIGNED` re-notification |
+
+### 7C.4 Escalation
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7C.4.1 | PM clicks Escalate on an Open Critical issue with reason | `escalated=true`; escalation banner appears; recipients get `ISSUE_ESCALATED` notification |
+| 7C.4.2 | Set a Critical issue's `reportedAt` to 2d ago (via sheet edit) then run `runDailyReminders()` | Issue flipped to `escalated=true`; SLA email fires; re-run: no double-notify |
+| 7C.4.3 | Reopen the escalated issue then run `runDailyReminders()` immediately | No re-fire (flag was cleared but SLA hasn't been re-breached from the reopen instant) |
+| 7C.4.4 | Advance reportedAt again past SLA + rerun sweep | Re-fires exactly once |
+
+### 7C.5 Attachments
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7C.5.1 | Attach a PDF screenshot on an Open issue | Row appears in attachments panel; audit log records `attachmentAdded` |
+| 7C.5.2 | Attach `.exe` file | Rejected (MIME allow-list) |
+| 7C.5.3 | Attach 21st file | Rejected (max 20 per issue) |
+| 7C.5.4 | Remove attachment | Drive file trashed; row soft-deleted |
+
+### 7C.6 SLA breach labeling
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7C.6.1 | Create High issue and edit `reportedAt` to 4d ago via sheet | List row shows Age in red (4d / 3d cap) even before the daily sweep runs |
+| 7C.6.2 | Verify `isBreachingSla=true` on `issue.get` response | ✓ |
+
+### 7C.7 Milestone linkage
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7C.7.1 | Report new issue with milestoneId pointing to a milestone on the same project | Persists; detail card shows "Milestone: X" |
+| 7C.7.2 | Report issue with milestoneId belonging to a different project | Blocked (VALIDATION_ERROR) |
+
+---
+
 ## 8. Approval Inbox
 
 | # | Step | ✅ Expected |
@@ -314,17 +370,19 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 ### 9.1 Director
 | # | Step | ✅ Expected |
 |---|---|---|
-| 9.1.1 | Login as Director → Dashboard | 4 KPI tiles (total contract, active projects, pending approvals, monthly burn) |
+| 9.1.1 | Login as Director → Dashboard | KPI tiles (total contract, active projects, pending approvals, monthly burn, outstanding cash advances, open issues) |
 | 9.1.2 | Chart 1: projects by status (donut) | Renders |
 | 9.1.3 | Chart 2: monthly expense trend (line) | Renders |
 | 9.1.4 | Table: top 5 over-budget projects | Renders with No. column |
+| 9.1.5 | Table: escalated issues (Phase 2c) | Rows for `escalated=true` items with priority + age |
 
 ### 9.2 PM
 | # | Step | ✅ Expected |
 |---|---|---|
-| 9.2.1 | Login as PM (budi.santoso) | KPIs: my active projects, team headcount, budget health |
+| 9.2.1 | Login as PM (budi.santoso) | KPIs: my active projects, team headcount, awaiting my approval, overdue milestones, open issues on my projects |
 | 9.2.2 | Table: my projects with progress bars | Shows only assigned projects |
 | 9.2.3 | Chart: team allocation | Renders |
+| 9.2.4 | Table: escalated issues on my projects (Phase 2c) | Filtered to my portfolio |
 
 ### 9.3 Finance
 | # | Step | ✅ Expected |
@@ -337,10 +395,11 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 ### 9.4 Employee
 | # | Step | ✅ Expected |
 |---|---|---|
-| 9.4.1 | Login as Employee | KPIs: my active assignments, my utilization, my pending expenses, my cash advances open |
+| 9.4.1 | Login as Employee | KPIs: my active assignments, my utilization, my pending expenses, my cash advances open, issues on my plate |
 | 9.4.2 | Table: my current assignments | Shows only own |
 | 9.4.3 | Table: my cash advances awaiting settlement (Phase 2b) | Rows with expected-settlement date + overdue flag |
-| 9.4.4 | 🔒 No pending-approvals tile shown (Employee has no approval scope) |
+| 9.4.4 | Table: my issues (Phase 2c) | Rows for assigned-to-me + reported-and-awaiting-my-verify |
+| 9.4.5 | 🔒 No pending-approvals tile shown (Employee has no approval scope) |
 
 ---
 

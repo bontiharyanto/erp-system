@@ -190,7 +190,16 @@ exist, spend an extra beat on:
 Approve or reject with reason. Rejected advances are stopped cold — the
 requester will need to revise and resubmit.
 
-### 3.5 Reviewing dashboards without approving
+### 3.5 Escalated issues oversight (Phase 2c)
+
+The dashboard shows a top-level KPI for **Open issues** (with "escalated"
+and "Critical" counts baked into the subtitle) and a table listing every
+escalated open item across the company. Click any row to open the issue.
+As Director you have `issue.escalate` scope=all — use it sparingly when
+you want to attach yourself to a chain by naming yourself as
+`escalatedTo` and giving the PMs a rationale in the reason field.
+
+### 3.6 Reviewing dashboards without approving
 
 Everything visible on the dashboard is **read-only** from the Director
 seat except the approvals module — you cannot edit projects or employees.
@@ -292,6 +301,33 @@ applies. Look at:
 
 If the advance overlaps a soon-to-close project, reject with reason
 instead of approving.
+
+### 4.8 Managing project issues (Phase 2c)
+
+Sidebar → **Issues** shows every issue across projects you're assigned
+to. You can filter by project, status, priority, category, "mine",
+and "escalated only". Row age is highlighted red once the SLA window
+has been exceeded (Critical 1d, High 3d, Medium 7d, Low 14d from
+`reportedAt`).
+
+Typical PM actions:
+
+- **Triage** — for any newly reported issue on your project, click into
+  the detail view and either edit / re-prioritise, assign to a team
+  member, or resolve directly if the fix is trivial.
+- **Assign** → notifies the assignee via bell + email (per prefs).
+- **Escalate** → sets the `escalated` flag manually; use when the fix
+  is going to blow the milestone. Pick an `escalatedTo` user if you
+  want to loop in the Director or another PM specifically.
+- **Verify + close** — once an assignee marks the issue **Resolved**,
+  the reporter (usually the person who filed it) is the one who closes
+  it. As PM you also have close permission on your project's issues.
+- **Reopen** — if a fix regresses, reopen with a reason. This clears
+  the escalation flag so a re-breach can re-fire the SLA notification.
+
+Overdue-SLA issues auto-escalate once via the daily sweep — no user
+action required. The escalation banner on the detail view shows exactly
+why (SLA breach vs. manual escalate).
 
 ---
 
@@ -410,7 +446,15 @@ daily reminder to the requester and project PMs, and appear in your
 "Outstanding cash advances" table with an overdue badge. Chase these to
 close the loop.
 
-### 5.7 Reports
+### 5.7 Project issues visibility (Phase 2c)
+
+Finance has read-only access to all issues (`issue.read` scope=all). This
+is intentional — if a critical issue is likely to blow a project's budget
+you'll want to see it *before* the change-request expense arrives at your
+inbox. Sidebar → **Issues**, filter by "escalated only" to focus on the
+ones that already jumped the SLA.
+
+### 5.8 Reports
 
 For reporting, Finance can:
 - Filter Expenses list by date range + status
@@ -504,6 +548,38 @@ settlement, you'll get a daily reminder (in-app + email if you have
 approval emails on). Your PM and Finance also see it in their overdue
 list — close it out to avoid nagging.
 
+### 6.5 Reporting project issues (Phase 2c)
+
+Anything that blocks or threatens work — a bug in a deliverable, a
+supplier delay, a risk you've spotted, or a change request from the
+client — belongs in **Issues**, not chat.
+
+1. Sidebar → **Issues** → **New issue**.
+2. Pick the **Project** (only projects you're assigned to appear).
+3. Optional: pick a **Milestone** to link this issue to a specific
+   deliverable — the milestone detail will surface a "related issues"
+   badge.
+4. Fill in **Title** (≥ 3 chars) and **Description** (≥ 10 chars).
+5. Set **Category** (Bug / Blocker / Risk / Change request /
+   Documentation / Other) and **Priority** (Low / Medium / High /
+   Critical).
+6. Set **Risk level** (Low / Medium / High) if it's a risk item.
+7. Optional: attach screenshots or logs (PDF / image, up to 20).
+8. Save.
+
+The system notifies the PM(s) of the project. If your issue is
+**Critical**, expect a follow-up within 24 hours — the SLA sweep will
+auto-escalate it after 1 day of inactivity.
+
+**After you filed it:**
+- If someone else resolves it, the issue shows up on your dashboard
+  under "resolved awaiting my verify". Open it, confirm the fix is
+  good, then click **Close**.
+- If the fix regressed, click **Reopen** (reason required, ≥ 5 chars).
+- If it was assigned to you, click **Start work** to move it into
+  `InProgress`, then **Resolve** when the fix is done (resolution
+  ≥ 10 chars).
+
 ### 6.6 Editing / resubmitting
 
 If your expense **or cash advance** is `Rejected`:
@@ -518,6 +594,8 @@ The bell (top-right) shows updates on:
 - Your expenses moving through approval / rejection / payment
 - Your assignments ending soon
 - Milestones on your projects (nice-to-know, not action items)
+- Issues assigned to you, resolved on your reported items, or escalated
+  on your projects (Phase 2c)
 
 Turn off email delivery per category under **Preferences** (user menu →
 Preferences).
