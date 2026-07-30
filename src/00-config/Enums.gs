@@ -182,6 +182,46 @@ const ISSUE_CATEGORY = Object.freeze({
   RISK: 'Risk',
 });
 
+/**
+ * Petty Cash lifecycle (Phase 2d).
+ *
+ *   Fund:  Active ─suspend─▶ Suspended ─resume─▶ Active
+ *          Active ─close──▶ Closed (terminal)
+ *
+ *   Entry (Spend / Replenishment / Adjustment):
+ *          Draft ─submit─▶ Submitted ─approve─▶ Approved ─post─▶ Posted (updates ledger)
+ *                                    └─reject──▶ Rejected ─┘
+ *          - Small spends below `Config.PETTY_CASH.APPROVAL_THRESHOLD` skip Submitted and land Approved.
+ *          - Only Posted entries move `PettyCashFunds.currentBalance`.
+ *
+ *   Reconciliation: Draft ─submit─▶ Submitted ─approve─▶ Approved (terminal).
+ */
+const PETTY_CASH_FUND_STATUS = Object.freeze({
+  ACTIVE: 'Active',
+  SUSPENDED: 'Suspended',
+  CLOSED: 'Closed',
+});
+
+const PETTY_CASH_ENTRY_TYPE = Object.freeze({
+  SPEND: 'Spend',
+  REPLENISHMENT: 'Replenishment',
+  ADJUSTMENT: 'Adjustment',
+});
+
+const PETTY_CASH_ENTRY_STATUS = Object.freeze({
+  DRAFT: 'Draft',
+  SUBMITTED: 'Submitted',
+  APPROVED: 'Approved',
+  REJECTED: 'Rejected',
+  POSTED: 'Posted',
+});
+
+const PETTY_CASH_RECON_STATUS = Object.freeze({
+  DRAFT: 'Draft',
+  SUBMITTED: 'Submitted',
+  APPROVED: 'Approved',
+});
+
 const NOTIFICATION_CATEGORY = Object.freeze({
   ASSIGNMENT: 'Assignment',
   APPROVAL: 'Approval',
@@ -189,6 +229,7 @@ const NOTIFICATION_CATEGORY = Object.freeze({
   BUDGET: 'Budget',
   CASH_ADVANCE: 'CashAdvance',
   ISSUE: 'Issue',
+  PETTY_CASH: 'PettyCash',
   SYSTEM: 'System',
 });
 
@@ -224,6 +265,15 @@ const NOTIFICATION_TYPE = Object.freeze({
   ISSUE_RESOLVED: 'IssueResolved',
   ISSUE_CLOSED: 'IssueClosed',
   ISSUE_ESCALATED: 'IssueEscalated', // SLA breach or manual escalate
+  // Petty Cash — Phase 2d
+  PETTY_CASH_ENTRY_SUBMITTED: 'PettyCashEntrySubmitted',
+  PETTY_CASH_ENTRY_APPROVED: 'PettyCashEntryApproved',
+  PETTY_CASH_ENTRY_REJECTED: 'PettyCashEntryRejected',
+  PETTY_CASH_ENTRY_POSTED: 'PettyCashEntryPosted',
+  PETTY_CASH_REPLENISH_NEEDED: 'PettyCashReplenishNeeded', // fund balance < threshold
+  PETTY_CASH_RECON_SUBMITTED: 'PettyCashReconSubmitted',
+  PETTY_CASH_RECON_APPROVED: 'PettyCashReconApproved',
+  PETTY_CASH_RECON_OVERDUE: 'PettyCashReconOverdue',
   // Reminders — Phase 1f-β2
   MILESTONE_UPCOMING: 'MilestoneUpcoming',   // H-3 / H-1 / day-of
   MILESTONE_OVERDUE: 'MilestoneOverdue',      // any day past due
@@ -255,6 +305,11 @@ const AUDIT_ACTION = Object.freeze({
   CLOSE: 'CLOSE',
   REOPEN: 'REOPEN',
   ESCALATE: 'ESCALATE',
+  POST: 'POST',
+  REPLENISH: 'REPLENISH',
+  RECONCILE: 'RECONCILE',
+  SUSPEND: 'SUSPEND',
+  RESUME: 'RESUME',
   PASSWORD_CHANGE: 'PASSWORD_CHANGE',
   PASSWORD_RESET: 'PASSWORD_RESET',
   PERMISSION_DENIED: 'PERMISSION_DENIED',
@@ -274,6 +329,7 @@ const AUDIT_MODULE = Object.freeze({
   EXPENSE: 'expense',
   CASH_ADVANCE: 'cashAdvance',
   ISSUE: 'issue',
+  PETTY_CASH: 'pettyCash',
   SETTING: 'setting',
 });
 
@@ -297,6 +353,10 @@ const ENUMS = Object.freeze({
   ISSUE_PRIORITY,
   ISSUE_RISK_LEVEL,
   ISSUE_CATEGORY,
+  PETTY_CASH_FUND_STATUS,
+  PETTY_CASH_ENTRY_TYPE,
+  PETTY_CASH_ENTRY_STATUS,
+  PETTY_CASH_RECON_STATUS,
   NOTIFICATION_CATEGORY,
   NOTIFICATION_TYPE,
   NOTIFICATION_EMAIL_STATUS,

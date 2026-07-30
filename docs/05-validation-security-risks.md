@@ -112,6 +112,18 @@ Semua return `{ok: boolean, message: string}`.
 - delete: only when status=Open AND unassigned (or requester is the sole owner)
 - Attachments: MIME allow-list (`application/pdf` + `image/*`) + size caps from `Config.ISSUE.MAX_ATTACHMENT_BYTES` (25 MB default)
 
+**Petty Cash (Phase 2d)**
+- Fund open (Finance only): name required 3–120 char; custodianUserId FK exists + active; projectId optional; openingBalance > 0; replenishThreshold ≥ 0 (default 30% of opening); one Active fund per (custodianUserId, projectId).
+- Fund close: `currentBalance` must equal 0; requires closeReason 5–500 char.
+- Fund suspend/resume: only Active ↔ Suspended; requires 5–500 char reason on suspend.
+- Entry create: fundId FK exists + not Closed; type ∈ Spend/Replenishment/Adjustment; amount > 0 (Spend/Replenishment) or ≠ 0 (Adjustment); currency must match fund; entryDate ≤ today; description 5–500 char; vendor ≤ 200 char (Spend only).
+- Spend cap: `Config.PETTY_CASH.MAX_SPEND_AMOUNT` (default IDR 5M) — larger spends must route through Expense workflow.
+- Receipt gate: Spend > `Config.PETTY_CASH.RECEIPT_REQUIRED_ABOVE` (default IDR 100K) requires ≥ 1 attachment before Submit.
+- Project-scoped fund + Spend: budgetId, budgetDetailId, categoryId all required, all belong to the same project (BudgetDetail ∈ Budget ∈ Project).
+- Reject: rejectReason required 5–500 char.
+- Reconciliation: periodStart ≤ periodEnd; periodEnd ≤ today; physicalBalance ≥ 0; variance ≠ 0 → varianceReason 5–500 char.
+- Attachments: MIME allow-list (`application/pdf` + `image/*`); size cap `Config.PETTY_CASH.MAX_ATTACHMENT_BYTES` (10 MB default); ≤ `Config.PETTY_CASH.MAX_ATTACHMENTS_PER_ENTRY` (5) per entry.
+
 ### 9.4 State Machines
 
 **Expense State Machine**
@@ -153,6 +165,32 @@ Draft ──submit──▶ PendingPM ──approve──▶ PendingFinance ─�
 ```
 - SLA escalation is orthogonal to status: `Config.ISSUE.SLA_DAYS_BY_PRIORITY` (Critical 1d, High 3d, Medium 7d, Low 14d from `reportedAt`) drives `ReminderService`; once breached, `escalated=true` is written and `ISSUE_ESCALATED` fires (idempotent — once per lifecycle, cleared by Reopen).
 - Manual escalation uses the same flag and notification via `issue.escalate`; it can happen at any Open/InProgress state.
+
+**Petty Cash Fund State Machine (Phase 2d)**
+```
+Active ──suspend──▶ Suspended ──resume──▶ Active
+   │                                       │
+   └── close (currentBalance === 0) ──▶ Closed
+```
+
+**Petty Cash Entry State Machine (Phase 2d)**
+```
+Draft ──submit──▶ Submitted ──approve──▶ Approved ──post──▶ Posted (moves fund balance)
+  │                    │
+  │                    └─reject─▶ Rejected  (terminal)
+  │
+  └──edit──▶ Draft   (owner only, while in Draft)
+```
+- If `amount < Config.APPROVAL.PETTY_CASH_APPROVAL_THRESHOLD` (default IDR 500K), Submit auto-advances Draft → Approved.
+- Post is irreversible; a mistaken Posted entry must be reversed via an Adjustment entry.
+- Post on Spend against a project-linked fund also increments `BudgetDetails.realizedAmount`.
+
+**Petty Cash Reconciliation State Machine (Phase 2d)**
+```
+Draft ──submit──▶ Submitted ──approve──▶ Approved  (writes fund.lastReconciledAt;
+              │                             │        if |variance| > tolerance → auto-post Adjustment entry)
+              └─reject─▶ Rejected  (terminal)
+```
 
 **Budget State Machine**
 ```
@@ -230,6 +268,14 @@ Semua transition ilegal → `INVALID_STATE_TRANSITION` error.
 | issue.reopen | ✓ | ✗ | ✗ | ✓ own | ✓ | ✗ |
 | issue.escalate | ✓ | ✓ | ✗ | ✓ own | ✓ | ✗ |
 | issue.delete | ✓ | ✗ | ✗ | ✓ own draft | ✓ own | ✗ |
+| pettyCash.read | ✓ all | ✓ all | ✓ all | ✓ own project | ✓ all | ✓ own fund/entry |
+| pettyCash.fund.open | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| pettyCash.fund.close/suspend | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| pettyCash.create (entry) | ✓ | ✓ | ✓ | ✓ own project | ✓ | ✓ custodian |
+| pettyCash.approve | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| pettyCash.post | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ custodian (auto-approved) |
+| pettyCash.reconcile | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ custodian (submit only) |
+| pettyCash.delete | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ own draft |
 | auditLog.read | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
 | dashboard.* | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ own |
 
@@ -277,6 +323,9 @@ Wajib log setiap kejadian:
 | Expense submit/approve/reject/pay | expense | |
 | Cash advance submit/approve/reject/disburse/settle | cashAdvance | old/new status per action |
 | Project issue create/update/assign/resolve/close/reopen/escalate | issue | includes status transition + escalation reason |
+| Petty cash fund open/suspend/resume/close | pettyCash | includes reason on suspend/close |
+| Petty cash entry submit/approve/reject/post/delete | pettyCash | balance impact captured on POST |
+| Petty cash reconciliation submit/approve/reject | pettyCash | includes variance + adjustment entry id |
 | User role change | user | |
 | Setting change | setting | |
 

@@ -546,6 +546,168 @@ const NotificationService = (function () {
     });
   }
 
+  // ---- Petty Cash (Phase 2d) ------------------------------------
+
+  function _financeUsers() { return _usersWithRoleCode(ROLE_CODES.FINANCE); }
+
+  function emitPettyCashEntrySubmitted(entry, ctx) {
+    if (!entry) return;
+    _safe(function () {
+      const recipients = _financeUsers();
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.PETTY_CASH,
+        type: NOTIFICATION_TYPE.PETTY_CASH_ENTRY_SUBMITTED,
+        title: 'Petty cash entry awaiting review',
+        body: (entry.entryNumber || entry.id) + ' — ' + (entry.type || 'entry') +
+          ' of ' + _amount(entry) +
+          ' submitted by ' + _actorLabel(ctx) +
+          (entry.description ? ' — "' + entry.description + '"' : '') + '.',
+        link: '#/petty-cash/entries/' + entry.id,
+        relatedType: 'pettyCashEntry',
+        relatedId: entry.id,
+      }, ctx);
+    });
+  }
+
+  function emitPettyCashEntryApproved(entry, ctx) {
+    if (!entry) return;
+    _safe(function () {
+      _emitToMany([entry.submittedBy], {
+        category: NOTIFICATION_CATEGORY.PETTY_CASH,
+        type: NOTIFICATION_TYPE.PETTY_CASH_ENTRY_APPROVED,
+        title: 'Petty cash entry approved',
+        body: (entry.entryNumber || entry.id) + ' — ' + _amount(entry) +
+          ' approved by ' + _actorLabel(ctx) + '. Waiting for Post.',
+        link: '#/petty-cash/entries/' + entry.id,
+        relatedType: 'pettyCashEntry',
+        relatedId: entry.id,
+      }, ctx);
+    });
+  }
+
+  function emitPettyCashEntryRejected(entry, ctx) {
+    if (!entry) return;
+    _safe(function () {
+      _emitToMany([entry.submittedBy], {
+        category: NOTIFICATION_CATEGORY.PETTY_CASH,
+        type: NOTIFICATION_TYPE.PETTY_CASH_ENTRY_REJECTED,
+        title: 'Petty cash entry rejected',
+        body: (entry.entryNumber || entry.id) + ' — ' + _amount(entry) +
+          ' rejected by ' + _actorLabel(ctx) +
+          '. Reason: ' + (entry.rejectReason || '(no reason given)') + '.',
+        link: '#/petty-cash/entries/' + entry.id,
+        relatedType: 'pettyCashEntry',
+        relatedId: entry.id,
+      }, ctx);
+    });
+  }
+
+  function emitPettyCashEntryPosted(entry, fund, ctx) {
+    if (!entry) return;
+    _safe(function () {
+      const recipients = [entry.submittedBy].filter(Boolean);
+      if (fund && fund.custodianUserId && fund.custodianUserId !== entry.submittedBy) {
+        recipients.push(fund.custodianUserId);
+      }
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.PETTY_CASH,
+        type: NOTIFICATION_TYPE.PETTY_CASH_ENTRY_POSTED,
+        title: 'Petty cash entry posted',
+        body: (entry.entryNumber || entry.id) + ' — ' + _amount(entry) +
+          ' posted by ' + _actorLabel(ctx) +
+          (fund ? '. ' + fund.name + ' balance now ' +
+            FormatUtil.currency(entry.balanceAfter || 0) + '.' : '.'),
+        link: '#/petty-cash/entries/' + entry.id,
+        relatedType: 'pettyCashEntry',
+        relatedId: entry.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Fired the instant a Post drops a fund below its replenish threshold,
+   * and again by ReminderService daily until Finance tops it up. The
+   * daily sweep dedupes per (fund × day-bucket).
+   */
+  function emitPettyCashReplenishNeeded(fund, ctx) {
+    if (!fund) return;
+    _safe(function () {
+      const recipients = _financeUsers()
+        .concat(fund.custodianUserId ? [fund.custodianUserId] : []);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.PETTY_CASH,
+        type: NOTIFICATION_TYPE.PETTY_CASH_REPLENISH_NEEDED,
+        title: fund.name + ' — replenishment needed',
+        body: 'Balance dropped to ' + FormatUtil.currency(fund.currentBalance || 0) +
+          ', below the ' + FormatUtil.currency(fund.replenishThreshold || 0) +
+          ' threshold. Please top up.',
+        link: '#/petty-cash/funds/' + fund.id,
+        relatedType: 'pettyCashFund',
+        relatedId: fund.id,
+      }, ctx);
+    });
+  }
+
+  function emitPettyCashReconSubmitted(recon, fund, ctx) {
+    if (!recon) return;
+    _safe(function () {
+      const recipients = _financeUsers();
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.PETTY_CASH,
+        type: NOTIFICATION_TYPE.PETTY_CASH_RECON_SUBMITTED,
+        title: 'Reconciliation submitted',
+        body: (recon.reconciliationNumber || recon.id) + ' for ' +
+          (fund ? fund.name : 'fund') +
+          ' (' + recon.periodStart + ' → ' + recon.periodEnd +
+          ') — variance ' + FormatUtil.currency(recon.variance || 0) + '.',
+        link: '#/petty-cash/reconciliations/' + recon.id,
+        relatedType: 'pettyCashRecon',
+        relatedId: recon.id,
+      }, ctx);
+    });
+  }
+
+  function emitPettyCashReconApproved(recon, fund, ctx) {
+    if (!recon) return;
+    _safe(function () {
+      _emitToMany([recon.submittedBy], {
+        category: NOTIFICATION_CATEGORY.PETTY_CASH,
+        type: NOTIFICATION_TYPE.PETTY_CASH_RECON_APPROVED,
+        title: 'Reconciliation approved',
+        body: (recon.reconciliationNumber || recon.id) + ' for ' +
+          (fund ? fund.name : 'fund') +
+          ' was approved by ' + _actorLabel(ctx) + '.',
+        link: '#/petty-cash/reconciliations/' + recon.id,
+        relatedType: 'pettyCashRecon',
+        relatedId: recon.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Fired by ReminderService daily sweep when a fund's last reconciliation
+   * is older than `Config.PETTY_CASH.RECON_OVERDUE_DAYS` past its `periodEnd`.
+   */
+  function emitPettyCashReconOverdue(fund, recipientUserIds, ctx) {
+    if (!fund) return;
+    _safe(function () {
+      const recipients = (recipientUserIds && recipientUserIds.length)
+        ? recipientUserIds
+        : _financeUsers().concat(fund.custodianUserId ? [fund.custodianUserId] : []);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.PETTY_CASH,
+        type: NOTIFICATION_TYPE.PETTY_CASH_RECON_OVERDUE,
+        title: fund.name + ' — reconciliation overdue',
+        body: 'No reconciliation on file past ' +
+          Config.PETTY_CASH.RECON_OVERDUE_DAYS + ' days of the last period. ' +
+          'Please count cash and submit a reconciliation.',
+        link: '#/petty-cash/funds/' + fund.id,
+        relatedType: 'pettyCashFund',
+        relatedId: fund.id,
+      }, ctx);
+    });
+  }
+
   function emitBudgetRejected(budget, chain, ctx, reason) {
     if (!budget) return;
     _safe(function () {
@@ -796,6 +958,15 @@ const NotificationService = (function () {
     emitIssueResolved: emitIssueResolved,
     emitIssueClosed: emitIssueClosed,
     emitIssueEscalated: emitIssueEscalated,
+    // Petty Cash (Phase 2d)
+    emitPettyCashEntrySubmitted: emitPettyCashEntrySubmitted,
+    emitPettyCashEntryApproved: emitPettyCashEntryApproved,
+    emitPettyCashEntryRejected: emitPettyCashEntryRejected,
+    emitPettyCashEntryPosted: emitPettyCashEntryPosted,
+    emitPettyCashReplenishNeeded: emitPettyCashReplenishNeeded,
+    emitPettyCashReconSubmitted: emitPettyCashReconSubmitted,
+    emitPettyCashReconApproved: emitPettyCashReconApproved,
+    emitPettyCashReconOverdue: emitPettyCashReconOverdue,
     // Reminders (Phase 1f-β2)
     emitMilestoneReminder: emitMilestoneReminder,
     emitAssignmentEndingReminder: emitAssignmentEndingReminder,

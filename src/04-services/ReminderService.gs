@@ -65,6 +65,23 @@ const ReminderService = (function () {
       summary.issues.errors++;
       console.warn('Issue SLA sweep failed: ' + e.message);
     }
+    summary.pettyCash = {
+      lowBalanceChecked: 0, lowBalanceNotified: 0, lowBalanceSkipped: 0,
+      reconChecked: 0, reconNotified: 0, reconSkipped: 0,
+      errors: 0,
+    };
+    try {
+      _runPettyCashLowBalanceSweep(summary.pettyCash);
+    } catch (e) {
+      summary.pettyCash.errors++;
+      console.warn('Petty-cash low-balance sweep failed: ' + e.message);
+    }
+    try {
+      _runPettyCashReconOverdueSweep(summary.pettyCash);
+    } catch (e) {
+      summary.pettyCash.errors++;
+      console.warn('Petty-cash recon overdue sweep failed: ' + e.message);
+    }
     summary.finishedAt = DateUtil.nowIso();
     console.log('ReminderService: ' + JSON.stringify(summary));
     return summary;
@@ -290,6 +307,107 @@ const ReminderService = (function () {
       NotificationService.emitIssueEscalated(fresh, userIds, sysCtx);
       stats.escalated++;
     });
+  }
+
+  // -----------------------------------------------------------------
+  // Petty Cash sweeps (Phase 2d)
+  //
+  // - Low balance: for every Active fund whose currentBalance sits
+  //   below replenishThreshold, ping Finance + custodian. Deduped per
+  //   (fund × day) via _filterFreshRecipients so it fires at most once
+  //   per fund per day even if the trigger double-fires.
+  //
+  // - Recon overdue: for every Active fund whose most-recent approved
+  //   reconciliation ended more than RECON_OVERDUE_DAYS ago (or is
+  //   missing altogether AND the fund is older than the same window),
+  //   ping Finance + custodian.
+  // -----------------------------------------------------------------
+
+  function _runPettyCashLowBalanceSweep(stats) {
+    const todayStr = _todayStr();
+    const funds = PettyCashFundRepository.findActive().filter(function (f) {
+      const threshold = Number(f.replenishThreshold) || 0;
+      const balance = Number(f.currentBalance) || 0;
+      return !f.isDeleted && threshold > 0 && balance < threshold;
+    });
+    const financeUserIds = _usersWithRoleCode(ROLE_CODES.FINANCE);
+    const sysCtx = _systemCtx();
+
+    funds.forEach(function (fund) {
+      stats.lowBalanceChecked++;
+      const recipients = {};
+      financeUserIds.forEach(function (uid) { recipients[uid] = true; });
+      if (fund.custodianUserId) recipients[fund.custodianUserId] = true;
+      const userIds = Object.keys(recipients);
+      if (!userIds.length) { stats.lowBalanceSkipped++; return; }
+
+      const fresh = _filterFreshRecipients(
+        userIds,
+        NOTIFICATION_TYPE.PETTY_CASH_REPLENISH_NEEDED,
+        fund.id,
+        todayStr
+      );
+      if (!fresh.length) { stats.lowBalanceSkipped++; return; }
+      NotificationService.emitPettyCashReplenishNeeded(fund, sysCtx);
+      stats.lowBalanceNotified += fresh.length;
+    });
+  }
+
+  function _runPettyCashReconOverdueSweep(stats) {
+    const overdueDays = Number(Config.PETTY_CASH.RECON_OVERDUE_DAYS) || 3;
+    const today = _today();
+    const todayStr = _todayStr();
+    const financeUserIds = _usersWithRoleCode(ROLE_CODES.FINANCE);
+    const sysCtx = _systemCtx();
+
+    const funds = PettyCashFundRepository.findActive().filter(function (f) { return !f.isDeleted; });
+    funds.forEach(function (fund) {
+      stats.reconChecked++;
+      const latest = PettyCashReconciliationRepository.findLatestByFund(fund.id);
+      let considerFrom;
+      if (latest && latest.status === PETTY_CASH_RECON_STATUS.APPROVED) {
+        considerFrom = _asDate(latest.periodEnd);
+      } else if (fund.openedAt) {
+        considerFrom = _asDate(String(fund.openedAt).substring(0, 10));
+      } else {
+        stats.reconSkipped++;
+        return;
+      }
+      const daysSince = _daysBetween(considerFrom, today);
+      if (isNaN(daysSince) || daysSince < overdueDays) {
+        stats.reconSkipped++;
+        return;
+      }
+
+      const recipients = {};
+      financeUserIds.forEach(function (uid) { recipients[uid] = true; });
+      if (fund.custodianUserId) recipients[fund.custodianUserId] = true;
+      const userIds = Object.keys(recipients);
+      if (!userIds.length) { stats.reconSkipped++; return; }
+
+      const fresh = _filterFreshRecipients(
+        userIds,
+        NOTIFICATION_TYPE.PETTY_CASH_RECON_OVERDUE,
+        fund.id,
+        todayStr
+      );
+      if (!fresh.length) { stats.reconSkipped++; return; }
+      NotificationService.emitPettyCashReconOverdue(fund, fresh, sysCtx);
+      stats.reconNotified += fresh.length;
+    });
+  }
+
+  function _usersWithRoleCode(roleCode) {
+    try {
+      const role = RoleRepository.findByCode(roleCode);
+      if (!role) return [];
+      const users = UserRepository.findAll().filter(function (u) {
+        return u.roleId === role.id
+          && u.status === USER_STATUS.ACTIVE
+          && !u.isDeleted;
+      });
+      return users.map(function (u) { return u.id; });
+    } catch (_e) { return []; }
   }
 
   function _todayStr() {

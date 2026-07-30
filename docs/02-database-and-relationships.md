@@ -25,7 +25,7 @@ function generateId(prefix) {
 }
 ```
 
-Prefix per entitas: `USR`, `EMP`, `DEP`, `POS`, `CLI`, `PRJ`, `MIL`, `ASN`, `ISS`, `BCT` (BudgetCategory), `BDG`, `BDL` (BudgetDetail), `BRQ`, `PCR` (PettyCash), `EXP`, `NTF`, `LOG`.
+Prefix per entitas: `USR`, `EMP`, `DEP`, `POS`, `CLI`, `PRJ`, `MIL`, `ASN`, `ISS`, `BCT` (BudgetCategory), `BDG`, `BDL` (BudgetDetail), `BRQ`, `PCF` (PettyCashFund), `PCE` (PettyCashEntry), `PCA` (PettyCashAttachment), `PCR` (PettyCashReconciliation), `EXP`, `NTF`, `LOG`.
 
 ### 3.3 Sheet-per-Table Structure
 
@@ -364,12 +364,130 @@ Draft → PendingPM → PendingFinance → PendingDirector → Approved → Disb
 | uploadedBy | string | FK → Users.id |
 | uploadedAt | datetime | |
 
+#### 3.4.17a `PettyCashFunds` (Phase 2d)
+
+Standing petty-cash float held by a designated custodian, optionally scoped to a project.
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `PCF_*` |
+| fundNumber | string | UNIQUE, `PCF-YYYY-NNN` |
+| name | string | required, 3..120 chars |
+| custodianUserId | string | FK → Users.id (holder of the float) |
+| projectId | string | FK → Projects.id (nullable → org-wide fund) |
+| openingBalance | number | initial float top-up, > 0 |
+| currentBalance | number | live ledger balance (auto-maintained by service) |
+| replenishThreshold | number | low-balance trigger (default 30% of opening) |
+| currency | string | default IDR |
+| status | enum | Active / Suspended / Closed |
+| openedAt / openedBy | | fund creation metadata |
+| closedAt / closedBy / closeReason | | terminal metadata on Close |
+| lastReconciledAt | datetime | mirrored from latest Approved Reconciliation |
+| notes | text | ≤ 2000 chars |
+| audit fields | | |
+
+**Business rules**:
+- One Active fund per (custodianUserId, projectId) pair — enforced by `PettyCashValidator`.
+- `currentBalance` is never edited directly; it changes only via `adjustBalance()` called from `PettyCashService.postEntry` / `approveReconciliation`.
+- Suspend blocks new entries but keeps history queryable; Close is terminal and requires `currentBalance === 0`.
+
+#### 3.4.17b `PettyCashEntries` (Phase 2d)
+
+Individual movements against a fund (spend, replenishment, or adjustment).
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `PCE_*` |
+| entryNumber | string | UNIQUE, `PCE-YYYY-NNNN` |
+| fundId | string | FK → PettyCashFunds.id |
+| type | enum | Spend / Replenishment / Adjustment |
+| status | enum | Draft / Submitted / Approved / Rejected / Posted |
+| amount | number | absolute value (always positive) |
+| amountSigned | number | signed: `−amount` for Spend, `+amount` for Replenishment, ± for Adjustment |
+| currency | string | default IDR, must match fund |
+| entryDate | date | date of actual expense/top-up |
+| description | text | required, 5..500 chars |
+| vendor | string | ≤ 200 chars (Spend only) |
+| projectId | string | FK → Projects.id (nullable — inherits fund's project when applicable) |
+| budgetId | string | FK → Budgets.id (Spend on project fund → required) |
+| budgetDetailId | string | FK → BudgetDetails.id (Spend on project fund → required) |
+| categoryId | string | FK → BudgetCategories.id (denormalized) |
+| submittedBy / submittedAt | | first Submit metadata |
+| approvedBy / approvedAt | | terminal-Approved metadata |
+| rejectedBy / rejectedAt / rejectReason | | rejection metadata |
+| postedBy / postedAt | | ledger-posting metadata (moves the fund balance) |
+| balanceAfter | number | fund balance immediately after this entry was posted |
+| notes | text | ≤ 2000 chars |
+| audit fields | | |
+
+**State transitions** (owned by `PettyCashService`):
+
+```
+Draft → Submitted → Approved → Posted
+             │           │
+             └──────────┴──▶ Rejected  (terminal)
+```
+
+**Approval routing**:
+- `Config.APPROVAL.PETTY_CASH_APPROVAL_THRESHOLD` (default IDR 500K): amounts below it auto-approve on Submit; above it require Finance approval.
+- `Config.PETTY_CASH.MAX_SPEND_AMOUNT` (default IDR 5M) hard cap per Spend entry — larger spends must go through the regular Expense workflow.
+- `Config.PETTY_CASH.RECEIPT_REQUIRED_ABOVE` (default IDR 100K): Spend entries above this must have ≥1 attachment before Submit.
+- Project-linked Spend entries realize against `BudgetDetails.realizedAmount` on Post.
+
+#### 3.4.17c `PettyCashAttachments` (Phase 2d)
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `PCA_*` |
+| entryId | string | FK → PettyCashEntries.id |
+| driveFileId | string | Drive file id in `<project or HQ>/petty-cash/<entryNumber>/` |
+| filename | string | ≤ 300 chars |
+| mimeType | string | allow-list: `application/pdf` or `image/*` |
+| sizeBytes | number | server-capped by `Config.PETTY_CASH.MAX_ATTACHMENT_BYTES` (10 MB) |
+| thumbnailUrl | string | populated by Drive when available |
+| uploadedBy | string | FK → Users.id |
+| uploadedAt | datetime | |
+| audit fields | | |
+
+Soft-deleting an attachment row does NOT trash the Drive file directly — `PettyCashService.removeAttachment` owns both steps. Max `Config.PETTY_CASH.MAX_ATTACHMENTS_PER_ENTRY` (default 5) per entry.
+
+#### 3.4.17d `PettyCashReconciliations` (Phase 2d)
+
+Periodic sign-off comparing the ledger balance to the physical count.
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `PCR_*` |
+| reconciliationNumber | string | UNIQUE, `PCR-YYYY-NN` |
+| fundId | string | FK → PettyCashFunds.id |
+| periodStart | date | required |
+| periodEnd | date | required, ≥ periodStart |
+| openingBalance | number | fund balance at periodStart (from ledger replay) |
+| ledgerBalance | number | opening + sum of Posted entries in period |
+| physicalBalance | number | actual counted cash at periodEnd |
+| variance | number | physicalBalance − ledgerBalance |
+| varianceReason | text | required when `variance ≠ 0` (5..500 chars) |
+| status | enum | Draft / Submitted / Approved / Rejected |
+| submittedAt / submittedBy | | first Submit metadata |
+| approvedAt / approvedBy | | Finance approval; also generates an Adjustment entry when variance ≠ 0 |
+| rejectedAt / rejectedBy / rejectReason | | rejection metadata |
+| audit fields | | |
+
+**State transitions**:
+```
+Draft → Submitted → Approved  (Finance) → writes fund.lastReconciledAt
+                └──▶ Rejected                └── if variance ≠ 0 → auto-post Adjustment entry
+```
+
+- `Config.PETTY_CASH.VARIANCE_TOLERANCE` (default IDR 5K) — variance within tolerance can be approved without an adjustment.
+- `Config.PETTY_CASH.RECON_OVERDUE_DAYS` (default 30) — daily sweep raises `PETTY_CASH_RECON_OVERDUE` when a fund has no Approved recon within the window.
+
 #### 3.4.18 `Notifications`
 | Column | Type | Constraint |
 |---|---|---|
 | id | string | PK, `NTF_*` |
 | userId | string | FK → Users.id (recipient) |
-| category | enum | Assignment, Approval, Milestone, Budget, CashAdvance, Issue, System |
+| category | enum | Assignment, Approval, Milestone, Budget, CashAdvance, Issue, PettyCash, System |
 | title | string | |
 | body | text | |
 | link | string | in-app deep link |
@@ -436,10 +554,14 @@ Clients ──(1..N)── Projects ──(1..N)── ProjectMilestones ──(
                           ──(1..N)── CashAdvances ──(N..1)── BudgetDetails
                                                  ──(0..1)── Expenses (linked overspend reimbursement)
                                                  ──(1..N)── CashAdvanceAttachments
+                          ──(0..N)── PettyCashFunds (Phase 2d) ──(1..N)── PettyCashEntries ──(1..N)── PettyCashAttachments
+                                                                              ──(N..1)── BudgetDetails (project-linked Spend)
+                                                              ──(1..N)── PettyCashReconciliations
 
 Users ──(1..N)── Notifications
 Users ──(1..N)── AuditLogs
 Users ──(1..N)── ProjectIssues (reporter / assignee / escalatedTo)
+Users ──(1..N)── PettyCashFunds (custodian)
 ```
 
 ### 4.2 Cardinality Summary
@@ -460,6 +582,12 @@ Users ──(1..N)── ProjectIssues (reporter / assignee / escalatedTo)
 | Milestone ↔ ProjectIssue | 0:N | optional linkage; issue can flag milestone risk |
 | ProjectIssue ↔ IssueAttachment | 1:N | evidence uploads (screenshots, logs, PDFs) |
 | User ↔ ProjectIssue | 1:N | reporter, assignee, escalatedTo are FK → Users |
+| Project ↔ PettyCashFund | 0:N | 0..N project-scoped funds; nullable projectId → org-wide (Phase 2d) |
+| User ↔ PettyCashFund | 1:N | custodian FK (Phase 2d) |
+| PettyCashFund ↔ PettyCashEntry | 1:N | ledger of spend/replenishment/adjustments |
+| PettyCashEntry ↔ PettyCashAttachment | 1:N | receipts (required for Spend > threshold) |
+| PettyCashFund ↔ PettyCashReconciliation | 1:N | one per period, sign-off on physical count |
+| BudgetDetail ↔ PettyCashEntry | 1:N | project-linked Spend realizes on Post |
 | User ↔ Notification | 1:N | |
 | User ↔ AuditLog | 1:N | |
 

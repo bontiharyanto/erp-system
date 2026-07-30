@@ -1366,6 +1366,273 @@ const SeedDemoData = (function () {
     console.log('Issues inserted=' + inserted + ' skipped=' + skipped + ' pre-escalated=' + escalated);
   }
 
+  // ---------- Petty Cash (Phase 2d) ----------
+  //
+  // Seeds two funds — a project-linked one (Sinar Jaya HQ Tower site petty
+  // cash) and an org-wide HQ float — populates each with a mix of Spend,
+  // Replenishment, and Draft entries across statuses so custodians +
+  // Finance see representative rows on first login. Also seeds one
+  // completed monthly reconciliation to prime the Recon tab.
+  //
+  // Idempotent: matches by fund name + entry description.
+
+  const PC_FUNDS = [
+    { name: 'Sinar Jaya Site Petty Cash',
+      projectName: 'Sinar Jaya HQ Tower',
+      custodianEmail: 'fajar.nugroho@acme.example',   // Supervisor
+      openingBalance: 5000000,
+      replenishThreshold: 1500000,
+      notes: 'Held on-site by the shift supervisor. Small logistics + safety spend.' },
+    { name: 'HQ Office Petty Cash',
+      projectName: null,
+      custodianEmail: 'gita.rahayu@acme.example',     // Employee at HQ
+      openingBalance: 3000000,
+      replenishThreshold: 1000000,
+      notes: 'Front-desk cash box for office consumables, courier, and taxis.' },
+  ];
+
+  const PC_ENTRIES = [
+    // Sinar Jaya Site (custodian: Fajar)
+    { fundName: 'Sinar Jaya Site Petty Cash',
+      type: 'Spend', amount: 350000, daysAgo: 25, status: 'Posted',
+      description: 'Safety helmets (3 units) for new hires',
+      vendor: 'PT Safety Prima',
+      submitterEmail: 'fajar.nugroho@acme.example' },
+    { fundName: 'Sinar Jaya Site Petty Cash',
+      type: 'Spend', amount: 180000, daysAgo: 22, status: 'Posted',
+      description: 'Site drinking water 4x jerrycan',
+      vendor: 'Aqua Depot',
+      submitterEmail: 'fajar.nugroho@acme.example' },
+    { fundName: 'Sinar Jaya Site Petty Cash',
+      type: 'Spend', amount: 780000, daysAgo: 18, status: 'Posted',
+      description: 'Emergency repair — concrete mixer belt replacement',
+      vendor: 'Bengkel Sentosa',
+      submitterEmail: 'fajar.nugroho@acme.example' },
+    { fundName: 'Sinar Jaya Site Petty Cash',
+      type: 'Replenishment', amount: 2000000, daysAgo: 15, status: 'Posted',
+      description: 'Weekly top-up from Finance',
+      submitterEmail: 'eka.pratiwi@acme.example' },
+    { fundName: 'Sinar Jaya Site Petty Cash',
+      type: 'Spend', amount: 420000, daysAgo: 10, status: 'Posted',
+      description: 'Print outs and photocopies for permit filing',
+      vendor: 'Kopi Toko',
+      submitterEmail: 'fajar.nugroho@acme.example' },
+    { fundName: 'Sinar Jaya Site Petty Cash',
+      type: 'Spend', amount: 950000, daysAgo: 5, status: 'Submitted',
+      description: 'Ojek + parking for weekend material inspections',
+      submitterEmail: 'fajar.nugroho@acme.example' },
+    { fundName: 'Sinar Jaya Site Petty Cash',
+      type: 'Spend', amount: 250000, daysAgo: 3, status: 'Approved',
+      description: 'Weekend snacks for overtime crew',
+      vendor: 'Warung Ibu Sri',
+      submitterEmail: 'fajar.nugroho@acme.example' },
+    { fundName: 'Sinar Jaya Site Petty Cash',
+      type: 'Spend', amount: 180000, daysAgo: 1, status: 'Draft',
+      description: 'Reflective vests (2 units) — still awaiting receipt',
+      submitterEmail: 'fajar.nugroho@acme.example' },
+    // HQ Office (custodian: Gita)
+    { fundName: 'HQ Office Petty Cash',
+      type: 'Spend', amount: 145000, daysAgo: 20, status: 'Posted',
+      description: 'Coffee + tea supplies for pantry',
+      vendor: 'Superindo',
+      submitterEmail: 'gita.rahayu@acme.example' },
+    { fundName: 'HQ Office Petty Cash',
+      type: 'Spend', amount: 90000, daysAgo: 18, status: 'Posted',
+      description: 'Courier — sending contracts to client',
+      vendor: 'JNE Express',
+      submitterEmail: 'gita.rahayu@acme.example' },
+    { fundName: 'HQ Office Petty Cash',
+      type: 'Spend', amount: 210000, daysAgo: 12, status: 'Posted',
+      description: 'Taxi refunds — 3 client meetings this month',
+      submitterEmail: 'gita.rahayu@acme.example' },
+    { fundName: 'HQ Office Petty Cash',
+      type: 'Spend', amount: 78000, daysAgo: 9, status: 'Posted',
+      description: 'Whiteboard markers + sticky notes',
+      vendor: 'ATK Sinar',
+      submitterEmail: 'gita.rahayu@acme.example' },
+    { fundName: 'HQ Office Petty Cash',
+      type: 'Spend', amount: 320000, daysAgo: 6, status: 'Posted',
+      description: 'Client visit refreshments',
+      vendor: 'Cafe Kopi',
+      submitterEmail: 'gita.rahayu@acme.example' },
+    { fundName: 'HQ Office Petty Cash',
+      type: 'Spend', amount: 130000, daysAgo: 4, status: 'Submitted',
+      description: 'Batteries for wireless keyboards + mouse (5 sets)',
+      vendor: 'Ace Hardware',
+      submitterEmail: 'gita.rahayu@acme.example' },
+    { fundName: 'HQ Office Petty Cash',
+      type: 'Spend', amount: 60000, daysAgo: 2, status: 'Rejected',
+      description: 'Personal snack — rejected during Finance review',
+      rejectReason: 'Not a business expense — personal snack not reimbursable via petty cash.',
+      submitterEmail: 'gita.rahayu@acme.example' },
+  ];
+
+  const PC_RECONS = [
+    { fundName: 'Sinar Jaya Site Petty Cash',
+      periodDaysAgo: [30, 1],
+      physicalDelta: 0,
+      status: 'Approved',
+      submitterEmail: 'fajar.nugroho@acme.example' },
+  ];
+
+  function seedPettyCash() {
+    console.log('--- Seeding petty cash ---');
+    try {
+      OnInstall.migratePettyCash();
+    } catch (e) {
+      console.warn('PettyCash migration failed: ' + String(e && e.message || e));
+    }
+
+    let insertedFunds = 0, skippedFunds = 0, insertedEntries = 0, skippedEntries = 0, insertedRecons = 0;
+
+    LockHelper.withLock(function () {
+      // --- Funds ---
+      const fundIdByName = {};
+      PC_FUNDS.forEach(function (spec) {
+        const dupe = PettyCashFundRepository.findAll().find(function (f) {
+          return String(f.name || '').toLowerCase() === String(spec.name || '').toLowerCase();
+        });
+        if (dupe) { fundIdByName[spec.name] = dupe.id; skippedFunds++; return; }
+
+        const custodian = UserRepository.findByEmail(spec.custodianEmail);
+        if (!custodian) {
+          console.warn('Skipping fund ' + spec.name + ' — custodian ' + spec.custodianEmail + ' not found.');
+          return;
+        }
+        const project = spec.projectName
+          ? ProjectRepository.findAll().find(function (p) { return p.name === spec.projectName; })
+          : null;
+
+        const fundNumber = IdGenerator.nextSequential('PETTY_CASH_FUND', 'PCF-{year}-{seq:3}');
+        const now = DateUtil.nowIso();
+        const rec = PettyCashFundRepository.insert({
+          fundNumber: fundNumber,
+          name: spec.name,
+          custodianUserId: custodian.id,
+          projectId: project ? project.id : '',
+          openingBalance: spec.openingBalance,
+          currentBalance: spec.openingBalance,
+          replenishThreshold: spec.replenishThreshold,
+          currency: 'IDR',
+          status: PETTY_CASH_FUND_STATUS.ACTIVE,
+          openedAt: now,
+          openedBy: 'system',
+          notes: spec.notes || '',
+        }, SYSTEM_CTX);
+        fundIdByName[spec.name] = rec.id;
+        insertedFunds++;
+      });
+
+      // --- Entries ---
+      // Sort by daysAgo desc so Posted ledger balances build in chronological order.
+      const entriesSorted = PC_ENTRIES.slice().sort(function (a, b) { return b.daysAgo - a.daysAgo; });
+      entriesSorted.forEach(function (spec) {
+        const fundId = fundIdByName[spec.fundName];
+        if (!fundId) { skippedEntries++; return; }
+
+        const dupe = PettyCashEntryRepository.findByFund(fundId).find(function (e) {
+          return String(e.description || '').toLowerCase() === String(spec.description || '').toLowerCase();
+        });
+        if (dupe) { skippedEntries++; return; }
+
+        const submitter = spec.submitterEmail ? UserRepository.findByEmail(spec.submitterEmail) : null;
+        const submitterId = submitter ? submitter.id : 'system';
+
+        const entryDate = new Date(Date.now() - spec.daysAgo * 86400 * 1000).toISOString().slice(0, 10);
+        const sign = spec.type === PETTY_CASH_ENTRY_TYPE.SPEND ? -1 : 1;
+        const signedAmount = sign * Math.abs(spec.amount);
+
+        const entryNumber = IdGenerator.nextSequential('PETTY_CASH_ENTRY', 'PCE-{year}-{seq:4}');
+        const now = DateUtil.nowIso();
+        const base = {
+          entryNumber: entryNumber,
+          fundId: fundId,
+          type: spec.type,
+          status: spec.status,
+          amount: Math.abs(spec.amount),
+          amountSigned: signedAmount,
+          currency: 'IDR',
+          entryDate: entryDate,
+          description: spec.description,
+          vendor: spec.vendor || '',
+          submittedBy: submitterId,
+          submittedAt: now,
+          notes: '',
+        };
+        if (spec.status === PETTY_CASH_ENTRY_STATUS.APPROVED ||
+            spec.status === PETTY_CASH_ENTRY_STATUS.POSTED) {
+          base.approvedAt = now;
+          base.approvedBy = submitterId;
+        }
+        if (spec.status === PETTY_CASH_ENTRY_STATUS.REJECTED) {
+          base.rejectedAt = now;
+          base.rejectedBy = submitterId;
+          base.rejectReason = spec.rejectReason || 'Not a business expense.';
+        }
+        if (spec.status === PETTY_CASH_ENTRY_STATUS.POSTED) {
+          base.postedAt = now;
+          base.postedBy = submitterId;
+          // Move the fund balance; keep balanceAfter aligned.
+          const adjusted = PettyCashFundRepository.adjustBalance(fundId, signedAmount, SYSTEM_CTX);
+          base.balanceAfter = adjusted.newBalance;
+        }
+
+        PettyCashEntryRepository.insert(base, SYSTEM_CTX);
+        insertedEntries++;
+      });
+
+      // --- Reconciliations ---
+      PC_RECONS.forEach(function (spec) {
+        const fundId = fundIdByName[spec.fundName];
+        if (!fundId) return;
+        const dupeExists = PettyCashReconciliationRepository.findByFund(fundId).length > 0;
+        if (dupeExists) return;
+
+        const fund = PettyCashFundRepository.findById(fundId);
+        const periodStart = new Date(Date.now() - spec.periodDaysAgo[0] * 86400 * 1000).toISOString().slice(0, 10);
+        const periodEnd = new Date(Date.now() - spec.periodDaysAgo[1] * 86400 * 1000).toISOString().slice(0, 10);
+
+        // Recompute ledger up to periodEnd.
+        const entries = PettyCashEntryRepository.findByFund(fundId);
+        let ledger = Number(fund.openingBalance) || 0;
+        entries.forEach(function (e) {
+          if (e.status !== PETTY_CASH_ENTRY_STATUS.POSTED) return;
+          if (String(e.entryDate || '') > periodEnd) return;
+          ledger += Number(e.amountSigned) || 0;
+        });
+        const physical = ledger + (spec.physicalDelta || 0);
+        const variance = physical - ledger;
+
+        const submitter = spec.submitterEmail ? UserRepository.findByEmail(spec.submitterEmail) : null;
+        const submitterId = submitter ? submitter.id : 'system';
+        const reconNumber = IdGenerator.nextSequential('PETTY_CASH_RECON', 'PCR-{year}-{seq:2}');
+        const now = DateUtil.nowIso();
+        PettyCashReconciliationRepository.insert({
+          reconciliationNumber: reconNumber,
+          fundId: fundId,
+          periodStart: periodStart,
+          periodEnd: periodEnd,
+          openingBalance: Number(fund.openingBalance) || 0,
+          ledgerBalance: ledger,
+          physicalBalance: physical,
+          variance: variance,
+          varianceReason: variance === 0 ? '' : 'Rounding on till.',
+          status: spec.status || PETTY_CASH_RECON_STATUS.APPROVED,
+          submittedAt: now,
+          submittedBy: submitterId,
+          approvedAt: now,
+          approvedBy: submitterId,
+        }, SYSTEM_CTX);
+        PettyCashFundRepository.update(fundId, { lastReconciledAt: now }, SYSTEM_CTX);
+        insertedRecons++;
+      });
+    });
+
+    console.log('PettyCash funds=' + insertedFunds + ' (skipped ' + skippedFunds + ')' +
+      ' entries=' + insertedEntries + ' (skipped ' + skippedEntries + ')' +
+      ' recons=' + insertedRecons);
+  }
+
   // ---------- Demo login accounts ----------
   //
   // Creates one User row per role code so you can log in as each
@@ -1586,6 +1853,7 @@ const SeedDemoData = (function () {
     seedExpenses();
     seedCashAdvances();
     seedIssues();
+    seedPettyCash();
     seedDemoUsers();
     seedNotifications();
     console.log('==========================================================');
@@ -1604,6 +1872,7 @@ const SeedDemoData = (function () {
     seedExpenses: seedExpenses,
     seedCashAdvances: seedCashAdvances,
     seedIssues: seedIssues,
+    seedPettyCash: seedPettyCash,
     seedDemoUsers: seedDemoUsers,
     seedNotifications: seedNotifications,
     seedAll: seedAll,
@@ -1648,6 +1917,10 @@ function seedDemoCashAdvances() {
 
 function seedDemoIssues() {
   return SeedDemoData.seedIssues();
+}
+
+function seedDemoPettyCash() {
+  return SeedDemoData.seedPettyCash();
 }
 
 function seedDemoUsers() {

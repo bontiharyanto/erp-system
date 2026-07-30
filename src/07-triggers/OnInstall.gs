@@ -145,6 +145,60 @@ const OnInstall = (function () {
       'uploadedBy', 'uploadedAt',
     ],
 
+    // Phase 2d — Petty cash (custodian-held floats + entries + monthly recon).
+    // See PettyCashService for the state machine and MA realization pipeline.
+    [SHEETS.PETTY_CASH_FUNDS]: [
+      'id', 'fundNumber',
+      'name',
+      'custodianUserId',
+      'departmentId', 'projectId',
+      'openingBalance', 'currentBalance',
+      'replenishThreshold',
+      'currency',
+      'status',
+      'openedAt', 'openedBy',
+      'suspendedAt', 'suspendedBy', 'suspendReason',
+      'closedAt', 'closedBy', 'closeReason',
+      'lastReconciledAt',
+      'notes',
+    ],
+    [SHEETS.PETTY_CASH_ENTRIES]: [
+      'id', 'entryNumber',
+      'fundId',
+      'type', 'status',
+      'amount', 'amountSigned', 'currency',
+      'entryDate',
+      'description',
+      'categoryId',
+      'projectId', 'budgetId', 'budgetDetailId', 'maCode',
+      'vendor',
+      'submittedBy', 'submittedAt',
+      'approvedBy', 'approvedAt',
+      'rejectedBy', 'rejectedAt', 'rejectReason',
+      'postedBy', 'postedAt',
+      'balanceAfter',
+      'sourceExpenseId',
+      'reconciliationId',
+      'notes',
+    ],
+    [SHEETS.PETTY_CASH_ATTACHMENTS]: [
+      'id', 'entryId',
+      'driveFileId', 'filename', 'mimeType', 'sizeBytes', 'thumbnailUrl',
+      'uploadedBy', 'uploadedAt',
+    ],
+    [SHEETS.PETTY_CASH_RECONS]: [
+      'id', 'reconciliationNumber',
+      'fundId',
+      'periodStart', 'periodEnd',
+      'openingBalance', 'ledgerBalance', 'physicalBalance', 'variance',
+      'varianceReason',
+      'status',
+      'submittedBy', 'submittedAt',
+      'approvedBy', 'approvedAt',
+      'adjustmentEntryId',
+      'notes',
+    ],
+
     [SHEETS.NOTIFICATIONS]: [
       'id', 'userId', 'category', 'type',
       'title', 'body', 'link',
@@ -1147,6 +1201,43 @@ const OnInstall = (function () {
     return result;
   }
 
+  // -------------------------------------------------------------------------
+  // migratePettyCash — Phase 2d retrofit
+  //
+  // Creates the four petty-cash sheets (funds, entries, attachments, recons)
+  // on workspaces that pre-date Phase 2d. Idempotent — safe to run repeatedly.
+  //
+  // No row-level data touched. Because the module is green-field, there is
+  // no legacy schema to reconcile — just make sure the sheets and headers
+  // exist so PettyCashRepository stops throwing "sheet not found".
+  // -------------------------------------------------------------------------
+  function migratePettyCash() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.PETTY_CASH_FUNDS, SCHEMA[SHEETS.PETTY_CASH_FUNDS], result);
+    _ensureSheet(ss, SHEETS.PETTY_CASH_ENTRIES, SCHEMA[SHEETS.PETTY_CASH_ENTRIES], result);
+    _ensureSheet(ss, SHEETS.PETTY_CASH_ATTACHMENTS, SCHEMA[SHEETS.PETTY_CASH_ATTACHMENTS], result);
+    _ensureSheet(ss, SHEETS.PETTY_CASH_RECONS, SCHEMA[SHEETS.PETTY_CASH_RECONS], result);
+
+    // Belt-and-braces: backfill columns on workspaces where the sheet
+    // already existed with an earlier column set.
+    _ensureColumns(ss, SHEETS.PETTY_CASH_FUNDS, SCHEMA[SHEETS.PETTY_CASH_FUNDS], result);
+    _ensureColumns(ss, SHEETS.PETTY_CASH_ENTRIES, SCHEMA[SHEETS.PETTY_CASH_ENTRIES], result);
+    _ensureColumns(ss, SHEETS.PETTY_CASH_ATTACHMENTS, SCHEMA[SHEETS.PETTY_CASH_ATTACHMENTS], result);
+    _ensureColumns(ss, SHEETS.PETTY_CASH_RECONS, SCHEMA[SHEETS.PETTY_CASH_RECONS], result);
+
+    console.log('PettyCash migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
   return {
     setupSpreadsheet: setupSpreadsheet,
     setupDriveRoot: setupDriveRoot,
@@ -1164,6 +1255,7 @@ const OnInstall = (function () {
     migrateNotifications: migrateNotifications,
     migrateCashAdvance: migrateCashAdvance,
     migrateProjectIssues: migrateProjectIssues,
+    migratePettyCash: migratePettyCash,
     installNotificationTriggers: installNotificationTriggers,
     uninstallNotificationTriggers: uninstallNotificationTriggers,
     installBackupTrigger: installBackupTrigger,
@@ -1251,6 +1343,10 @@ function migrateCashAdvance() {
 
 function migrateProjectIssues() {
   return OnInstall.migrateProjectIssues();
+}
+
+function migratePettyCash() {
+  return OnInstall.migratePettyCash();
 }
 
 function installBackupTrigger() {

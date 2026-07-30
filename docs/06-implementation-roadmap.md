@@ -703,15 +703,32 @@ Deliverables:
 - **Migration**: `migrateProjectIssues()` idempotently creates `IssueAttachments` and backfills every new Phase-2c column onto pre-existing `ProjectIssues` sheets.
 - **Seed data**: 8 sample issues across every status (Open unassigned Critical / Open assigned SLA-close / InProgress / Resolved / Closed / pre-escalated Critical / milestone-linked change request / Risk category) so dashboards and filters have realistic content out of the box.
 
-##### 12.10.d Remaining Phase 2 features (one PR each)
+##### 12.10.d Phase 2d — Petty Cash workflow ✅ DONE
 
-1. **Phase 2d — Petty Cash** formal workflow (separate from Expense + Cash Advance)
-2. **Phase 2e — Budget Request** formal workflow
-3. **Phase 2f — Reports export** (PDF via HtmlService → Blob, XLSX via Sheets copy)
-4. **Phase 2g — Advanced Filter builder**
-5. **Phase 2h — Bulk import CSV**
-6. **Phase 2i — Google Calendar sync** for milestones
-7. **Phase 2j — Dark mode**
+Deliverables:
+- **PettyCash domain**: four new sheets — `PettyCashFunds`, `PettyCashEntries`, `PettyCashAttachments`, `PettyCashReconciliations`. Funds carry a live `currentBalance` maintained atomically by the service (never written by callers directly); entries are the ledger; attachments are Drive-backed receipts; reconciliations are periodic sign-offs.
+- **State machines** (owned by `PettyCashService`):
+  - Fund: `Active ↔ Suspended → Closed` (Close requires balance = 0).
+  - Entry: `Draft → Submitted → Approved → Posted` (+ `Rejected`); Submit auto-approves under `Config.APPROVAL.PETTY_CASH_APPROVAL_THRESHOLD` (default IDR 500K); Post is irreversible and only reversible via Adjustment.
+  - Reconciliation: `Draft → Submitted → Approved` (+ `Rejected`); auto-generates an Adjustment entry on Approve when `|variance| > Config.PETTY_CASH.VARIANCE_TOLERANCE`.
+- **Guardrails**: `Config.PETTY_CASH.MAX_SPEND_AMOUNT` (default IDR 5M) hard cap; `RECEIPT_REQUIRED_ABOVE` (default IDR 100K) gates Submit on ≥ 1 attachment; MIME allow-list + size cap + 5 attachments per entry.
+- **Budget realization**: Spend on a project-linked fund realizes against the target `BudgetDetails` line on Post — same accounting flow used by Expense so dashboards stay coherent.
+- **Notifications**: 8 new event types (entry submitted / approved / rejected / posted, replenishment needed low balance, recon submitted / approved / overdue) fanning out via `NotificationService` and honouring per-user preferences.
+- **Reminders**: `ReminderService.runDailyReminders()` now sweeps two new signals — funds below `replenishThreshold` (`PETTY_CASH_REPLENISH_NEEDED` to custodian + Finance) and funds without an Approved recon within `Config.PETTY_CASH.RECON_OVERDUE_DAYS` (default 30) days (`PETTY_CASH_RECON_OVERDUE`).
+- **Dashboards**: Director gets "Petty cash on hand" total; Finance gets "Petty cash to action" (pending approval + pending post) KPI, "Funds below threshold" table, and a full funds table; Employee (custodian) gets "Petty cash I hold" KPI + funds I hold table.
+- **UI**: full list + detail views (`#/petty-cash` and `#/petty-cash/:fundId`) with Funds / Entries tabs, filters (status, type, mine, date range), Open Fund / New Entry / Reject Entry / Reconcile Fund modals, ledger view with balance-after column, receipt gallery, and reconciliation history.
+- **RBAC**: `pettyCash` resource added to `PERMISSION_MATRIX` across all six roles with granular actions (`read`, `create`, `update`, `delete`, `approve`, `post`, `reconcile`, `fund.open`, `fund.close`, `fund.suspend`) and appropriate scopes (`own`, `team`, `all`).
+- **Migration**: `migratePettyCash()` idempotently creates the four new sheets and ensures every column exists on pre-existing workspaces.
+- **Seed data**: 2 sample funds (one project-linked site fund, one HQ office fund) + 15 entries spread across Draft / Submitted / Approved / Rejected / Posted for both types and both funds + 1 completed monthly reconciliation on the site fund so every dashboard card, filter, and role view has realistic content out of the box.
+
+##### 12.10.e Remaining Phase 2 features (one PR each)
+
+1. **Phase 2e — Budget Request** formal workflow
+2. **Phase 2f — Reports export** (PDF via HtmlService → Blob, XLSX via Sheets copy)
+3. **Phase 2g — Advanced Filter builder**
+4. **Phase 2h — Bulk import CSV**
+5. **Phase 2i — Google Calendar sync** for milestones
+6. **Phase 2j — Dark mode**
 
 ### 12.11 Phase 3 — Future (On Demand)
 
