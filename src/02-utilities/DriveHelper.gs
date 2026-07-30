@@ -165,6 +165,72 @@ const DriveHelper = (function () {
   }
 
   /**
+   * Bulk-import per-job error report folder (Phase 2h).
+   * Lives at `<DRIVE_ROOT>/imports/<YYYY-MM>/`. Empty on a fresh workspace;
+   * populated by `ImportService.run()` when a job has any error rows.
+   * `runDailyBackup()` reaps files older than `Config.IMPORT.RETENTION_DAYS`.
+   */
+  function ensureImportsFolder() {
+    const root = getDriveRoot();
+    const folderName = (Config.IMPORT && Config.IMPORT.DRIVE_FOLDER_NAME) || 'imports';
+    return getOrCreateChild(root, folderName);
+  }
+
+  function ensureImportsMonthFolder(date) {
+    const d = date instanceof Date ? date : new Date();
+    const yyyy = d.getFullYear();
+    const mm = ('0' + (d.getMonth() + 1)).slice(-2);
+    const parent = ensureImportsFolder();
+    return getOrCreateChild(parent, yyyy + '-' + mm);
+  }
+
+  /**
+   * Save a plain-text file (used for CSV error reports) into a specific
+   * Drive folder. Sharing follows the same "anyone with the link" pattern
+   * as receipt uploads so links pasted into the UI just work.
+   */
+  function saveTextFile(folder, filename, text, mimeType) {
+    if (!folder) throw new Error('Drive folder is required for saveTextFile.');
+    const blob = Utilities.newBlob(text || '', mimeType || 'text/csv', filename || 'file.csv');
+    const file = folder.createFile(blob);
+    try {
+      file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    } catch (_e) { /* domain policy may forbid; ignore */ }
+    return { fileId: file.getId(), url: file.getUrl(), filename: file.getName() };
+  }
+
+  /**
+   * Sweep import error reports older than `Config.IMPORT.RETENTION_DAYS`.
+   * Called by `BackupService.runDailyBackup()` alongside the report
+   * exports sweep.
+   */
+  function sweepImportExports() {
+    let scanned = 0;
+    let trashed = 0;
+    try {
+      const days = (Config.IMPORT && Config.IMPORT.RETENTION_DAYS) || 30;
+      if (!days || days <= 0) return { trashed: 0, scanned: 0 };
+      const cutoff = Date.now() - days * 86400000;
+      const root = ensureImportsFolder();
+      const folders = root.getFolders();
+      while (folders.hasNext()) {
+        const month = folders.next();
+        const files = month.getFiles();
+        while (files.hasNext()) {
+          scanned++;
+          const f = files.next();
+          if (f.getLastUpdated().getTime() < cutoff) {
+            try { f.setTrashed(true); trashed++; } catch (_e) { /* skip */ }
+          }
+        }
+      }
+    } catch (e) {
+      Log && Log.warn && Log.warn('import.sweepImportExports.failed', { error: String(e) });
+    }
+    return { trashed: trashed, scanned: scanned };
+  }
+
+  /**
    * Create a temp Spreadsheet used as the intermediate rendering surface
    * for PDF/XLSX exports. Lives under the `reports/_tmp` folder and is
    * expected to be trashed by the caller after export.
@@ -352,6 +418,10 @@ const DriveHelper = (function () {
     saveReportBlob: saveReportBlob,
     sweepReportTemp: sweepReportTemp,
     sweepReportExports: sweepReportExports,
+    ensureImportsFolder: ensureImportsFolder,
+    ensureImportsMonthFolder: ensureImportsMonthFolder,
+    saveTextFile: saveTextFile,
+    sweepImportExports: sweepImportExports,
     uploadBase64: uploadBase64,
     trashFile: trashFile,
     getFile: getFile,

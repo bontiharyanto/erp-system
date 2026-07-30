@@ -316,6 +316,37 @@ const Config = Object.freeze({
     NAME_PREFIX: 'ERP DB backup',
   },
 
+  /**
+   * Bulk import CSV (Phase 2h).
+   *
+   * `MAX_ROWS_PER_FILE` caps a single upload so a run stays comfortably
+   * inside the 6-minute execution deadline — each row calls the target
+   * service's create/upsert path (validation + audit + notifications
+   * intact), so headroom is important. 500 is generous for master data,
+   * conservative for transactional rows.
+   *
+   * `MAX_FILE_SIZE_BYTES` caps the base64 payload the client can POST.
+   * At 5 MB pre-base64, a typical CSV comfortably holds ~30–40 kB of
+   * text, or ~1000 rows of 40-char cells.
+   *
+   * `MAX_ERRORS_TO_REPORT` limits the size of the errors preview kept
+   * in memory during dry-run. The full errors CSV written to Drive on
+   * an actual run is uncapped.
+   *
+   * `DRIVE_FOLDER_NAME` is where per-job error reports and stale CSV
+   * uploads land under DRIVE_ROOT_FOLDER_ID.
+   *
+   * `RETENTION_DAYS` — nightly `runDailyBackup()` trashes error reports
+   * older than this window. Set to 0 to keep forever.
+   */
+  IMPORT: {
+    MAX_ROWS_PER_FILE: 500,
+    MAX_FILE_SIZE_BYTES: 5 * 1024 * 1024,
+    MAX_ERRORS_TO_REPORT: 100,
+    DRIVE_FOLDER_NAME: 'imports',
+    RETENTION_DAYS: 30,
+  },
+
   /** Audit log retention (days). Set to 0 for indefinite. */
   AUDIT_LOG_RETENTION_DAYS: 0,
 
@@ -343,6 +374,7 @@ const Config = Object.freeze({
     BUDGET_REQUEST: true, // Phase 2e
     REPORT_EXPORT: true, // Phase 2f
     ADVANCED_FILTER: true, // Phase 2g
+    BULK_IMPORT: true, // Phase 2h
     DARK_MODE: false, // Phase 2
   },
 

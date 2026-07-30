@@ -663,6 +663,94 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 
 ---
 
+## 7H. Bulk import CSV (Phase 2h)
+
+### 7H.1 Sidebar + catalogue
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7H.1.1 | Login as Admin → sidebar shows "Bulk import" | Present between Reports and Settings |
+| 7H.1.2 | Login as OM → sidebar shows "Bulk import" | Present; catalogue offers Employees, Clients, Projects, Petty Cash |
+| 7H.1.3 | Login as Finance → sidebar shows "Bulk import" | Present; catalogue offers Budget, Expenses, Petty Cash |
+| 7H.1.4 | Login as PM → sidebar shows "Bulk import" | Present; catalogue offers Projects only |
+| 7H.1.5 | Login as Supervisor / Employee → sidebar entry visible if feature flag on | Catalogue empty ("Not available for your role"); history strip empty |
+| 7H.1.6 | `Config.FEATURES.BULK_IMPORT = false` | Sidebar entry hidden for every role |
+
+### 7H.2 Template download + column reference
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7H.2.1 | Pick a resource → column reference table shows every column | Type badges for `string`/`email`/`ref`/etc.; required chips visible |
+| 7H.2.2 | Click "Download template" | Browser downloads `<resource>-template.csv`; headers row + one example row present |
+| 7H.2.3 | Notes panel renders resource-specific caveats | e.g. Budget: "Whole grid is replaced"; Expense: "Requester is set to importer" |
+| 7H.2.4 | Switch resource → column reference + notes update; upload state resets | Correct |
+
+### 7H.3 Dry-run preview
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7H.3.1 | Upload a valid CSV → click "Dry-run preview" | Preview panel shows Total / OK / Errors stats + "No row-level errors" success alert |
+| 7H.3.2 | Upload a CSV with 3 bad rows (bad email, unknown code, missing required) | Preview shows OK count + Errors table with row/stage/column/message |
+| 7H.3.3 | Dry-run writes a `DryRun` history row | Recent imports strip shows a new row with status badge `DryRun` |
+| 7H.3.4 | Dry-run does not create any target rows | Employees/Clients/etc. count unchanged in respective list views |
+| 7H.3.5 | Preview clamps at `Config.IMPORT.MAX_ERRORS_TO_REPORT` (default 100) | Preview shows first 100 errors; message hints to open Drive errors CSV for the rest (after real run) |
+
+### 7H.4 Run import
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7H.4.1 | Click "Run import" → confirm dialog → confirm | Status transitions Running → Completed |
+| 7H.4.2 | Successful all-rows import | Toast: "Import complete: N rows"; target list view shows the new rows |
+| 7H.4.3 | Partially-successful import | Toast: warning "N rows failed — download errors CSV"; status = `CompletedWithErrors`; errors CSV link appears in history strip |
+| 7H.4.4 | Entirely-failed import (e.g. wrong header names) | Status = `Failed`; toast: danger "Import failed — no rows saved" |
+| 7H.4.5 | Cancel confirm dialog | No RPC call fired; buttons re-enabled |
+| 7H.4.6 | Import 501 rows (over `MAX_ROWS_PER_FILE`) | Rejected before writing any row; error surfaces via alert |
+| 7H.4.7 | Import a > 5 MB file | Rejected client-side (label reason) OR server-side ValidationError |
+
+### 7H.5 Per-resource wiring
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7H.5.1 | Import 3 employees with valid department + position codes | Rows created; Employee list reflects them; auto `employeeNumber` assigned; Drive folder auto-created per employee |
+| 7H.5.2 | Import 2 clients | Rows created; Client list reflects them; auto `clientCode` assigned |
+| 7H.5.3 | Import 2 projects with a valid `clientCode` + `managerNumber` | Rows created; auto `projectNumber` assigned; Drive folder auto-created |
+| 7H.5.4 | Import a budget grid (5 line items on same project+FY) | New Draft budget created OR existing Draft/Revised budget replaced with the grid; MA codes auto-assigned |
+| 7H.5.5 | Import a budget grid onto an Approved budget | Fails per row with `INVALID_STATE_TRANSITION` — service refuses; user gets errors CSV |
+| 7H.5.6 | Import 3 expenses (Draft) matching (project, fiscalYear, maCode) | Rows created in Draft; requester = importer; MA line's realized total unchanged (only Paid moves realized) |
+| 7H.5.7 | Import 3 expenses with an unknown MA code | Fails per row: "No BudgetDetail found for project X + fiscal year Y + MA code Z"; errors CSV lists them |
+| 7H.5.8 | Import petty cash entries against an Active fund | Rows created in Draft; balance NOT moved until Post |
+| 7H.5.9 | Import petty cash entries against a Closed fund | Fails per row: fund state check refuses |
+| 7H.5.10 | Import petty cash entries with partial triad (projectNumber only) | Fails per row: "Budget triad is all-or-nothing" |
+
+### 7H.6 Errors CSV + history strip
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7H.6.1 | Any failing import writes `<resource>-errors-<jobId>.csv` to `<DRIVE_ROOT>/imports/<YYYY-MM>/` | File present, "Anyone with link" sharing (or private if domain policy forbids) |
+| 7H.6.2 | Errors CSV row shape: original columns + `__rowNumber` + `__stage` + `__errors` | Confirmed |
+| 7H.6.3 | Click "Open in Drive" from history strip | Opens the errors CSV in a new tab |
+| 7H.6.4 | Click "download" link | Browser downloads the errors CSV inline (via `import.downloadErrors` RPC) |
+| 7H.6.5 | Refresh history strip | Reloads with the latest rows |
+| 7H.6.6 | Admin/Finance/OM sees everyone's jobs (`history.read.all`) | Confirmed |
+| 7H.6.7 | Employee/Supervisor sees only their own jobs (`history.read.own`) | Confirmed |
+| 7H.6.8 | `runDailyBackup()` sweep trashes errors CSVs older than `Config.IMPORT.RETENTION_DAYS` | Confirmed after manual invocation |
+
+### 7H.7 Server enforcement + edge cases
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7H.7.1 | Craft an RPC to `import.run` with a resource key the caller can't import | PERMISSION_DENIED before any parse |
+| 7H.7.2 | CSV with duplicate headers | ValidationError before per-row validation |
+| 7H.7.3 | CSV with blank data rows | Silently skipped (not counted against row cap) |
+| 7H.7.4 | CSV with UTF-8 BOM (Excel "Save As CSV UTF-8") | Parsed correctly; first header not mangled |
+| 7H.7.5 | CSV with quoted cells containing commas / newlines / double-quotes | Parsed correctly (RFC-4180) |
+| 7H.7.6 | Cell starts with `=SUM(A:A)` | Written as a string, NOT executed as a formula on the target sheet |
+| 7H.7.7 | Craft an RPC to `import.getJob` for a job owned by another user (as Employee) | PERMISSION_DENIED |
+| 7H.7.8 | Craft an RPC to `import.run` while `Config.FEATURES.BULK_IMPORT = false` | The RPC surface stays live (deliberately) — the sidebar hides it but a crafted RPC still executes; a future release may hard-gate this |
+| 7H.7.9 | Every import writes `AuditLogs` rows on start (`CREATE`) and completion (`UPDATE`) | Confirmed |
+
+---
+
 ## 8. Approval Inbox
 
 | # | Step | ✅ Expected |

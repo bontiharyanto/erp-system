@@ -45,7 +45,9 @@ erp-system/
 │   │   ├── LockHelper.gs              # withLock() wrapper
 │   │   ├── DriveHelper.gs             # createFolder, uploadFile, moveFile
 │   │   ├── FilterFieldRegistry.gs     # Phase 2g — per-resource filter whitelist
-│   │   └── FilterEngine.gs            # Phase 2g — pure filter evaluator
+│   │   ├── FilterEngine.gs            # Phase 2g — pure filter evaluator
+│   │   ├── CsvParser.gs               # Phase 2h — Utilities.parseCsv wrapper + BOM strip + header normalize
+│   │   └── ImportRegistry.gs          # Phase 2h — per-resource bulk-import whitelist + FK resolvers
 │   │
 │   ├── 03-repositories/
 │   │   ├── BaseRepository.gs          # abstract CRUD atas Sheet
@@ -73,6 +75,7 @@ erp-system/
 │   │   ├── PettyCashAttachmentRepository.gs
 │   │   ├── PettyCashReconciliationRepository.gs
 │   │   ├── SavedFilterRepository.gs
+│   │   ├── ImportJobRepository.gs
 │   │   ├── NotificationRepository.gs
 │   │   ├── AuditLogRepository.gs
 │   │   └── SettingRepository.gs
@@ -93,6 +96,7 @@ erp-system/
 │   │   ├── ReportRenderer.gs
 │   │   ├── ReportService.gs
 │   │   ├── SavedFilterService.gs
+│   │   ├── ImportService.gs
 │   │   ├── ApprovalService.gs
 │   │   ├── NotificationService.gs
 │   │   ├── EmailService.gs
@@ -112,7 +116,8 @@ erp-system/
 │   │   ├── PettyCashValidator.gs
 │   │   ├── BudgetRequestValidator.gs
 │   │   ├── ReportValidator.gs
-│   │   └── SavedFilterValidator.gs
+│   │   ├── SavedFilterValidator.gs
+│   │   └── ImportValidator.gs
 │   │
 │   ├── 06-controllers/
 │   │   ├── AuthController.gs
@@ -128,6 +133,7 @@ erp-system/
 │   │   ├── BudgetRequestController.gs
 │   │   ├── ReportController.gs
 │   │   ├── SavedFilterController.gs
+│   │   ├── ImportController.gs
 │   │   ├── DashboardController.gs
 │   │   └── NotificationController.gs
 │   │
@@ -420,6 +426,19 @@ Semua controller return:
 | `filter.apply` | `{resource, filter}` — server-side preview `{count, total, sample: rows.slice(0, 5)}` for the "Preview count" button in the builder. Not used by production list views (those pass `advancedFilter` directly to the resource's `list` RPC) |
 
 Every list RPC (`expense.list`, `cashAdvance.list`, `budgetRequest.list`, `project.list`, `employee.list`, `client.list`, `issue.list`, `pettyCash.listFunds`, `pettyCash.listEntries`) accepts an optional `advancedFilter` payload with the same shape and applies it after row-level ACL scoping.
+
+**Bulk import (Phase 2h)**
+| Action | Payload |
+|---|---|
+| `import.metadata` | `{}` — catalogue of resources the caller may import (each with column definitions, notes, `aggregateMode`, and `canImport` flag) + per-file limits (`maxRowsPerFile`, `maxFileSizeBytes`, `maxErrorsToReport`). Safe to call on every page load |
+| `import.template` | `{resource}` — returns a `text/csv` template for the resource (headers row + one example row) |
+| `import.dryRun` | `{resource, csvText \| csvBase64, filename?, params?}` — parse + validate WITHOUT persisting; writes a `DryRun` history row and returns `{totalRows, okRows, errorRows, sample[], errors[]}` |
+| `import.run` | `{resource, csvText \| csvBase64, filename?, params?}` — parse + validate + apply per row via the target service's own `create` / `upsert` path so validation + audit + notifications stay intact. Writes a `Running` history row first, updates it to `Completed` / `CompletedWithErrors` / `Failed`. On any failure, writes a per-job errors CSV to `<DRIVE_ROOT>/imports/<YYYY-MM>/<resource>-errors-<jobId>.csv` and links it from the history row |
+| `import.listJobs` | `{limit?, resource?}` — user's own history (all history for callers with `import.history.read.all`) |
+| `import.getJob` | `{id}` |
+| `import.downloadErrors` | `{id}` — returns `{csv, filename}` so the browser can trigger a native download |
+
+The importer never bypasses the target service. Each imported row invokes `EmployeeService.create` / `ClientService.create` / `ProjectService.create` / `BudgetService.upsert` / `ExpenseService.upsert` / `PettyCashService.upsertEntry` under the caller's `ctx`, so every server-side rule (permissions, referential integrity, state-machine constraints, audit logging, notifications) still fires per row.
 
 **Dashboard**
 | Action | Payload |

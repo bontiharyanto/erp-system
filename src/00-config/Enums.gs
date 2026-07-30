@@ -378,6 +378,7 @@ const AUDIT_MODULE = Object.freeze({
   BUDGET_REQUEST: 'budgetRequest',
   REPORT: 'report',
   SAVED_FILTER: 'savedFilter',
+  IMPORT: 'import',
   SETTING: 'setting',
 });
 
@@ -454,6 +455,34 @@ const FILTER_SHARE_SCOPE = Object.freeze({
 });
 
 /**
+ * Bulk import (Phase 2h).
+ *
+ * `ImportJobs.status` walks:
+ *
+ *   Pending → Running → Completed | CompletedWithErrors | Failed
+ *
+ * `DryRun` is a terminal marker written when the caller invoked
+ * `import.dryRun` — no rows were persisted, but the parse/validate
+ * pass is kept on record so the UI history table shows dry-run
+ * previews alongside real runs.
+ */
+const IMPORT_STATUS = Object.freeze({
+  PENDING: 'Pending',
+  RUNNING: 'Running',
+  COMPLETED: 'Completed',
+  COMPLETED_WITH_ERRORS: 'CompletedWithErrors',
+  FAILED: 'Failed',
+  DRY_RUN: 'DryRun',
+});
+
+/** Per-row outcome within a run. Used for the on-screen preview + errors CSV. */
+const IMPORT_ROW_STATUS = Object.freeze({
+  OK: 'Ok',
+  ERROR: 'Error',
+  SKIPPED: 'Skipped',
+});
+
+/**
  * Report catalogue (Phase 2f).
  *
  * Each type maps 1:1 to a builder in `ReportService` and a param schema in
@@ -513,6 +542,8 @@ const ENUMS = Object.freeze({
   FILTER_OPERATOR,
   FILTER_DATE_WINDOW,
   FILTER_SHARE_SCOPE,
+  IMPORT_STATUS,
+  IMPORT_ROW_STATUS,
   NOTIFICATION_CATEGORY,
   NOTIFICATION_TYPE,
   NOTIFICATION_EMAIL_STATUS,

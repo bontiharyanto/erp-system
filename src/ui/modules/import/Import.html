@@ -1,0 +1,147 @@
+<!--
+  Bulk import module (Phase 2h) — pick a resource, download the CSV
+  template, upload a filled file, preview validation, then run the
+  import for real.
+
+  Layout:
+    ┌── LEFT: resource picker (one entry per RBAC-allowed target)
+    └── RIGHT: template download + file upload + preview table + action bar
+
+  Below the two columns: recent import history strip.
+
+  RBAC:
+    • `import.<resource>` gates each resource in the picker
+    • `import.history.read` gates the history strip
+-->
+<div id="erp-import-view">
+  <div class="d-flex align-items-center justify-content-between mb-3">
+    <div>
+      <h4 class="mb-1">Bulk import</h4>
+      <p class="text-muted small mb-0">
+        Upload CSV files to create Employees, Clients, Projects, Budget line items, Expenses, or Petty Cash entries in batch. Every file is dry-run first &mdash; nothing is written until you click <em>Run import</em>.
+      </p>
+    </div>
+    <div class="d-flex align-items-center gap-2">
+      <span class="badge bg-light text-muted small">Row cap: <span id="erp-import-rowcap">&mdash;</span></span>
+    </div>
+  </div>
+
+  <div class="row g-3">
+    <!-- Left: resource picker -->
+    <div class="col-lg-4">
+      <div class="card">
+        <div class="card-header bg-white">
+          <strong>Choose a resource</strong>
+        </div>
+        <ul class="list-group list-group-flush" id="erp-import-picker">
+          <li class="list-group-item text-muted small">Loading catalogue&hellip;</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- Right: template + upload + preview -->
+    <div class="col-lg-8">
+      <div class="card">
+        <div class="card-header bg-white d-flex justify-content-between align-items-center">
+          <div>
+            <strong id="erp-import-title">Select a resource to begin</strong>
+            <div class="small text-muted" id="erp-import-subtitle">
+              Pick one from the list on the left.
+            </div>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="alert alert-danger d-none" id="erp-import-alert" role="alert"></div>
+
+          <div id="erp-import-notes" class="alert alert-info small d-none" role="note"></div>
+
+          <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="erp-import-download-tpl" disabled>
+              <span class="material-icons align-middle me-1" style="font-size:18px;">download</span>
+              Download template
+            </button>
+            <label class="btn btn-outline-primary btn-sm mb-0" id="erp-import-upload-label" hidden>
+              <span class="material-icons align-middle me-1" style="font-size:18px;">upload</span>
+              Choose CSV file
+              <input type="file" id="erp-import-file" accept=".csv,text/csv" hidden>
+            </label>
+            <span class="small text-muted" id="erp-import-filename"></span>
+          </div>
+
+          <div class="table-responsive" id="erp-import-columns" hidden>
+            <table class="table table-sm mb-0">
+              <thead class="table-light">
+                <tr>
+                  <th>Column</th>
+                  <th>Label</th>
+                  <th>Type</th>
+                  <th>Required</th>
+                  <th>Example</th>
+                </tr>
+              </thead>
+              <tbody id="erp-import-columns-body"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card-footer bg-white d-flex justify-content-between align-items-center">
+          <div class="small text-muted" id="erp-import-status">&mdash;</div>
+          <div class="d-flex gap-2">
+            <button type="button" class="btn btn-outline-secondary" id="erp-import-dryrun-btn" disabled>
+              <span class="material-icons align-middle me-1" style="font-size:18px;">check_circle</span>
+              Dry-run preview
+            </button>
+            <button type="button" class="btn btn-primary" id="erp-import-run-btn" disabled>
+              <span class="material-icons align-middle me-1" style="font-size:18px;">play_arrow</span>
+              Run import
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Preview -->
+  <div class="card mt-3" id="erp-import-preview" hidden>
+    <div class="card-header bg-white d-flex justify-content-between align-items-center">
+      <div>
+        <strong id="erp-import-preview-title">Dry-run preview</strong>
+        <div class="small text-muted" id="erp-import-preview-subtitle"></div>
+      </div>
+      <div class="small text-muted" id="erp-import-preview-summary"></div>
+    </div>
+    <div class="card-body pb-2" id="erp-import-preview-body">
+      <div class="row g-2 mb-2" id="erp-import-preview-stats"></div>
+      <div class="table-responsive" id="erp-import-preview-table"></div>
+    </div>
+  </div>
+
+  <!-- History -->
+  <div class="card mt-3" id="erp-import-history">
+    <div class="card-header bg-white d-flex justify-content-between align-items-center">
+      <strong>Recent imports</strong>
+      <button type="button" class="btn btn-sm btn-outline-secondary" id="erp-import-refresh-history">
+        <span class="material-icons align-middle me-1" style="font-size:18px;">refresh</span>
+        Refresh
+      </button>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-sm mb-0" id="erp-import-history-table">
+        <thead class="table-light">
+          <tr>
+            <th>Started</th>
+            <th>Resource</th>
+            <th>File</th>
+            <th class="text-end">Rows</th>
+            <th class="text-end">OK</th>
+            <th class="text-end">Errors</th>
+            <th>Status</th>
+            <th class="text-end">Errors CSV</th>
+          </tr>
+        </thead>
+        <tbody id="erp-import-history-body">
+          <tr><td colspan="8" class="text-muted small text-center py-3">Loading history&hellip;</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
