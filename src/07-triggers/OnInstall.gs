@@ -1,18 +1,26 @@
 /**
  * Bootstrap the ERP database and Drive folder structure.
  *
- * Run each of these functions ONCE from the Apps Script editor after a fresh
- * clasp push. The order below is intentional; each step logs its output ID
- * to the execution log so you can paste it into Config.gs.
+ * FRESH INSTALL — run each of these ONCE from the Apps Script editor
+ * after a fresh clasp push. The order below is intentional; each step
+ * logs its output ID so you can paste it into Config.gs.
  *
- *   1. OnInstall.setupSpreadsheet()  → creates the DB spreadsheet + 18 sheets
- *   2. OnInstall.setupDriveRoot()    → creates root Drive folder
+ *   1. setupSpreadsheet()   → creates the DB spreadsheet + all sheets
+ *   2. setupDriveRoot()     → creates root Drive folder
  *   3. Paste the two IDs into src/00-config/Config.gs and clasp push again.
- *   4. OnInstall.setupScriptProperties({ pepper: '...' }) → set PASSWORD_PEPPER
- *   5. OnInstall.seedAll()           → seeds roles, permissions, categories,
- *                                       and creates the default admin user.
+ *   4. setupScriptProperties({ pepper: '...' }) → set PASSWORD_PEPPER
+ *   5. seedAll()            → runs every migration then seeds roles,
+ *                              permissions, categories, default admin,
+ *                              and starter saved filters.
  *
- * The seed is idempotent — running it twice will not duplicate rows.
+ * UPGRADE (existing workspace that pre-dates a new phase) — after
+ * clasp push simply run:
+ *
+ *   migrateAll()             → idempotent; creates any missing sheets
+ *                              and backfills columns for every phase.
+ *
+ * Every migration and every seed helper is idempotent — running them
+ * twice will not duplicate rows or overwrite user-authored data.
  */
 
 const OnInstall = (function () {
@@ -717,6 +725,16 @@ const OnInstall = (function () {
         'Config.SPREADSHEET_ID not set. Run setupSpreadsheet() and paste the ID into Config.gs.'
       );
     }
+
+    // Belt-and-braces: run every idempotent migration first so that a
+    // workspace created against an earlier phase catches up to the
+    // current schema before any seed helper touches those sheets.
+    try {
+      migrateAll();
+    } catch (e) {
+      console.log('migrateAll during seedAll failed: ' + String(e));
+    }
+
     seedRoles();
     seedPermissions();
     seedDepartments();
@@ -724,11 +742,7 @@ const OnInstall = (function () {
     seedBudgetCategories();
     seedDefaultAdmin();
 
-    // Phase 2g — ensure the SavedFilters sheet exists before seeding
-    // starter filters. Safe to call: OnInstall.setupSpreadsheet() covers
-    // fresh installs; migrateSavedFilters() covers upgrades.
     try {
-      migrateSavedFilters();
       seedSavedFilters();
     } catch (e) {
       console.log('Skipping seedSavedFilters: ' + String(e));
@@ -1471,6 +1485,51 @@ const OnInstall = (function () {
     return result;
   }
 
+  // -------------------------------------------------------------------------
+  // migrateAll — one-shot upgrade for existing workspaces.
+  //
+  // Runs every per-phase migration in chronological order. Every step is
+  // idempotent, so this is safe to re-run: sheets that already exist stay
+  // untouched and only missing sheets/columns are added. No row-level data
+  // is mutated.
+  //
+  // Use this after a `clasp push` when a new phase ships. Fresh installs
+  // should still start with `setupSpreadsheet()` — this function only
+  // catches up an existing spreadsheet to the current schema.
+  // -------------------------------------------------------------------------
+  function migrateAll() {
+    const steps = [
+      ['migrateBudgetAddMaCode', migrateBudgetAddMaCode],
+      ['migrateExpenseSheets',   migrateExpenseSheets],
+      ['migrateApprovalChain',   migrateApprovalChain],
+      ['migrateNotifications',   migrateNotifications],
+      ['migrateCashAdvance',     migrateCashAdvance],
+      ['migrateProjectIssues',   migrateProjectIssues],
+      ['migratePettyCash',       migratePettyCash],
+      ['migrateBudgetRequests',  migrateBudgetRequests],
+      ['migrateSavedFilters',    migrateSavedFilters],
+    ];
+    const summary = { ok: [], failed: [] };
+    steps.forEach(function (pair) {
+      const name = pair[0];
+      const fn = pair[1];
+      try {
+        console.log('---- ' + name + ' ----');
+        fn();
+        summary.ok.push(name);
+      } catch (e) {
+        console.log(name + ' FAILED: ' + String(e));
+        summary.failed.push({ name: name, error: String(e) });
+      }
+    });
+    console.log('==========================================================');
+    console.log('migrateAll COMPLETE');
+    console.log('  ok:     ' + summary.ok.join(', '));
+    console.log('  failed: ' + (summary.failed.map(function (f) { return f.name; }).join(', ') || '(none)'));
+    console.log('==========================================================');
+    return summary;
+  }
+
   return {
     setupSpreadsheet: setupSpreadsheet,
     setupDriveRoot: setupDriveRoot,
@@ -1492,6 +1551,7 @@ const OnInstall = (function () {
     migratePettyCash: migratePettyCash,
     migrateBudgetRequests: migrateBudgetRequests,
     migrateSavedFilters: migrateSavedFilters,
+    migrateAll: migrateAll,
     installNotificationTriggers: installNotificationTriggers,
     uninstallNotificationTriggers: uninstallNotificationTriggers,
     installBackupTrigger: installBackupTrigger,
@@ -1595,6 +1655,10 @@ function migrateSavedFilters() {
 
 function migratePettyCash() {
   return OnInstall.migratePettyCash();
+}
+
+function migrateAll() {
+  return OnInstall.migrateAll();
 }
 
 function installBackupTrigger() {
