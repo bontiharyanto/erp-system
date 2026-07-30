@@ -62,11 +62,30 @@ const OnInstall = (function () {
       'id', 'projectId', 'employeeId', 'role', 'assignmentStatus',
       'allocationPercentage', 'startDate', 'endDate', 'remarks',
     ],
+    // Phase 2c — Project Issues (issue register + SLA escalation).
+    // Kept a compact-but-complete layout; new columns after the initial
+    // Phase-0 stub live behind `migrateProjectIssues()`.
     [SHEETS.ISSUES]: [
-      'id', 'projectId', 'title', 'description', 'category',
-      'priority', 'riskLevel', 'status',
-      'reportedBy', 'assignedTo', 'dueDate', 'resolvedAt',
-      'resolution', 'rootCause', 'lessonsLearned', 'escalatedTo',
+      'id', 'issueNumber',
+      'projectId', 'milestoneId',
+      'title', 'description',
+      'category', 'priority', 'riskLevel',
+      'status',
+      'reportedBy', 'reportedAt',
+      'assignedTo', 'assignedAt', 'assignedBy',
+      'startedAt',
+      'dueDate',
+      'resolvedAt', 'resolvedBy', 'resolution',
+      'closedAt', 'closedBy',
+      'reopenedAt', 'reopenedBy', 'reopenReason',
+      'rootCause', 'lessonsLearned',
+      'escalated', 'escalatedAt', 'escalatedBy', 'escalatedTo', 'escalationReason',
+      'tags', 'notes',
+    ],
+    [SHEETS.ISSUE_ATTACHMENTS]: [
+      'id', 'issueId',
+      'driveFileId', 'filename', 'mimeType', 'sizeBytes', 'thumbnailUrl',
+      'uploadedBy', 'uploadedAt',
     ],
 
     [SHEETS.BUDGET_CATEGORIES]: ['id', 'code', 'name', 'description', 'isSystem'],
@@ -77,7 +96,9 @@ const OnInstall = (function () {
     ],
     [SHEETS.BUDGET_DETAILS]: [
       'id', 'budgetId', 'categoryId', 'maCode',
-      'plannedAmount', 'realizedAmount', 'remainingAmount', 'notes',
+      'plannedAmount', 'realizedAmount', 'remainingAmount',
+      'outstandingAdvanceAmount', // Phase 2b — disbursed cash advances awaiting settle
+      'notes',
     ],
     [SHEETS.EXPENSES]: [
       'id', 'expenseNumber',
@@ -96,6 +117,108 @@ const OnInstall = (function () {
       'id', 'expenseId',
       'driveFileId', 'filename', 'mimeType', 'sizeBytes', 'thumbnailUrl',
       'uploadedBy', 'uploadedAt',
+    ],
+
+    // Phase 2b — Cash advances (advance-before-spend workflow).
+    // Shares approval-chain shape with expenses so ApprovalService can
+    // route both. Settlement fields fill in after Disbursed.
+    [SHEETS.CASH_ADVANCES]: [
+      'id', 'advanceNumber',
+      'projectId', 'budgetId', 'budgetDetailId', 'categoryId', 'maCode',
+      'requesterId',
+      'amount', 'currency',
+      'purpose', 'expectedSettlementDate',
+      'status', 'approvalChain',
+      'submittedAt',
+      'approvedBy', 'approvedAt',
+      'rejectedBy', 'rejectedAt', 'rejectReason',
+      'disbursedBy', 'disbursedAt', 'paymentMethod', 'paymentReference',
+      'settlementSubmittedAt',
+      'settlementActualAmount', 'settlementExcessAmount', 'settlementShortAmount',
+      'settledBy', 'settledAt',
+      'linkedExpenseId',
+      'notes',
+    ],
+    [SHEETS.CASH_ADVANCE_ATTACHMENTS]: [
+      'id', 'cashAdvanceId',
+      'driveFileId', 'filename', 'mimeType', 'sizeBytes', 'thumbnailUrl',
+      'uploadedBy', 'uploadedAt',
+    ],
+
+    // Phase 2d — Petty cash (custodian-held floats + entries + monthly recon).
+    // See PettyCashService for the state machine and MA realization pipeline.
+    [SHEETS.PETTY_CASH_FUNDS]: [
+      'id', 'fundNumber',
+      'name',
+      'custodianUserId',
+      'departmentId', 'projectId',
+      'openingBalance', 'currentBalance',
+      'replenishThreshold',
+      'currency',
+      'status',
+      'openedAt', 'openedBy',
+      'suspendedAt', 'suspendedBy', 'suspendReason',
+      'closedAt', 'closedBy', 'closeReason',
+      'lastReconciledAt',
+      'notes',
+    ],
+    [SHEETS.PETTY_CASH_ENTRIES]: [
+      'id', 'entryNumber',
+      'fundId',
+      'type', 'status',
+      'amount', 'amountSigned', 'currency',
+      'entryDate',
+      'description',
+      'categoryId',
+      'projectId', 'budgetId', 'budgetDetailId', 'maCode',
+      'vendor',
+      'submittedBy', 'submittedAt',
+      'approvedBy', 'approvedAt',
+      'rejectedBy', 'rejectedAt', 'rejectReason',
+      'postedBy', 'postedAt',
+      'balanceAfter',
+      'sourceExpenseId',
+      'reconciliationId',
+      'notes',
+    ],
+    [SHEETS.PETTY_CASH_ATTACHMENTS]: [
+      'id', 'entryId',
+      'driveFileId', 'filename', 'mimeType', 'sizeBytes', 'thumbnailUrl',
+      'uploadedBy', 'uploadedAt',
+    ],
+    [SHEETS.PETTY_CASH_RECONS]: [
+      'id', 'reconciliationNumber',
+      'fundId',
+      'periodStart', 'periodEnd',
+      'openingBalance', 'ledgerBalance', 'physicalBalance', 'variance',
+      'varianceReason',
+      'status',
+      'submittedBy', 'submittedAt',
+      'approvedBy', 'approvedAt',
+      'adjustmentEntryId',
+      'notes',
+    ],
+
+    // Phase 2e — Budget Request (mid-cycle revision to an Approved budget).
+    // For Transfer, `targetBudgetDetailId` names the receiving MA line.
+    // For Increase/Decrease, `targetBudgetDetailId` stays blank.
+    [SHEETS.BUDGET_REQUESTS]: [
+      'id', 'requestNumber',
+      'projectId', 'budgetId',
+      'budgetDetailId', 'categoryId', 'maCode',
+      'targetBudgetDetailId', 'targetCategoryId', 'targetMaCode',
+      'type', 'amount', 'currency',
+      'justification',
+      'status', 'approvalChain',
+      'requesterId',
+      'submittedAt',
+      'approvedBy', 'approvedAt',
+      'rejectedBy', 'rejectedAt', 'rejectReason',
+      'appliedAt', 'appliedBy',
+      'appliedBudgetDetailBefore', 'appliedBudgetDetailAfter',
+      'appliedTargetDetailBefore', 'appliedTargetDetailAfter',
+      'lastNudgeAt',
+      'notes',
     ],
 
     [SHEETS.NOTIFICATIONS]: [
@@ -1022,6 +1145,149 @@ const OnInstall = (function () {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // migrateCashAdvance — Phase 2b retrofit
+  //
+  // Ensures the two CashAdvance sheets exist and that BudgetDetails has the
+  // new `outstandingAdvanceAmount` column. Idempotent — safe to run on a
+  // fresh workspace (nothing to migrate) or on an existing workspace that
+  // pre-dates Phase 2b (creates sheets + backfills columns).
+  //
+  // No row-level data mutation is performed: existing budgets/expenses
+  // don't need touching, and there are no CashAdvance rows yet to migrate.
+  // -------------------------------------------------------------------------
+  function migrateCashAdvance() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.CASH_ADVANCES, [], result);
+    _ensureSheet(ss, SHEETS.CASH_ADVANCE_ATTACHMENTS, [], result);
+
+    // Backfill BudgetDetails with the new outstanding-advance column so
+    // BudgetService can compute MA remaining correctly on old workspaces.
+    _ensureColumns(ss, SHEETS.BUDGET_DETAILS, ['outstandingAdvanceAmount'], result);
+
+    console.log('CashAdvance migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // migrateProjectIssues — Phase 2c retrofit
+  //
+  // Ensures the ProjectIssues sheet has the expanded Phase-2c schema
+  // (issueNumber, escalation fields, resolution/close fields, etc.) and
+  // creates the new IssueAttachments sheet. Idempotent — safe to run on
+  // a fresh workspace (nothing to add) or on a workspace that pre-dates
+  // Phase 2c (backfills missing columns onto the existing ProjectIssues
+  // sheet without touching row data).
+  //
+  // No row-level data mutation. Existing issue rows (if any) will simply
+  // have empty cells for the new columns — that's fine because
+  // ProjectIssueRepository treats missing values as defaults.
+  // -------------------------------------------------------------------------
+  function migrateProjectIssues() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.ISSUES, [], result);
+    _ensureSheet(ss, SHEETS.ISSUE_ATTACHMENTS, [], result);
+
+    // Backfill the ProjectIssues sheet with any Phase-2c columns that
+    // weren't part of the original Phase-0 stub schema.
+    _ensureColumns(ss, SHEETS.ISSUES, [
+      'issueNumber', 'milestoneId',
+      'reportedAt', 'assignedAt', 'assignedBy',
+      'startedAt',
+      'resolvedBy',
+      'closedAt', 'closedBy',
+      'reopenedAt', 'reopenedBy', 'reopenReason',
+      'escalated', 'escalatedAt', 'escalatedBy', 'escalationReason',
+      'tags', 'notes',
+    ], result);
+
+    console.log('ProjectIssue migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // migratePettyCash — Phase 2d retrofit
+  //
+  // Creates the four petty-cash sheets (funds, entries, attachments, recons)
+  // on workspaces that pre-date Phase 2d. Idempotent — safe to run repeatedly.
+  //
+  // No row-level data touched. Because the module is green-field, there is
+  // no legacy schema to reconcile — just make sure the sheets and headers
+  // exist so PettyCashRepository stops throwing "sheet not found".
+  // -------------------------------------------------------------------------
+  function migratePettyCash() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.PETTY_CASH_FUNDS, SCHEMA[SHEETS.PETTY_CASH_FUNDS], result);
+    _ensureSheet(ss, SHEETS.PETTY_CASH_ENTRIES, SCHEMA[SHEETS.PETTY_CASH_ENTRIES], result);
+    _ensureSheet(ss, SHEETS.PETTY_CASH_ATTACHMENTS, SCHEMA[SHEETS.PETTY_CASH_ATTACHMENTS], result);
+    _ensureSheet(ss, SHEETS.PETTY_CASH_RECONS, SCHEMA[SHEETS.PETTY_CASH_RECONS], result);
+
+    // Belt-and-braces: backfill columns on workspaces where the sheet
+    // already existed with an earlier column set.
+    _ensureColumns(ss, SHEETS.PETTY_CASH_FUNDS, SCHEMA[SHEETS.PETTY_CASH_FUNDS], result);
+    _ensureColumns(ss, SHEETS.PETTY_CASH_ENTRIES, SCHEMA[SHEETS.PETTY_CASH_ENTRIES], result);
+    _ensureColumns(ss, SHEETS.PETTY_CASH_ATTACHMENTS, SCHEMA[SHEETS.PETTY_CASH_ATTACHMENTS], result);
+    _ensureColumns(ss, SHEETS.PETTY_CASH_RECONS, SCHEMA[SHEETS.PETTY_CASH_RECONS], result);
+
+    console.log('PettyCash migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // migrateBudgetRequests — Phase 2e retrofit
+  //
+  // Creates the single BudgetRequests sheet if missing and backfills any
+  // Phase-2e columns onto existing sheets (belt-and-braces for workspaces
+  // that pre-date the release). Idempotent — safe to re-run.
+  //
+  // No row-level mutation. There is no legacy schema — Phase 2e is
+  // green-field and reuses BudgetDetails as the target of Applied changes.
+  // -------------------------------------------------------------------------
+  function migrateBudgetRequests() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.BUDGET_REQUESTS, SCHEMA[SHEETS.BUDGET_REQUESTS], result);
+    _ensureColumns(ss, SHEETS.BUDGET_REQUESTS, SCHEMA[SHEETS.BUDGET_REQUESTS], result);
+
+    console.log('BudgetRequest migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
   return {
     setupSpreadsheet: setupSpreadsheet,
     setupDriveRoot: setupDriveRoot,
@@ -1037,6 +1303,10 @@ const OnInstall = (function () {
     migrateExpenseSheets: migrateExpenseSheets,
     migrateApprovalChain: migrateApprovalChain,
     migrateNotifications: migrateNotifications,
+    migrateCashAdvance: migrateCashAdvance,
+    migrateProjectIssues: migrateProjectIssues,
+    migratePettyCash: migratePettyCash,
+    migrateBudgetRequests: migrateBudgetRequests,
     installNotificationTriggers: installNotificationTriggers,
     uninstallNotificationTriggers: uninstallNotificationTriggers,
     installBackupTrigger: installBackupTrigger,
@@ -1116,6 +1386,22 @@ function uninstallNotificationTriggers() {
 
 function migrateApprovalChain() {
   return OnInstall.migrateApprovalChain();
+}
+
+function migrateCashAdvance() {
+  return OnInstall.migrateCashAdvance();
+}
+
+function migrateProjectIssues() {
+  return OnInstall.migrateProjectIssues();
+}
+
+function migrateBudgetRequests() {
+  return OnInstall.migrateBudgetRequests();
+}
+
+function migratePettyCash() {
+  return OnInstall.migratePettyCash();
 }
 
 function installBackupTrigger() {

@@ -604,7 +604,6 @@ const BudgetService = (function () {
       if (rec.status !== BUDGET_STATUS.DRAFT) {
         throw StateTransitionError(rec.status, 'Deleted', 'Budget');
       }
-      // Soft-delete header + all details
       const details = BudgetDetailRepository.findByBudget(rec.id);
       details.forEach(function (d) { BudgetDetailRepository.softDelete(d.id, ctx); });
       BudgetRepository.softDelete(rec.id, ctx);
@@ -618,6 +617,93 @@ const BudgetService = (function () {
     });
   }
 
+  // -------------------------------------------------------------------------
+  // Budget Request application — Phase 2e
+  //
+  // Called by BudgetRequestService.approve() the instant the chain lands
+  // Approved. Mutates the target BudgetDetail(s) + rolls up the Budget
+  // header, and returns before/after snapshots so the caller can record
+  // them on the request row for the audit trail.
+  //
+  // Assumptions (enforced by BudgetRequestService BEFORE this call):
+  //   - The Budget itself is Approved.
+  //   - Validator has already asserted headroom for Decrease/Transfer.
+  //   - Caller holds LockHelper.withLock — this function does NOT re-lock,
+  //     because it needs to run in the same transaction as the request
+  //     status write.
+  // -------------------------------------------------------------------------
+  function applyBudgetRequest(request, ctx) {
+    if (!request || !request.budgetId || !request.budgetDetailId) {
+      throw ValidationError('applyBudgetRequest requires a fully-populated request.');
+    }
+    const budget = BudgetRepository.findById(request.budgetId);
+    if (!budget) throw NotFoundError('Budget', request.budgetId);
+    const sourceDetail = BudgetDetailRepository.findById(request.budgetDetailId);
+    if (!sourceDetail) throw NotFoundError('BudgetDetail', request.budgetDetailId);
+
+    const amount = Number(request.amount) || 0;
+    const srcPlannedBefore = Number(sourceDetail.plannedAmount) || 0;
+    const srcRealized = Number(sourceDetail.realizedAmount) || 0;
+    let srcPlannedAfter = srcPlannedBefore;
+    let netTotalDelta = 0;
+
+    const snapshot = {
+      appliedBudgetDetailBefore: srcPlannedBefore,
+      appliedBudgetDetailAfter: srcPlannedBefore,
+      appliedTargetDetailBefore: 0,
+      appliedTargetDetailAfter: 0,
+    };
+
+    switch (request.type) {
+      case BUDGET_REQUEST_TYPE.INCREASE:
+        srcPlannedAfter = srcPlannedBefore + amount;
+        netTotalDelta = amount;
+        break;
+      case BUDGET_REQUEST_TYPE.DECREASE:
+        srcPlannedAfter = srcPlannedBefore - amount;
+        netTotalDelta = -amount;
+        break;
+      case BUDGET_REQUEST_TYPE.TRANSFER:
+        srcPlannedAfter = srcPlannedBefore - amount;
+        netTotalDelta = 0;
+        break;
+      default:
+        throw ValidationError('Unknown budget request type: ' + request.type);
+    }
+
+    BudgetDetailRepository.update(sourceDetail.id, {
+      plannedAmount: srcPlannedAfter,
+      remainingAmount: srcPlannedAfter - srcRealized,
+    }, ctx);
+    snapshot.appliedBudgetDetailAfter = srcPlannedAfter;
+
+    if (request.type === BUDGET_REQUEST_TYPE.TRANSFER) {
+      const targetDetail = BudgetDetailRepository.findById(request.targetBudgetDetailId);
+      if (!targetDetail) throw NotFoundError('BudgetDetail', request.targetBudgetDetailId);
+      if (targetDetail.budgetId !== budget.id) {
+        throw ValidationError('Transfer target must belong to the same budget.', {
+          expected: budget.id,
+          actual: targetDetail.budgetId,
+        });
+      }
+      const tgtPlannedBefore = Number(targetDetail.plannedAmount) || 0;
+      const tgtRealized = Number(targetDetail.realizedAmount) || 0;
+      const tgtPlannedAfter = tgtPlannedBefore + amount;
+      BudgetDetailRepository.update(targetDetail.id, {
+        plannedAmount: tgtPlannedAfter,
+        remainingAmount: tgtPlannedAfter - tgtRealized,
+      }, ctx);
+      snapshot.appliedTargetDetailBefore = tgtPlannedBefore;
+      snapshot.appliedTargetDetailAfter = tgtPlannedAfter;
+    }
+
+    if (netTotalDelta !== 0) {
+      const newTotal = Math.max(0, (Number(budget.totalPlanned) || 0) + netTotalDelta);
+      BudgetRepository.update(budget.id, { totalPlanned: newTotal }, ctx);
+    }
+    return snapshot;
+  }
+
   return {
     list: list,
     get: get,
@@ -627,5 +713,6 @@ const BudgetService = (function () {
     reject: reject,
     revise: revise,
     remove: remove,
+    applyBudgetRequest: applyBudgetRequest,
   };
 })();

@@ -38,6 +38,7 @@ const ReminderService = (function () {
       startedAt: DateUtil.nowIso(),
       milestones: { checked: 0, notified: 0, skipped: 0, errors: 0 },
       assignments: { checked: 0, notified: 0, skipped: 0, errors: 0 },
+      cashAdvances: { checked: 0, notified: 0, skipped: 0, errors: 0 },
     };
     try {
       _runMilestoneSweep(summary.milestones);
@@ -50,6 +51,43 @@ const ReminderService = (function () {
     } catch (e) {
       summary.assignments.errors++;
       console.warn('Assignment reminder sweep failed: ' + e.message);
+    }
+    try {
+      _runCashAdvanceOverdueSweep(summary.cashAdvances);
+    } catch (e) {
+      summary.cashAdvances.errors++;
+      console.warn('Cash-advance overdue sweep failed: ' + e.message);
+    }
+    summary.issues = { checked: 0, escalated: 0, skipped: 0, errors: 0 };
+    try {
+      _runIssueSlaSweep(summary.issues);
+    } catch (e) {
+      summary.issues.errors++;
+      console.warn('Issue SLA sweep failed: ' + e.message);
+    }
+    summary.pettyCash = {
+      lowBalanceChecked: 0, lowBalanceNotified: 0, lowBalanceSkipped: 0,
+      reconChecked: 0, reconNotified: 0, reconSkipped: 0,
+      errors: 0,
+    };
+    try {
+      _runPettyCashLowBalanceSweep(summary.pettyCash);
+    } catch (e) {
+      summary.pettyCash.errors++;
+      console.warn('Petty-cash low-balance sweep failed: ' + e.message);
+    }
+    try {
+      _runPettyCashReconOverdueSweep(summary.pettyCash);
+    } catch (e) {
+      summary.pettyCash.errors++;
+      console.warn('Petty-cash recon overdue sweep failed: ' + e.message);
+    }
+    summary.budgetRequests = { checked: 0, notified: 0, skipped: 0, errors: 0 };
+    try {
+      _runBudgetRequestStaleSweep(summary.budgetRequests);
+    } catch (e) {
+      summary.budgetRequests.errors++;
+      console.warn('Budget-request stale sweep failed: ' + e.message);
     }
     summary.finishedAt = DateUtil.nowIso();
     console.log('ReminderService: ' + JSON.stringify(summary));
@@ -152,6 +190,303 @@ const ReminderService = (function () {
       NotificationService.emitAssignmentEndingReminder(a, project, fresh, kind, _systemCtx());
       stats.notified += fresh.length;
     });
+  }
+
+  // -----------------------------------------------------------------
+  // Cash advance overdue sweep (Phase 2b)
+  //
+  // Fires a daily reminder to the requester + project PMs for every
+  // Disbursed advance whose expectedSettlementDate has passed. Uses
+  // the same freshness filter as milestones so re-runs on the same
+  // day are safe.
+  // -----------------------------------------------------------------
+
+  function _runCashAdvanceOverdueSweep(stats) {
+    const today = _today();
+    const todayStr = _todayStr();
+
+    const outstanding = CashAdvanceRepository.findOutstanding().filter(function (a) {
+      return a.status === CASH_ADVANCE_STATUS.DISBURSED && a.expectedSettlementDate;
+    });
+
+    // Pre-index for O(1) project + PM lookup per row.
+    const projectsById = {};
+    ProjectRepository.findAll().forEach(function (p) { projectsById[p.id] = p; });
+    const assignmentsByProject = {};
+    AssignmentRepository.findAll().forEach(function (a) {
+      (assignmentsByProject[a.projectId] = assignmentsByProject[a.projectId] || []).push(a);
+    });
+    const usersByEmployee = _usersByEmployee();
+
+    outstanding.forEach(function (adv) {
+      stats.checked++;
+      const daysUntil = _daysBetween(today, _asDate(adv.expectedSettlementDate));
+      // Fire only after the due date has passed. daysUntil < 0 = overdue.
+      if (isNaN(daysUntil) || daysUntil >= 0) return;
+
+      const project = projectsById[adv.projectId] || null;
+      const pmUserIds = _pmUserIdsForProject(adv.projectId,
+        assignmentsByProject[adv.projectId] || [], usersByEmployee);
+      const recipients = {};
+      if (adv.requesterId) recipients[adv.requesterId] = true;
+      pmUserIds.forEach(function (uid) { recipients[uid] = true; });
+      const userIds = Object.keys(recipients);
+      if (!userIds.length) { stats.skipped++; return; }
+
+      const fresh = _filterFreshRecipients(userIds, NOTIFICATION_TYPE.CASH_ADVANCE_OVERDUE, adv.id, todayStr);
+      if (!fresh.length) { stats.skipped++; return; }
+
+      NotificationService.emitCashAdvanceOverdue(adv, project, fresh, _systemCtx());
+      stats.notified += fresh.length;
+    });
+  }
+
+  // -----------------------------------------------------------------
+  // Issue SLA sweep (Phase 2c)
+  //
+  // For every open/in-progress issue whose age (from reportedAt) exceeds
+  // the SLA for its priority, flip `escalated=true` on the row and fire
+  // an ISSUE_ESCALATED notification.
+  //
+  // Idempotent by design: we skip any issue that already has
+  // `escalated === true` so the sweep can run any number of times.
+  // If the issue is Reopened by a user, ProjectIssueService clears
+  // `escalated` so a re-breach will fire again.
+  // -----------------------------------------------------------------
+
+  function _runIssueSlaSweep(stats) {
+    const slaByPriority = (Config.ISSUE && Config.ISSUE.SLA_DAYS_BY_PRIORITY) || {
+      Critical: 1, High: 3, Medium: 7, Low: 14,
+    };
+    const today = _today();
+    const sysCtx = _systemCtx();
+    sysCtx.systemActor = 'sla-sweep';
+
+    const open = ProjectIssueRepository.findOpen().filter(function (i) {
+      return !i.escalated && !i.isDeleted && i.reportedAt;
+    });
+
+    // Pre-index projects + PM users for O(1) recipient lookup per row.
+    const projectsById = {};
+    ProjectRepository.findAll().forEach(function (p) { projectsById[p.id] = p; });
+    const assignmentsByProject = {};
+    AssignmentRepository.findAll().forEach(function (a) {
+      (assignmentsByProject[a.projectId] = assignmentsByProject[a.projectId] || []).push(a);
+    });
+    const usersByEmployee = _usersByEmployee();
+
+    open.forEach(function (issue) {
+      stats.checked++;
+      const priority = issue.priority || ISSUE_PRIORITY.MEDIUM;
+      const slaDays = slaByPriority[priority];
+      if (!slaDays) return;
+
+      const ageDays = _daysBetween(_asDate(issue.reportedAt), today);
+      if (isNaN(ageDays) || ageDays < slaDays) { stats.skipped++; return; }
+
+      // Persist the escalation flag first so we don't double-fire even
+      // if the notification step throws.
+      try {
+        ProjectIssueRepository.update(issue.id, {
+          escalated: true,
+          escalatedAt: DateUtil.nowIso(),
+          escalatedBy: 'system',
+          escalationReason: 'SLA breach: ' + priority + ' issue open for ' + ageDays + 'd (limit ' + slaDays + 'd).',
+        }, sysCtx);
+      } catch (e) {
+        stats.errors++;
+        console.warn('Failed to flag issue ' + issue.id + ' escalated: ' + e.message);
+        return;
+      }
+
+      // Reload the row so notification body reflects the freshly-set fields.
+      const fresh = ProjectIssueRepository.findById(issue.id) || issue;
+      const pmUserIds = _pmUserIdsForProject(issue.projectId,
+        assignmentsByProject[issue.projectId] || [], usersByEmployee);
+      const recipients = {};
+      if (fresh.reportedBy) recipients[fresh.reportedBy] = true;
+      if (fresh.assignedTo) recipients[fresh.assignedTo] = true;
+      if (fresh.escalatedTo) recipients[fresh.escalatedTo] = true;
+      pmUserIds.forEach(function (uid) { recipients[uid] = true; });
+      const userIds = Object.keys(recipients);
+      if (!userIds.length) { stats.skipped++; return; }
+
+      NotificationService.emitIssueEscalated(fresh, userIds, sysCtx);
+      stats.escalated++;
+    });
+  }
+
+  // -----------------------------------------------------------------
+  // Petty Cash sweeps (Phase 2d)
+  //
+  // - Low balance: for every Active fund whose currentBalance sits
+  //   below replenishThreshold, ping Finance + custodian. Deduped per
+  //   (fund × day) via _filterFreshRecipients so it fires at most once
+  //   per fund per day even if the trigger double-fires.
+  //
+  // - Recon overdue: for every Active fund whose most-recent approved
+  //   reconciliation ended more than RECON_OVERDUE_DAYS ago (or is
+  //   missing altogether AND the fund is older than the same window),
+  //   ping Finance + custodian.
+  // -----------------------------------------------------------------
+
+  function _runPettyCashLowBalanceSweep(stats) {
+    const todayStr = _todayStr();
+    const funds = PettyCashFundRepository.findActive().filter(function (f) {
+      const threshold = Number(f.replenishThreshold) || 0;
+      const balance = Number(f.currentBalance) || 0;
+      return !f.isDeleted && threshold > 0 && balance < threshold;
+    });
+    const financeUserIds = _usersWithRoleCode(ROLE_CODES.FINANCE);
+    const sysCtx = _systemCtx();
+
+    funds.forEach(function (fund) {
+      stats.lowBalanceChecked++;
+      const recipients = {};
+      financeUserIds.forEach(function (uid) { recipients[uid] = true; });
+      if (fund.custodianUserId) recipients[fund.custodianUserId] = true;
+      const userIds = Object.keys(recipients);
+      if (!userIds.length) { stats.lowBalanceSkipped++; return; }
+
+      const fresh = _filterFreshRecipients(
+        userIds,
+        NOTIFICATION_TYPE.PETTY_CASH_REPLENISH_NEEDED,
+        fund.id,
+        todayStr
+      );
+      if (!fresh.length) { stats.lowBalanceSkipped++; return; }
+      NotificationService.emitPettyCashReplenishNeeded(fund, sysCtx);
+      stats.lowBalanceNotified += fresh.length;
+    });
+  }
+
+  function _runPettyCashReconOverdueSweep(stats) {
+    const overdueDays = Number(Config.PETTY_CASH.RECON_OVERDUE_DAYS) || 3;
+    const today = _today();
+    const todayStr = _todayStr();
+    const financeUserIds = _usersWithRoleCode(ROLE_CODES.FINANCE);
+    const sysCtx = _systemCtx();
+
+    const funds = PettyCashFundRepository.findActive().filter(function (f) { return !f.isDeleted; });
+    funds.forEach(function (fund) {
+      stats.reconChecked++;
+      const latest = PettyCashReconciliationRepository.findLatestByFund(fund.id);
+      let considerFrom;
+      if (latest && latest.status === PETTY_CASH_RECON_STATUS.APPROVED) {
+        considerFrom = _asDate(latest.periodEnd);
+      } else if (fund.openedAt) {
+        considerFrom = _asDate(String(fund.openedAt).substring(0, 10));
+      } else {
+        stats.reconSkipped++;
+        return;
+      }
+      const daysSince = _daysBetween(considerFrom, today);
+      if (isNaN(daysSince) || daysSince < overdueDays) {
+        stats.reconSkipped++;
+        return;
+      }
+
+      const recipients = {};
+      financeUserIds.forEach(function (uid) { recipients[uid] = true; });
+      if (fund.custodianUserId) recipients[fund.custodianUserId] = true;
+      const userIds = Object.keys(recipients);
+      if (!userIds.length) { stats.reconSkipped++; return; }
+
+      const fresh = _filterFreshRecipients(
+        userIds,
+        NOTIFICATION_TYPE.PETTY_CASH_RECON_OVERDUE,
+        fund.id,
+        todayStr
+      );
+      if (!fresh.length) { stats.reconSkipped++; return; }
+      NotificationService.emitPettyCashReconOverdue(fund, fresh, sysCtx);
+      stats.reconNotified += fresh.length;
+    });
+  }
+
+  // -----------------------------------------------------------------
+  // Budget Request stale-sweep (Phase 2e)
+  //
+  // For every request stuck in a Pending* status past
+  // `Config.BUDGET_REQUEST.STALE_DAYS`, ping the current approver(s) +
+  // requester so the row doesn't rot silently in the chain. Idempotent
+  // per (recipient × request × day) via _filterFreshRecipients.
+  // -----------------------------------------------------------------
+
+  function _runBudgetRequestStaleSweep(stats) {
+    const brqConfig = (Config && Config.BUDGET_REQUEST) || {};
+    const staleDays = Number(brqConfig.STALE_DAYS) || 5;
+    const today = _today();
+    const todayStr = _todayStr();
+    const sysCtx = _systemCtx();
+
+    const pending = BudgetRequestRepository.findPending().filter(function (r) { return !r.isDeleted; });
+
+    const projectsById = {};
+    ProjectRepository.findAll().forEach(function (p) { projectsById[p.id] = p; });
+    const assignmentsByProject = {};
+    AssignmentRepository.findAll().forEach(function (a) {
+      (assignmentsByProject[a.projectId] = assignmentsByProject[a.projectId] || []).push(a);
+    });
+    const usersByEmployee = _usersByEmployee();
+    const financeUserIds = _usersWithRoleCode(ROLE_CODES.FINANCE);
+    const directorUserIds = _usersWithRoleCode(ROLE_CODES.DIRECTOR);
+
+    pending.forEach(function (rec) {
+      stats.checked++;
+      const anchor = rec.submittedAt || rec.createdAt;
+      if (!anchor) { stats.skipped++; return; }
+      const anchorDate = _asDate(String(anchor).substring(0, 10));
+      if (!anchorDate) { stats.skipped++; return; }
+      const daysPending = _daysBetween(anchorDate, today);
+      if (isNaN(daysPending) || daysPending < staleDays) { stats.skipped++; return; }
+
+      const recipients = {};
+      if (rec.requesterId) recipients[rec.requesterId] = true;
+      if (rec.status === BUDGET_REQUEST_STATUS.PENDING_PM) {
+        _pmUserIdsForProject(rec.projectId,
+          assignmentsByProject[rec.projectId] || [], usersByEmployee)
+          .forEach(function (uid) { recipients[uid] = true; });
+      } else if (rec.status === BUDGET_REQUEST_STATUS.PENDING_FINANCE) {
+        financeUserIds.forEach(function (uid) { recipients[uid] = true; });
+      } else if (rec.status === BUDGET_REQUEST_STATUS.PENDING_DIRECTOR) {
+        directorUserIds.forEach(function (uid) { recipients[uid] = true; });
+      }
+      const userIds = Object.keys(recipients);
+      if (!userIds.length) { stats.skipped++; return; }
+
+      const fresh = _filterFreshRecipients(userIds, NOTIFICATION_TYPE.BUDGET_REQUEST_STALE, rec.id, todayStr);
+      if (!fresh.length) { stats.skipped++; return; }
+
+      NotificationService.emitBudgetRequestStale(rec, fresh, sysCtx);
+
+      try {
+        BudgetRequestRepository.update(rec.id, { lastNudgeAt: DateUtil.nowIso() }, sysCtx);
+      } catch (_e) { /* best effort */ }
+
+      stats.notified += fresh.length;
+    });
+  }
+
+  function _usersWithRoleCode(roleCode) {
+    try {
+      const role = RoleRepository.findByCode(roleCode);
+      if (!role) return [];
+      const users = UserRepository.findAll().filter(function (u) {
+        return u.roleId === role.id
+          && u.status === USER_STATUS.ACTIVE
+          && !u.isDeleted;
+      });
+      return users.map(function (u) { return u.id; });
+    } catch (_e) { return []; }
+  }
+
+  function _todayStr() {
+    const d = _today();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return y + '-' + m + '-' + dd;
   }
 
   // -----------------------------------------------------------------

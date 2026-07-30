@@ -255,6 +255,616 @@ const NotificationService = (function () {
     });
   }
 
+  // -----------------------------------------------------------------
+  // Emit — Cash Advance (Phase 2b)
+  //
+  // Fires 8 events across the CA lifecycle. Rides on the same
+  // `_resolveApproversForStep` + `_emitToMany` plumbing as expenses.
+  // -----------------------------------------------------------------
+
+  function emitCashAdvanceSubmitted(advance, chain, ctx) {
+    if (!advance || !chain) return;
+    _safe(function () {
+      if (chain.terminal && chain.terminalReason === 'approved') {
+        emitCashAdvanceApproved(advance, chain, ctx);
+        return;
+      }
+      const step = _currentStep(chain);
+      if (!step) return;
+      const recipients = _resolveApproversForStep(step, advance);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_STEP_PENDING,
+        title: 'Cash advance awaiting your approval',
+        body: _requesterLabel(ctx) + ' requested ' + advance.advanceNumber +
+          ' (' + _amount(advance) + '). Step ' + (chain.currentIndex + 1) +
+          ' of ' + chain.steps.length + ' — ' + _roleLabel(step.role) + '.',
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  function emitCashAdvanceStepAdvanced(advance, chain, ctx) {
+    if (!advance || !chain || chain.terminal) return;
+    _safe(function () {
+      const step = _currentStep(chain);
+      if (!step) return;
+      const recipients = _resolveApproversForStep(step, advance);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_STEP_PENDING,
+        title: 'Cash advance awaiting your approval',
+        body: _actorLabel(ctx) + ' approved ' + advance.advanceNumber +
+          '. Now waiting on ' + _roleLabel(step.role) + ' — step ' +
+          (chain.currentIndex + 1) + ' of ' + chain.steps.length + '.',
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  function emitCashAdvanceApproved(advance, chain, ctx) {
+    if (!advance) return;
+    _safe(function () {
+      const recipients = [advance.requesterId].filter(Boolean);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_APPROVED,
+        title: 'Your cash advance was approved',
+        body: advance.advanceNumber + ' (' + _amount(advance) +
+          ') is fully approved. Finance will disburse shortly.',
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  function emitCashAdvanceRejected(advance, chain, ctx, reason) {
+    if (!advance) return;
+    _safe(function () {
+      const recipients = [advance.requesterId].filter(Boolean);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_REJECTED,
+        title: 'Your cash advance was rejected',
+        body: advance.advanceNumber + ' was rejected by ' + _actorLabel(ctx) +
+          '. Reason: ' + (reason || '(no reason given)') + '. You can revise and re-submit.',
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  function emitCashAdvanceDisbursed(advance, ctx) {
+    if (!advance) return;
+    _safe(function () {
+      const recipients = [advance.requesterId].filter(Boolean);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_DISBURSED,
+        title: 'Cash advance disbursed',
+        body: advance.advanceNumber + ' (' + _amount(advance) +
+          ') was disbursed by Finance' +
+          (advance.paymentReference ? ' — ref: ' + advance.paymentReference : '') +
+          '. Please settle with receipts by ' + (advance.expectedSettlementDate || 'the agreed date') + '.',
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  function emitCashAdvanceSettlementSubmitted(advance, ctx) {
+    if (!advance) return;
+    _safe(function () {
+      // Notify all Finance users — settlements land in Finance's inbox.
+      const recipients = _usersWithRoleCode('FINANCE');
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_SUBMITTED,
+        title: 'Cash advance settlement submitted',
+        body: _actorLabel(ctx) + ' submitted settlement for ' + advance.advanceNumber +
+          ' (advance ' + _amount(advance) +
+          ', actual ' + _amount({ amount: advance.settlementActualAmount, currency: advance.currency }) + ').',
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  function emitCashAdvanceSettled(advance, ctx) {
+    if (!advance) return;
+    _safe(function () {
+      const recipients = [advance.requesterId].filter(Boolean);
+      const excess = Number(advance.settlementExcessAmount) || 0;
+      const shortAmt = Number(advance.settlementShortAmount) || 0;
+      let tail = '';
+      if (excess > 0) tail = ' Please return the excess ' + _amount({ amount: excess, currency: advance.currency }) + '.';
+      else if (shortAmt > 0) tail = ' A reimbursement expense (' + _amount({ amount: shortAmt, currency: advance.currency }) + ') was drafted for the overage — submit it to get reimbursed.';
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLED,
+        title: 'Cash advance settled',
+        body: advance.advanceNumber + ' has been settled by Finance.' + tail,
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Overdue reminder — fired daily by the reminder worker for every
+   * Disbursed advance whose expectedSettlementDate has passed.
+   *
+   * Signature mirrors emitMilestoneReminder/emitAssignmentEndingReminder:
+   * the caller provides the recipient list so it can pre-filter for
+   * daily idempotency. When called with recipientUserIds omitted, we
+   * fall back to (requester + project PMs).
+   */
+  function emitCashAdvanceOverdue(advance, project, recipientUserIds, ctx) {
+    if (!advance) return;
+    _safe(function () {
+      const recipients = (recipientUserIds && recipientUserIds.length)
+        ? recipientUserIds
+        : [advance.requesterId]
+            .concat(project ? _projectManagersFor(project.id) : [])
+            .filter(Boolean);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_OVERDUE,
+        title: 'Cash advance overdue',
+        body: advance.advanceNumber + ' (' + _amount(advance) +
+          ') was expected to be settled by ' + (advance.expectedSettlementDate || 'the agreed date') +
+          ' and is still outstanding. Please submit receipts to close it.',
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  // -----------------------------------------------------------------
+  // Emit — Project Issues (Phase 2c)
+  //
+  // Core lifecycle events: Reported / Assigned / Resolved / Closed +
+  // Escalated (fired by the SLA sweep or manual escalate action).
+  // -----------------------------------------------------------------
+
+  function emitIssueReported(issue, ctx) {
+    if (!issue) return;
+    _safe(function () {
+      // Notify project PMs so they know a new item hit their tray.
+      const recipients = _projectManagersFor(issue.projectId);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.ISSUE,
+        type: NOTIFICATION_TYPE.ISSUE_REPORTED,
+        title: 'New ' + (issue.priority || 'issue') + ' issue reported',
+        body: _actorLabel(ctx) + ' reported "' + (issue.title || 'issue') +
+          '" (' + (issue.issueNumber || issue.id) + '). ' +
+          'Category: ' + (issue.category || '—') +
+          ', Priority: ' + (issue.priority || '—') + '.',
+        link: '#/issues/' + issue.id,
+        relatedType: 'issue',
+        relatedId: issue.id,
+      }, ctx);
+    });
+  }
+
+  function emitIssueAssigned(issue, ctx) {
+    if (!issue || !issue.assignedTo) return;
+    _safe(function () {
+      _emitToMany([issue.assignedTo], {
+        category: NOTIFICATION_CATEGORY.ISSUE,
+        type: NOTIFICATION_TYPE.ISSUE_ASSIGNED,
+        title: 'You were assigned an issue',
+        body: (issue.issueNumber || issue.id) + ' — "' + (issue.title || 'issue') +
+          '" was assigned to you by ' + _actorLabel(ctx) +
+          '. Priority: ' + (issue.priority || '—') + '.',
+        link: '#/issues/' + issue.id,
+        relatedType: 'issue',
+        relatedId: issue.id,
+      }, ctx);
+    });
+  }
+
+  function emitIssueResolved(issue, ctx) {
+    if (!issue) return;
+    _safe(function () {
+      // Reporter verifies the fix; PMs get visibility.
+      const recipients = [issue.reportedBy]
+        .concat(_projectManagersFor(issue.projectId))
+        .filter(Boolean);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.ISSUE,
+        type: NOTIFICATION_TYPE.ISSUE_RESOLVED,
+        title: 'Issue resolved — please verify',
+        body: (issue.issueNumber || issue.id) + ' — "' + (issue.title || 'issue') +
+          '" was marked resolved by ' + _actorLabel(ctx) +
+          '. Verify the fix then close it, or reopen if it isn\u2019t right.',
+        link: '#/issues/' + issue.id,
+        relatedType: 'issue',
+        relatedId: issue.id,
+      }, ctx);
+    });
+  }
+
+  function emitIssueClosed(issue, ctx) {
+    if (!issue) return;
+    _safe(function () {
+      // Assignee learns their work was accepted; PMs get visibility.
+      const recipients = [issue.assignedTo, issue.reportedBy]
+        .concat(_projectManagersFor(issue.projectId))
+        .filter(Boolean);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.ISSUE,
+        type: NOTIFICATION_TYPE.ISSUE_CLOSED,
+        title: 'Issue closed',
+        body: (issue.issueNumber || issue.id) + ' — "' + (issue.title || 'issue') +
+          '" was closed by ' + _actorLabel(ctx) + '.',
+        link: '#/issues/' + issue.id,
+        relatedType: 'issue',
+        relatedId: issue.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Fired by manual escalation OR by ReminderService's daily SLA sweep.
+   *
+   * Signature mirrors emitCashAdvanceOverdue: the caller can pre-filter
+   * recipients for daily idempotency; when omitted, we fall back to
+   * (reporter + project PMs + explicit escalatedTo target).
+   */
+  function emitIssueEscalated(issue, recipientUserIds, ctx) {
+    if (!issue) return;
+    _safe(function () {
+      const recipients = (recipientUserIds && recipientUserIds.length)
+        ? recipientUserIds
+        : [issue.reportedBy, issue.assignedTo, issue.escalatedTo]
+            .concat(_projectManagersFor(issue.projectId))
+            .filter(Boolean);
+      const isSla = ctx && ctx.systemActor === 'sla-sweep';
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.ISSUE,
+        type: NOTIFICATION_TYPE.ISSUE_ESCALATED,
+        title: isSla ? 'Issue escalated — SLA breached' : 'Issue escalated',
+        body: (issue.issueNumber || issue.id) + ' — "' + (issue.title || 'issue') +
+          '" (' + (issue.priority || '—') + ') was escalated' +
+          (isSla ? ' automatically after exceeding its SLA.' : ' by ' + _actorLabel(ctx) + '.') +
+          (issue.escalationReason ? ' Reason: ' + issue.escalationReason + '.' : ''),
+        link: '#/issues/' + issue.id,
+        relatedType: 'issue',
+        relatedId: issue.id,
+      }, ctx);
+    });
+  }
+
+  // ---- Petty Cash (Phase 2d) ------------------------------------
+
+  function _financeUsers() { return _usersWithRoleCode(ROLE_CODES.FINANCE); }
+
+  function emitPettyCashEntrySubmitted(entry, ctx) {
+    if (!entry) return;
+    _safe(function () {
+      const recipients = _financeUsers();
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.PETTY_CASH,
+        type: NOTIFICATION_TYPE.PETTY_CASH_ENTRY_SUBMITTED,
+        title: 'Petty cash entry awaiting review',
+        body: (entry.entryNumber || entry.id) + ' — ' + (entry.type || 'entry') +
+          ' of ' + _amount(entry) +
+          ' submitted by ' + _actorLabel(ctx) +
+          (entry.description ? ' — "' + entry.description + '"' : '') + '.',
+        link: '#/petty-cash/entries/' + entry.id,
+        relatedType: 'pettyCashEntry',
+        relatedId: entry.id,
+      }, ctx);
+    });
+  }
+
+  function emitPettyCashEntryApproved(entry, ctx) {
+    if (!entry) return;
+    _safe(function () {
+      _emitToMany([entry.submittedBy], {
+        category: NOTIFICATION_CATEGORY.PETTY_CASH,
+        type: NOTIFICATION_TYPE.PETTY_CASH_ENTRY_APPROVED,
+        title: 'Petty cash entry approved',
+        body: (entry.entryNumber || entry.id) + ' — ' + _amount(entry) +
+          ' approved by ' + _actorLabel(ctx) + '. Waiting for Post.',
+        link: '#/petty-cash/entries/' + entry.id,
+        relatedType: 'pettyCashEntry',
+        relatedId: entry.id,
+      }, ctx);
+    });
+  }
+
+  function emitPettyCashEntryRejected(entry, ctx) {
+    if (!entry) return;
+    _safe(function () {
+      _emitToMany([entry.submittedBy], {
+        category: NOTIFICATION_CATEGORY.PETTY_CASH,
+        type: NOTIFICATION_TYPE.PETTY_CASH_ENTRY_REJECTED,
+        title: 'Petty cash entry rejected',
+        body: (entry.entryNumber || entry.id) + ' — ' + _amount(entry) +
+          ' rejected by ' + _actorLabel(ctx) +
+          '. Reason: ' + (entry.rejectReason || '(no reason given)') + '.',
+        link: '#/petty-cash/entries/' + entry.id,
+        relatedType: 'pettyCashEntry',
+        relatedId: entry.id,
+      }, ctx);
+    });
+  }
+
+  function emitPettyCashEntryPosted(entry, fund, ctx) {
+    if (!entry) return;
+    _safe(function () {
+      const recipients = [entry.submittedBy].filter(Boolean);
+      if (fund && fund.custodianUserId && fund.custodianUserId !== entry.submittedBy) {
+        recipients.push(fund.custodianUserId);
+      }
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.PETTY_CASH,
+        type: NOTIFICATION_TYPE.PETTY_CASH_ENTRY_POSTED,
+        title: 'Petty cash entry posted',
+        body: (entry.entryNumber || entry.id) + ' — ' + _amount(entry) +
+          ' posted by ' + _actorLabel(ctx) +
+          (fund ? '. ' + fund.name + ' balance now ' +
+            FormatUtil.currency(entry.balanceAfter || 0) + '.' : '.'),
+        link: '#/petty-cash/entries/' + entry.id,
+        relatedType: 'pettyCashEntry',
+        relatedId: entry.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Fired the instant a Post drops a fund below its replenish threshold,
+   * and again by ReminderService daily until Finance tops it up. The
+   * daily sweep dedupes per (fund × day-bucket).
+   */
+  function emitPettyCashReplenishNeeded(fund, ctx) {
+    if (!fund) return;
+    _safe(function () {
+      const recipients = _financeUsers()
+        .concat(fund.custodianUserId ? [fund.custodianUserId] : []);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.PETTY_CASH,
+        type: NOTIFICATION_TYPE.PETTY_CASH_REPLENISH_NEEDED,
+        title: fund.name + ' — replenishment needed',
+        body: 'Balance dropped to ' + FormatUtil.currency(fund.currentBalance || 0) +
+          ', below the ' + FormatUtil.currency(fund.replenishThreshold || 0) +
+          ' threshold. Please top up.',
+        link: '#/petty-cash/funds/' + fund.id,
+        relatedType: 'pettyCashFund',
+        relatedId: fund.id,
+      }, ctx);
+    });
+  }
+
+  function emitPettyCashReconSubmitted(recon, fund, ctx) {
+    if (!recon) return;
+    _safe(function () {
+      const recipients = _financeUsers();
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.PETTY_CASH,
+        type: NOTIFICATION_TYPE.PETTY_CASH_RECON_SUBMITTED,
+        title: 'Reconciliation submitted',
+        body: (recon.reconciliationNumber || recon.id) + ' for ' +
+          (fund ? fund.name : 'fund') +
+          ' (' + recon.periodStart + ' → ' + recon.periodEnd +
+          ') — variance ' + FormatUtil.currency(recon.variance || 0) + '.',
+        link: '#/petty-cash/reconciliations/' + recon.id,
+        relatedType: 'pettyCashRecon',
+        relatedId: recon.id,
+      }, ctx);
+    });
+  }
+
+  function emitPettyCashReconApproved(recon, fund, ctx) {
+    if (!recon) return;
+    _safe(function () {
+      _emitToMany([recon.submittedBy], {
+        category: NOTIFICATION_CATEGORY.PETTY_CASH,
+        type: NOTIFICATION_TYPE.PETTY_CASH_RECON_APPROVED,
+        title: 'Reconciliation approved',
+        body: (recon.reconciliationNumber || recon.id) + ' for ' +
+          (fund ? fund.name : 'fund') +
+          ' was approved by ' + _actorLabel(ctx) + '.',
+        link: '#/petty-cash/reconciliations/' + recon.id,
+        relatedType: 'pettyCashRecon',
+        relatedId: recon.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Fired by ReminderService daily sweep when a fund's last reconciliation
+   * is older than `Config.PETTY_CASH.RECON_OVERDUE_DAYS` past its `periodEnd`.
+   */
+  function emitPettyCashReconOverdue(fund, recipientUserIds, ctx) {
+    if (!fund) return;
+    _safe(function () {
+      const recipients = (recipientUserIds && recipientUserIds.length)
+        ? recipientUserIds
+        : _financeUsers().concat(fund.custodianUserId ? [fund.custodianUserId] : []);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.PETTY_CASH,
+        type: NOTIFICATION_TYPE.PETTY_CASH_RECON_OVERDUE,
+        title: fund.name + ' — reconciliation overdue',
+        body: 'No reconciliation on file past ' +
+          Config.PETTY_CASH.RECON_OVERDUE_DAYS + ' days of the last period. ' +
+          'Please count cash and submit a reconciliation.',
+        link: '#/petty-cash/funds/' + fund.id,
+        relatedType: 'pettyCashFund',
+        relatedId: fund.id,
+      }, ctx);
+    });
+  }
+
+  // ---- Budget Request (Phase 2e) --------------------------------
+
+  function emitBudgetRequestSubmitted(request, chain, ctx) {
+    if (!request || !chain) return;
+    _safe(function () {
+      if (chain.terminal && chain.terminalReason === 'approved') {
+        // Approved is the ephemeral state; Applied fires right after via
+        // emitBudgetRequestApplied, which is the user-facing "done" event.
+        emitBudgetRequestApproved(request, chain, ctx);
+        return;
+      }
+      const step = _currentStep(chain);
+      if (!step) return;
+      const recipients = _resolveApproversForStep(step, request);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.BUDGET,
+        type: NOTIFICATION_TYPE.BUDGET_REQUEST_STEP_PENDING,
+        title: 'Budget request awaiting your approval',
+        body: _requesterLabel(ctx) + ' submitted ' + (request.requestNumber || request.id) +
+          ' — ' + (request.type || 'request') + ' ' + _amount(request) +
+          (request.maCode ? ' on ' + request.maCode : '') +
+          '. Step ' + (chain.currentIndex + 1) + ' of ' + chain.steps.length +
+          ' — ' + _roleLabel(step.role) + '.',
+        link: '#/budget-requests/' + request.id,
+        relatedType: 'budgetRequest',
+        relatedId: request.id,
+      }, ctx);
+    });
+  }
+
+  function emitBudgetRequestStepAdvanced(request, chain, ctx) {
+    if (!request || !chain || chain.terminal) return;
+    _safe(function () {
+      const step = _currentStep(chain);
+      if (!step) return;
+      const recipients = _resolveApproversForStep(step, request);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.BUDGET,
+        type: NOTIFICATION_TYPE.BUDGET_REQUEST_STEP_PENDING,
+        title: 'Budget request awaiting your approval',
+        body: _actorLabel(ctx) + ' approved ' + (request.requestNumber || request.id) +
+          '. Now waiting on ' + _roleLabel(step.role) + ' — step ' +
+          (chain.currentIndex + 1) + ' of ' + chain.steps.length + '.',
+        link: '#/budget-requests/' + request.id,
+        relatedType: 'budgetRequest',
+        relatedId: request.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Fires the instant the chain lands `Approved`. The service immediately
+   * follows up with `emitBudgetRequestApplied` to tell the requester the
+   * money has moved.
+   */
+  function emitBudgetRequestApproved(request, chain, ctx) {
+    if (!request) return;
+    _safe(function () {
+      _emitToMany([request.requesterId], {
+        category: NOTIFICATION_CATEGORY.BUDGET,
+        type: NOTIFICATION_TYPE.BUDGET_REQUEST_APPROVED,
+        title: 'Your budget request was approved',
+        body: (request.requestNumber || request.id) + ' — ' + (request.type || 'request') + ' ' +
+          _amount(request) +
+          (request.maCode ? ' on ' + request.maCode : '') + ' — is fully approved.',
+        link: '#/budget-requests/' + request.id,
+        relatedType: 'budgetRequest',
+        relatedId: request.id,
+      }, ctx);
+    });
+  }
+
+  function emitBudgetRequestRejected(request, chain, ctx, reason) {
+    if (!request) return;
+    _safe(function () {
+      _emitToMany([request.requesterId], {
+        category: NOTIFICATION_CATEGORY.BUDGET,
+        type: NOTIFICATION_TYPE.BUDGET_REQUEST_REJECTED,
+        title: 'Your budget request was rejected',
+        body: (request.requestNumber || request.id) + ' was rejected by ' + _actorLabel(ctx) +
+          '. Reason: ' + (reason || '(no reason given)') + '. Revise and re-submit.',
+        link: '#/budget-requests/' + request.id,
+        relatedType: 'budgetRequest',
+        relatedId: request.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * The workhorse event — announces the delta actually landed in the
+   * Budget. Notifies requester + project PMs so the PM knows their MA
+   * headroom just changed.
+   */
+  function emitBudgetRequestApplied(request, snapshot, ctx) {
+    if (!request) return;
+    _safe(function () {
+      const recipients = [request.requesterId]
+        .concat(_projectManagersFor(request.projectId))
+        .filter(Boolean);
+      const before = Number((snapshot && snapshot.appliedBudgetDetailBefore) || 0);
+      const after = Number((snapshot && snapshot.appliedBudgetDetailAfter) || 0);
+      const bodyBits = [
+        (request.requestNumber || request.id) + ' — ' + (request.type || 'request') + ' ' +
+          _amount(request) + ' applied.',
+      ];
+      if (request.maCode) {
+        bodyBits.push(request.maCode + ' planned: ' +
+          FormatUtil.currency(before) + ' → ' + FormatUtil.currency(after) + '.');
+      }
+      if (request.type === BUDGET_REQUEST_TYPE.TRANSFER && request.targetMaCode) {
+        const t1 = Number((snapshot && snapshot.appliedTargetDetailBefore) || 0);
+        const t2 = Number((snapshot && snapshot.appliedTargetDetailAfter) || 0);
+        bodyBits.push(request.targetMaCode + ' planned: ' +
+          FormatUtil.currency(t1) + ' → ' + FormatUtil.currency(t2) + '.');
+      }
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.BUDGET,
+        type: NOTIFICATION_TYPE.BUDGET_REQUEST_APPLIED,
+        title: 'Budget request applied',
+        body: bodyBits.join(' '),
+        link: '#/budget-requests/' + request.id,
+        relatedType: 'budgetRequest',
+        relatedId: request.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Fired daily by ReminderService for every Pending* budget-request that
+   * has been sitting in the chain longer than
+   * `Config.BUDGET_REQUEST.STALE_DAYS`. The sweep pre-filters recipients
+   * so re-running on the same day is a no-op.
+   */
+  function emitBudgetRequestStale(request, recipientUserIds, ctx) {
+    if (!request) return;
+    _safe(function () {
+      const recipients = (recipientUserIds && recipientUserIds.length)
+        ? recipientUserIds
+        : [request.requesterId]
+            .concat(_projectManagersFor(request.projectId))
+            .filter(Boolean);
+      _emitToMany(recipients, {
+        category: NOTIFICATION_CATEGORY.BUDGET,
+        type: NOTIFICATION_TYPE.BUDGET_REQUEST_STALE,
+        title: 'Budget request awaiting action',
+        body: (request.requestNumber || request.id) + ' — ' + (request.type || 'request') + ' ' +
+          _amount(request) +
+          (request.maCode ? ' on ' + request.maCode : '') +
+          ' has been at ' + (request.status || 'Pending') + ' for more than ' +
+          ((Config.BUDGET_REQUEST && Config.BUDGET_REQUEST.STALE_DAYS) || 5) + ' days.',
+        link: '#/budget-requests/' + request.id,
+        relatedType: 'budgetRequest',
+        relatedId: request.id,
+      }, ctx);
+    });
+  }
+
   function emitBudgetRejected(budget, chain, ctx, reason) {
     if (!budget) return;
     _safe(function () {
@@ -490,6 +1100,37 @@ const NotificationService = (function () {
     emitBudgetStepAdvanced: emitBudgetStepAdvanced,
     emitBudgetApproved: emitBudgetApproved,
     emitBudgetRejected: emitBudgetRejected,
+    // Cash advance (Phase 2b)
+    emitCashAdvanceSubmitted: emitCashAdvanceSubmitted,
+    emitCashAdvanceStepAdvanced: emitCashAdvanceStepAdvanced,
+    emitCashAdvanceApproved: emitCashAdvanceApproved,
+    emitCashAdvanceRejected: emitCashAdvanceRejected,
+    emitCashAdvanceDisbursed: emitCashAdvanceDisbursed,
+    emitCashAdvanceSettlementSubmitted: emitCashAdvanceSettlementSubmitted,
+    emitCashAdvanceSettled: emitCashAdvanceSettled,
+    emitCashAdvanceOverdue: emitCashAdvanceOverdue,
+    // Project issues (Phase 2c)
+    emitIssueReported: emitIssueReported,
+    emitIssueAssigned: emitIssueAssigned,
+    emitIssueResolved: emitIssueResolved,
+    emitIssueClosed: emitIssueClosed,
+    emitIssueEscalated: emitIssueEscalated,
+    // Petty Cash (Phase 2d)
+    emitPettyCashEntrySubmitted: emitPettyCashEntrySubmitted,
+    emitPettyCashEntryApproved: emitPettyCashEntryApproved,
+    emitPettyCashEntryRejected: emitPettyCashEntryRejected,
+    emitPettyCashEntryPosted: emitPettyCashEntryPosted,
+    emitPettyCashReplenishNeeded: emitPettyCashReplenishNeeded,
+    emitPettyCashReconSubmitted: emitPettyCashReconSubmitted,
+    emitPettyCashReconApproved: emitPettyCashReconApproved,
+    emitPettyCashReconOverdue: emitPettyCashReconOverdue,
+    // Budget Request (Phase 2e)
+    emitBudgetRequestSubmitted: emitBudgetRequestSubmitted,
+    emitBudgetRequestStepAdvanced: emitBudgetRequestStepAdvanced,
+    emitBudgetRequestApproved: emitBudgetRequestApproved,
+    emitBudgetRequestRejected: emitBudgetRequestRejected,
+    emitBudgetRequestApplied: emitBudgetRequestApplied,
+    emitBudgetRequestStale: emitBudgetRequestStale,
     // Reminders (Phase 1f-β2)
     emitMilestoneReminder: emitMilestoneReminder,
     emitAssignmentEndingReminder: emitAssignmentEndingReminder,

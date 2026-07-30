@@ -88,6 +88,53 @@ Semua return `{ok: boolean, message: string}`.
 - status transitions valid (state machine)
 - Payment: hanya bila status = Approved
 
+**Cash Advance (Phase 2b)**
+- projectId, budgetDetailId, requesterId: FK exists
+- amount: ≥ 0.01 (min IDR 1)
+- purpose: required, 5–2000 char
+- expectedSettlementDate: required, not in past at submission, not more than 12 months out
+- status transitions valid (state machine below)
+- Disburse: only when status = Approved
+- Settlement submit: only when status = Disbursed; `actualAmount ≥ 0`
+- Settlement finalize: only when status = PendingSettlement; if `actualAmount > amount`, auto-draft a reimbursement Expense linked back via `linkedExpenseId`; if `actualAmount < amount`, record the surplus in `settlementExcessAmount` (physical return handled outside the app)
+- Attachments: MIME allow-list + size caps identical to Expense
+
+**Project Issues (Phase 2c)**
+- projectId: FK exists (not deleted)
+- milestoneId: optional; if set, must belong to the same project
+- title: required, 3–200 char
+- description: ≤ 4000 char
+- category, priority, riskLevel: enum values only (`ISSUE_CATEGORY`, `ISSUE_PRIORITY`, `ISSUE_RISK_LEVEL`)
+- assign: assignedTo required; caller must have `issue.assign` scope covering the project
+- resolve: resolution required, 10–2000 char
+- reopen: reopenReason required, 5–500 char; clears the `escalated` flag
+- escalate: escalationReason required, 5–500 char
+- delete: only when status=Open AND unassigned (or requester is the sole owner)
+- Attachments: MIME allow-list (`application/pdf` + `image/*`) + size caps from `Config.ISSUE.MAX_ATTACHMENT_BYTES` (25 MB default)
+
+**Petty Cash (Phase 2d)**
+- Fund open (Finance only): name required 3–120 char; custodianUserId FK exists + active; projectId optional; openingBalance > 0; replenishThreshold ≥ 0 (default 30% of opening); one Active fund per (custodianUserId, projectId).
+- Fund close: `currentBalance` must equal 0; requires closeReason 5–500 char.
+- Fund suspend/resume: only Active ↔ Suspended; requires 5–500 char reason on suspend.
+- Entry create: fundId FK exists + not Closed; type ∈ Spend/Replenishment/Adjustment; amount > 0 (Spend/Replenishment) or ≠ 0 (Adjustment); currency must match fund; entryDate ≤ today; description 5–500 char; vendor ≤ 200 char (Spend only).
+- Spend cap: `Config.PETTY_CASH.MAX_SPEND_AMOUNT` (default IDR 5M) — larger spends must route through Expense workflow.
+- Receipt gate: Spend > `Config.PETTY_CASH.RECEIPT_REQUIRED_ABOVE` (default IDR 100K) requires ≥ 1 attachment before Submit.
+- Project-scoped fund + Spend: budgetId, budgetDetailId, categoryId all required, all belong to the same project (BudgetDetail ∈ Budget ∈ Project).
+- Reject: rejectReason required 5–500 char.
+- Reconciliation: periodStart ≤ periodEnd; periodEnd ≤ today; physicalBalance ≥ 0; variance ≠ 0 → varianceReason 5–500 char.
+- Attachments: MIME allow-list (`application/pdf` + `image/*`); size cap `Config.PETTY_CASH.MAX_ATTACHMENT_BYTES` (10 MB default); ≤ `Config.PETTY_CASH.MAX_ATTACHMENTS_PER_ENTRY` (5) per entry.
+
+**Budget Request (Phase 2e)**
+- projectId: FK exists (not deleted).
+- budgetDetailId: FK exists (not deleted); parent Budget must be `Approved` (mid-cycle revisions only).
+- type ∈ Increase / Decrease / Transfer.
+- amount > 0.
+- Transfer: `targetBudgetDetailId` required; must live on the SAME Budget as source; source ≠ target.
+- justification: `Config.BUDGET_REQUEST.MIN_JUSTIFICATION_CHARS` (default 15) .. `MAX_JUSTIFICATION_CHARS` (default 2000).
+- Decrease / Transfer floor: `sourceDetail.plannedAmount − amount ≥ realizedAmount + outstandingAdvanceAmount − Config.BUDGET_REQUEST.MAX_DECREASE_HEADROOM` — enforced on submit and re-checked at Apply time so we can't decrease a line below money that's already been spent or reserved.
+- Reject: `rejectReason` required 5..500 char.
+- Revise: only allowed from Rejected; owner (or `budgetRequest.update.all`) only.
+
 ### 9.4 State Machines
 
 **Expense State Machine**
@@ -97,6 +144,65 @@ Draft ──submit──▶ PendingPM ──approve──▶ PendingFinance ─�
   └──edit──▶ Draft    └─reject─▶ Rejected     └─reject─▶ Rejected        └─reject─▶ Rejected
 ```
 
+**Cash Advance State Machine (Phase 2b)**
+```
+Draft ──submit──▶ PendingPM ──approve──▶ PendingFinance ──approve──▶ PendingDirector ──approve──▶ Approved
+  │                    │                        │                          │                         │
+  │                    └─reject─▶ Rejected     └─reject─▶ Rejected        └─reject─▶ Rejected         │
+  │                                                                                                    │
+  └──edit──▶ Draft                                                                                     ▼
+                                                                                                Disbursed
+                                                                                                    │
+                                                                          submitSettlement ─────────▶ PendingSettlement
+                                                                                                    │
+                                                                                    finalizeSettlement ─▶ Settled
+```
+- `PendingPM` skipped if amount < `CASH_ADVANCE_PM_THRESHOLD` (default IDR 2,000,000).
+- `PendingDirector` skipped if amount < `CASH_ADVANCE_DIRECTOR_THRESHOLD` (default IDR 20,000,000).
+- `finalizeSettlement` with `actualAmount > amount` auto-drafts an `Expense` (linked back via `Expenses.cashAdvanceId` and `CashAdvances.linkedExpenseId`) so the employee reclaims the overspend through the normal Expense approval chain.
+
+**Project Issue State Machine (Phase 2c)**
+```
+                     assign
+        ┌─────────────────────────┐
+        │                         │
+        ▼        start            ▼        resolve            close
+      Open ──────────────▶ InProgress ──────────────▶ Resolved ─────▶ Closed
+        │                       │                        │              │
+        │                       │       ── reopen ───────┴──────────────┘
+        │                       └── resolve ─▶ Resolved (skipping InProgress if a fix is landed by the reporter)
+        │
+        └── delete (own, unassigned only)
+```
+- SLA escalation is orthogonal to status: `Config.ISSUE.SLA_DAYS_BY_PRIORITY` (Critical 1d, High 3d, Medium 7d, Low 14d from `reportedAt`) drives `ReminderService`; once breached, `escalated=true` is written and `ISSUE_ESCALATED` fires (idempotent — once per lifecycle, cleared by Reopen).
+- Manual escalation uses the same flag and notification via `issue.escalate`; it can happen at any Open/InProgress state.
+
+**Petty Cash Fund State Machine (Phase 2d)**
+```
+Active ──suspend──▶ Suspended ──resume──▶ Active
+   │                                       │
+   └── close (currentBalance === 0) ──▶ Closed
+```
+
+**Petty Cash Entry State Machine (Phase 2d)**
+```
+Draft ──submit──▶ Submitted ──approve──▶ Approved ──post──▶ Posted (moves fund balance)
+  │                    │
+  │                    └─reject─▶ Rejected  (terminal)
+  │
+  └──edit──▶ Draft   (owner only, while in Draft)
+```
+- If `amount < Config.APPROVAL.PETTY_CASH_APPROVAL_THRESHOLD` (default IDR 500K), Submit auto-advances Draft → Approved.
+- Post is irreversible; a mistaken Posted entry must be reversed via an Adjustment entry.
+- Post on Spend against a project-linked fund also increments `BudgetDetails.realizedAmount`.
+
+**Petty Cash Reconciliation State Machine (Phase 2d)**
+```
+Draft ──submit──▶ Submitted ──approve──▶ Approved  (writes fund.lastReconciledAt;
+              │                             │        if |variance| > tolerance → auto-post Adjustment entry)
+              └─reject─▶ Rejected  (terminal)
+```
+
 **Budget State Machine**
 ```
 Draft ──submit──▶ Submitted ──approve──▶ Approved
@@ -104,6 +210,18 @@ Draft ──submit──▶ Submitted ──approve──▶ Approved
                        ├─reject─▶ Rejected ──revise──▶ Draft
                        └─revise─▶ Revised ──▶ Draft (loop)
 ```
+
+**Budget Request State Machine (Phase 2e)**
+```
+Draft ──submit──▶ PendingPM ──approve──▶ PendingFinance ──approve──▶ PendingDirector ──approve──▶ Approved ─(auto)─▶ Applied
+  │                    │                        │                          │
+  └──edit──▶ Draft    └─reject─▶ Rejected     └─reject─▶ Rejected        └─reject─▶ Rejected
+                                              (revise ──▶ Draft on any Rejected row)
+```
+- `PendingPM` skipped when amount < `Config.APPROVAL.BUDGET_REQUEST_PM_THRESHOLD` (default IDR 5M).
+- `PendingDirector` skipped when amount < `Config.APPROVAL.BUDGET_REQUEST_DIRECTOR_THRESHOLD` (default IDR 50M).
+- Self-approval auto-skip applies to the PM step only; Finance/Director never self-skip (segregation of duties).
+- The `Approved → Applied` transition is not a separate user action — final approve mutates `BudgetDetails` (and rolls up `Budget.totalPlanned` for Increase/Decrease) in the same transaction. If the mutation fails, the row is left in `Approved` and Finance can retry manually.
 
 **Assignment State Machine**
 ```
@@ -157,6 +275,37 @@ Semua transition ilegal → `INVALID_STATE_TRANSITION` error.
 | expense.approve.finance | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
 | expense.approve.director | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
 | expense.markPaid | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| cashAdvance.create | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ own |
+| cashAdvance.approve.pm | ✓ | ✓ | ✗ | ✓ own project | ✗ | ✗ |
+| cashAdvance.approve.finance | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| cashAdvance.approve.director | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
+| cashAdvance.disburse | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| cashAdvance.settlement.submit | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ own advance |
+| cashAdvance.settlement.finalize | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| issue.read | ✓ all | ✓ all | ✓ all | ✓ team | ✓ all | ✓ own (reporter/assignee) |
+| issue.create | ✓ | ✓ | ✓ | ✓ own | ✓ | ✓ own project |
+| issue.update | ✓ | ✓ | ✗ | ✓ own | ✓ | ✓ own (reporter) |
+| issue.assign | ✓ | ✓ | ✗ | ✓ own project | ✓ | ✗ |
+| issue.resolve | ✓ | ✗ | ✗ | ✓ own | ✓ | ✓ assignee |
+| issue.close | ✓ | ✗ | ✗ | ✓ own | ✓ | ✓ reporter |
+| issue.reopen | ✓ | ✗ | ✗ | ✓ own | ✓ | ✗ |
+| issue.escalate | ✓ | ✓ | ✗ | ✓ own | ✓ | ✗ |
+| issue.delete | ✓ | ✗ | ✗ | ✓ own draft | ✓ own | ✗ |
+| pettyCash.read | ✓ all | ✓ all | ✓ all | ✓ own project | ✓ all | ✓ own fund/entry |
+| pettyCash.fund.open | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| pettyCash.fund.close/suspend | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| pettyCash.create (entry) | ✓ | ✓ | ✓ | ✓ own project | ✓ | ✓ custodian |
+| pettyCash.approve | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| pettyCash.post | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ custodian (auto-approved) |
+| pettyCash.reconcile | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ custodian (submit only) |
+| pettyCash.delete | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ own draft |
+| budgetRequest.read | ✓ all | ✓ all | ✓ all | ✓ own project | ✓ all | ✓ own |
+| budgetRequest.create | ✓ | ✓ | ✓ | ✓ own project | ✓ | ✓ own |
+| budgetRequest.update | ✓ | ✓ | ✓ own draft | ✓ own draft | ✓ own draft | ✓ own draft |
+| budgetRequest.approve.pm | ✓ | ✓ | ✗ | ✓ own project | ✗ | ✗ |
+| budgetRequest.approve.finance | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| budgetRequest.approve.director | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
+| budgetRequest.delete | ✓ | ✗ | ✗ | ✓ own draft | ✗ | ✓ own draft |
 | auditLog.read | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
 | dashboard.* | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ own |
 
@@ -171,7 +320,7 @@ Scope:
 - **All server input** melewati Validator sebelum service
 - **HTML escape** semua text yang di-render di UI menggunakan `<?= ... ?>` (Apps Script auto-escape) — JANGAN pakai `<?!= ... ?>` kecuali untuk content trusted
 - **SQL/Sheet injection**: N/A karena API Sheets sudah aman (bukan text-based query). Tapi hindari passing user input ke `Range.setFormula()`
-- **Drive file upload**: batasi tipe file (image/*, application/pdf), max 10 MB
+- **Drive file upload**: MIME allow-list (`application/pdf` + `image/*`) enforced by `ExpenseValidator._mimeRule()` and `CashAdvanceValidator._mimeRule()`; size caps configurable via `Config.EXPENSE` — defaults 25 MB per attachment, ~34 MB per base64 upload payload, 20 attachments per expense/advance. Operators can lower these; raising them requires updating this doc.
 - **XSS defense**: Content Security Policy via meta tag (limited di Apps Script sandbox, but set what we can)
 
 ### 10.4 Sensitive Data Handling
@@ -202,6 +351,12 @@ Wajib log setiap kejadian:
 | Assignment CRUD | assignment | especially role/allocation changes |
 | Budget submit/approve/reject | budget | |
 | Expense submit/approve/reject/pay | expense | |
+| Cash advance submit/approve/reject/disburse/settle | cashAdvance | old/new status per action |
+| Project issue create/update/assign/resolve/close/reopen/escalate | issue | includes status transition + escalation reason |
+| Petty cash fund open/suspend/resume/close | pettyCash | includes reason on suspend/close |
+| Petty cash entry submit/approve/reject/post/delete | pettyCash | balance impact captured on POST |
+| Petty cash reconciliation submit/approve/reject | pettyCash | includes variance + adjustment entry id |
+| Budget request create/update/submit/approve/reject/revise/apply/delete | budgetRequest | Apply captures source (and Transfer target) planned before/after in `appliedBudgetDetailBefore/After` + `appliedTargetDetailBefore/After` |
 | User role change | user | |
 | Setting change | setting | |
 

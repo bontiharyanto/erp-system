@@ -51,12 +51,28 @@ const Config = Object.freeze({
    * Budget chain: single-step Finance; when totalPlanned exceeds
    * BUDGET_DIRECTOR_THRESHOLD it becomes Finance → Director.
    *
+   * Cash advance chain (Phase 2b) mirrors the Expense shape but with
+   * intentionally lower thresholds — advances are money moving OUT of the
+   * company before a receipt is on hand, so we err toward more approvers.
+   *
    * Chosen profile: CONSERVATIVE.
    */
   APPROVAL: {
     EXPENSE_PM_THRESHOLD: 5000000,       // IDR 5,000,000
     EXPENSE_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
     BUDGET_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
+    CASH_ADVANCE_PM_THRESHOLD: 2000000,       // IDR 2,000,000
+    CASH_ADVANCE_DIRECTOR_THRESHOLD: 20000000, // IDR 20,000,000
+    PETTY_CASH_APPROVAL_THRESHOLD: 200000,     // IDR 200,000 — spends below auto-approve
+    // Phase 2e — Budget Request routing.
+    //   amount < BUDGET_REQUEST_PM_THRESHOLD       → Finance only
+    //   ≤ amount < BUDGET_REQUEST_DIRECTOR_THRESH  → PM → Finance
+    //   ≥ BUDGET_REQUEST_DIRECTOR_THRESHOLD        → PM → Finance → Director
+    //
+    // Thresholds match the Expense ladder because a budget-line increase
+    // effectively pre-approves that much future spend.
+    BUDGET_REQUEST_PM_THRESHOLD: 5000000,      // IDR 5,000,000
+    BUDGET_REQUEST_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
   },
 
   /** Password hashing parameters. */
@@ -117,6 +133,104 @@ const Config = Object.freeze({
   },
 
   /**
+   * Expense-attachment limits (Doc 05 §10.3, audit control 10.3.6).
+   *
+   * `MAX_ATTACHMENT_BYTES` — server-side cap enforced by ExpenseValidator
+   *   for each individual receipt in the attachments[] array. Real-world
+   *   receipts: photo (~2–8 MB), multi-page scanned PDF (up to ~20 MB).
+   *   Default 25 MB gives comfortable headroom without inviting abuse.
+   * `MAX_UPLOAD_PAYLOAD_BYTES` — cap on the base64-encoded upload payload
+   *   accepted by ExpenseController.attachReceipt (base64 is ~1.33× the
+   *   raw file size). Should be at least ⌈MAX_ATTACHMENT_BYTES × 1.33⌉.
+   * `MAX_ATTACHMENTS_PER_EXPENSE` — number of separate receipt files
+   *   allowed per expense.
+   *
+   * Operators can lower these to comply with a stricter policy; raising
+   * them requires an explicit doc-05 update.
+   */
+  EXPENSE: {
+    MAX_ATTACHMENT_BYTES: 25 * 1024 * 1024,       // 25 MB
+    MAX_UPLOAD_PAYLOAD_BYTES: 34 * 1024 * 1024,   // ~25 MB × 1.33 (base64)
+    MAX_ATTACHMENTS_PER_EXPENSE: 20,
+  },
+
+  /**
+   * Project Issues (Phase 2c).
+   *
+   * `SLA_DAYS_BY_PRIORITY` drives the daily escalation sweep in
+   * ReminderService: any issue still in `Open` or `InProgress` past its
+   * priority-defined SLA (measured from `reportedAt`) is marked
+   * `escalated = true`, its `escalatedAt` timestamp set, and the
+   * reporter + project PM(s) + `escalatedTo` user get an
+   * `ISSUE_ESCALATED` notification. The sweep is idempotent — an issue
+   * can only escalate once per lifetime unless it's reopened.
+   *
+   * Attachment caps mirror `EXPENSE` on purpose — same Drive folder
+   * hygiene and MIME allow-list applies (see IssueValidator).
+   */
+  ISSUE: {
+    SLA_DAYS_BY_PRIORITY: {
+      Critical: 1,
+      High: 3,
+      Medium: 7,
+      Low: 14,
+    },
+    MAX_ATTACHMENT_BYTES: 25 * 1024 * 1024,
+    MAX_UPLOAD_PAYLOAD_BYTES: 34 * 1024 * 1024,
+    MAX_ATTACHMENTS_PER_ISSUE: 20,
+  },
+
+  /**
+   * Petty Cash (Phase 2d).
+   *
+   * `MAX_SPEND_AMOUNT` is the hard ceiling per single Spend entry — the
+   * point of a petty-cash float is small values; anything larger belongs
+   * on an Expense with proper approval. Enforced by validator.
+   * `RECEIPT_REQUIRED_ABOVE` — spends over this amount MUST attach a
+   *   receipt before Submit. Below it, receipt is nice-to-have.
+   * `LOW_BALANCE_RATIO` — daily sweep flags `PETTY_CASH_REPLENISH_NEEDED`
+   *   when `currentBalance < openingBalance × ratio`.
+   * `RECON_OVERDUE_DAYS` — days after `periodEnd` a submitted-or-later
+   *   reconciliation is expected; the daily sweep pings the custodian
+   *   + Finance if unreconciled past this.
+   * `VARIANCE_TOLERANCE` — absolute IDR delta between counted-physical
+   *   and ledger balance below which reconciliation auto-passes without
+   *   a written explanation. Above, `varianceReason` is mandatory.
+   *
+   * Attachment caps mirror Expense on purpose.
+   */
+  PETTY_CASH: {
+    MAX_SPEND_AMOUNT: 2000000,           // IDR 2,000,000 hard ceiling per Spend entry
+    RECEIPT_REQUIRED_ABOVE: 100000,      // IDR 100,000
+    LOW_BALANCE_RATIO: 0.2,              // trip at 20 % of opening float
+    RECON_OVERDUE_DAYS: 3,               // days past periodEnd before overdue notification
+    VARIANCE_TOLERANCE: 5000,            // IDR 5,000 auto-pass window
+    MAX_ATTACHMENT_BYTES: 15 * 1024 * 1024,       // 15 MB — receipts, not scans of contracts
+    MAX_UPLOAD_PAYLOAD_BYTES: 20 * 1024 * 1024,   // ~15 MB × 1.33 (base64)
+    MAX_ATTACHMENTS_PER_ENTRY: 5,
+  },
+
+  /**
+   * Budget Request (Phase 2e).
+   *
+   * `STALE_DAYS` — number of days a Pending* request can sit in the chain
+   *   before ReminderService fires a `BUDGET_REQUEST_STALE` daily nudge to
+   *   the current approver + requester (idempotent per fund × day-bucket).
+   * `MAX_DECREASE_HEADROOM` — safety buffer subtracted from
+   *   `realized + outstanding` when validating a Decrease/Transfer source
+   *   line, so a request can't leave a MA line with zero headroom against
+   *   in-flight spend. Set to 0 to disable.
+   * `MIN_JUSTIFICATION_CHARS` — enforced on `justification` field so the
+   *   audit trail carries a real rationale, not "asdf".
+   */
+  BUDGET_REQUEST: {
+    STALE_DAYS: 5,
+    MAX_DECREASE_HEADROOM: 0,
+    MIN_JUSTIFICATION_CHARS: 15,
+    MAX_JUSTIFICATION_CHARS: 2000,
+  },
+
+  /**
    * Daily backup policy — Phase 1g-α.
    *
    * `runDailyBackup()` copies the primary spreadsheet into a "Backups"
@@ -149,10 +263,12 @@ const Config = Object.freeze({
     ASSIGNMENT: true,
     BUDGET: true,
     EXPENSE: true,
+    CASH_ADVANCE: true, // Phase 2b
     DASHBOARD: true,
     NOTIFICATION: true,
-    ISSUES: false, // Phase 2
-    PETTY_CASH: false, // Phase 2
+    ISSUES: true, // Phase 2c
+    PETTY_CASH: true, // Phase 2d
+    BUDGET_REQUEST: true, // Phase 2e
     REPORT_EXPORT: false, // Phase 2
     DARK_MODE: false, // Phase 2
   },

@@ -1,0 +1,647 @@
+<script>
+  /**
+   * Petty Cash module client controller (Phase 2d).
+   *
+   * Routes:
+   *   #/petty-cash              → list (funds + entries tabs)
+   *   #/petty-cash/<fundId>     → single fund detail (ledger + entries + recons)
+   */
+  (function () {
+    'use strict';
+    if (!window.ERP) return;
+
+    var STATE = {
+      funds: [],
+      entries: [],
+      recons: [],
+      users: [],           // for custodian dropdown
+      projects: [],        // for optional project linkage
+      currentFund: null,
+      fundFilter: { status: 'Active', mine: false },
+      entryFilter: { fundId: '', type: '', status: '', mine: false },
+      fundModal: null,
+      entryModal: null,
+      rejectModal: null,
+      reconModal: null,
+    };
+
+    var STATUS_BADGES = {
+      Draft: 'secondary', Submitted: 'warning', Approved: 'info',
+      Rejected: 'danger', Posted: 'success',
+    };
+    var FUND_STATUS_BADGES = { Active: 'success', Suspended: 'warning', Closed: 'secondary' };
+
+    // ---------------- helpers ----------------
+    function fmt(v, fb) { return v == null || v === '' ? (fb || '—') : ERP.escapeHtml(v); }
+    function currency(v) {
+      var n = Number(v) || 0;
+      // Follow app's convention: rely on FormatUtil if exposed, else local IDR
+      try { return n.toLocaleString('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }); }
+      catch (_e) { return 'Rp ' + n.toLocaleString(); }
+    }
+    function fmtDate(iso) {
+      if (!iso) return '—';
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return ERP.escapeHtml(String(iso));
+      return d.toISOString().slice(0, 10);
+    }
+    function rpc(action, payload) {
+      return ERP.api(action, payload || {}).then(function (data) { return { data: data }; });
+    }
+    function currentUserId() {
+      var u = ERP.session && ERP.session.getUser && ERP.session.getUser();
+      return u ? u.id : null;
+    }
+
+    // ---------------- reference data ----------------
+    function loadRefData() {
+      return Promise.all([
+        rpc('project.list', {}).catch(function () { return { data: [] }; }),
+        // Reuse issue.assignableUsers — same shape (userId + name + roleCode).
+        rpc('issue.assignableUsers', {}).catch(function () { return { data: [] }; }),
+      ]).then(function (res) {
+        STATE.projects = (res[0] && res[0].data) || [];
+        STATE.users = ((res[1] && res[1].data) || []).map(function (u) {
+          var suffix = [u.roleCode, u.positionTitle].filter(Boolean).join(' · ');
+          return { id: u.userId, label: u.name + (suffix ? ' — ' + suffix : '') };
+        }).filter(function (u) { return !!u.id; });
+      });
+    }
+
+    // ================================================================
+    // FUND LIST
+    // ================================================================
+
+    function renderFundRows() {
+      var tbody = document.getElementById('erp-pc-fund-rows');
+      if (!tbody) return;
+      var f = STATE.fundFilter;
+      var me = currentUserId();
+      var rows = STATE.funds.filter(function (r) {
+        if (f.status && r.status !== f.status) return false;
+        if (f.mine && r.custodianUserId !== me) return false;
+        return true;
+      });
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-4">No funds match these filters.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map(function (r, idx) {
+        var badge = FUND_STATUS_BADGES[r.status] || 'secondary';
+        var below = r.isBelowThreshold
+          ? '<span class="badge bg-danger ms-1" title="Below threshold">low</span>'
+          : '';
+        return '<tr class="cursor-pointer" data-id="' + ERP.escapeHtml(r.id) + '">'
+          + '<td class="text-muted small">' + (idx + 1) + '</td>'
+          + '<td><a href="#/petty-cash/' + ERP.escapeHtml(r.id) + '" class="text-decoration-none fw-semibold">' + fmt(r.fundNumber) + '</a></td>'
+          + '<td>' + fmt(r.name) + '</td>'
+          + '<td class="small">' + fmt(r.custodianName || r.custodianUserId) + '</td>'
+          + '<td><span class="badge bg-' + badge + '">' + fmt(r.status) + '</span>' + below + '</td>'
+          + '<td class="text-end fw-semibold">' + currency(r.currentBalance) + '</td>'
+          + '<td class="text-end small text-muted">' + currency(r.replenishThreshold) + '</td>'
+          + '<td class="text-end">'
+          + '<a href="#/petty-cash/' + ERP.escapeHtml(r.id) + '" class="btn btn-sm btn-outline-primary">Open</a>'
+          + '</td>'
+          + '</tr>';
+      }).join('');
+      tbody.querySelectorAll('tr[data-id]').forEach(function (tr) {
+        tr.addEventListener('click', function (ev) {
+          if (ev.target.closest('a, button')) return;
+          location.hash = '#/petty-cash/' + tr.getAttribute('data-id');
+        });
+      });
+    }
+
+    function loadFunds() {
+      var tbody = document.getElementById('erp-pc-fund-rows');
+      if (tbody) tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-4">Loading…</td></tr>';
+      return rpc('pettyCash.listFunds', {}).then(function (env) {
+        STATE.funds = (env && env.data) || [];
+        renderFundRows();
+        populateFundSelectors();
+      }).catch(function (err) {
+        if (tbody) tbody.innerHTML = '<tr><td colspan="8" class="text-center text-danger py-4">'
+          + ERP.escapeHtml((err && err.message) || 'Failed to load funds.')
+          + '</td></tr>';
+      });
+    }
+
+    function populateFundSelectors() {
+      var opts = '<option value="">All funds</option>' + STATE.funds.map(function (f) {
+        return '<option value="' + ERP.escapeHtml(f.id) + '">' + ERP.escapeHtml(f.fundNumber + ' — ' + f.name) + '</option>';
+      }).join('');
+      var entryFilter = document.getElementById('erp-pc-entry-fund');
+      if (entryFilter) entryFilter.innerHTML = opts;
+      var entryForm = document.getElementById('erp-pc-entry-form-fund');
+      if (entryForm) {
+        entryForm.innerHTML = STATE.funds
+          .filter(function (f) { return f.status === 'Active'; })
+          .map(function (f) {
+            return '<option value="' + ERP.escapeHtml(f.id) + '">' + ERP.escapeHtml(f.fundNumber + ' — ' + f.name) + '</option>';
+          }).join('') || '<option value="">— no active funds —</option>';
+      }
+    }
+
+    function bindFundFilters() {
+      var status = document.getElementById('erp-pc-fund-status');
+      var mine = document.getElementById('erp-pc-fund-mine');
+      if (status) status.addEventListener('change', function () { STATE.fundFilter.status = status.value; renderFundRows(); });
+      if (mine) mine.addEventListener('change', function () { STATE.fundFilter.mine = mine.checked; renderFundRows(); });
+    }
+
+    // ---------------- Fund modal ----------------
+    function openFundModal() {
+      var modal = STATE.fundModal || new bootstrap.Modal(document.getElementById('erp-pc-fund-modal'));
+      STATE.fundModal = modal;
+
+      var cust = document.getElementById('erp-pc-fund-custodian');
+      cust.innerHTML = '<option value="">— pick a user —</option>' + STATE.users.map(function (u) {
+        return '<option value="' + ERP.escapeHtml(u.id) + '">' + ERP.escapeHtml(u.label) + '</option>';
+      }).join('');
+      var proj = document.getElementById('erp-pc-fund-project');
+      proj.innerHTML = '<option value="">— none —</option>' + STATE.projects.map(function (p) {
+        return '<option value="' + ERP.escapeHtml(p.id) + '">' + ERP.escapeHtml((p.projectNumber || '') + ' — ' + (p.name || p.id)) + '</option>';
+      }).join('');
+      document.getElementById('erp-pc-fund-name').value = '';
+      document.getElementById('erp-pc-fund-opening').value = '';
+      document.getElementById('erp-pc-fund-threshold').value = '';
+      document.getElementById('erp-pc-fund-notes').value = '';
+      document.getElementById('erp-pc-fund-error').style.display = 'none';
+      modal.show();
+    }
+
+    function bindFundFormOnce() {
+      var save = document.getElementById('erp-pc-fund-save');
+      if (!save || save.dataset.bound) return;
+      save.dataset.bound = '1';
+      save.addEventListener('click', function () {
+        var payload = {
+          name: document.getElementById('erp-pc-fund-name').value.trim(),
+          custodianUserId: document.getElementById('erp-pc-fund-custodian').value,
+          openingBalance: Number(document.getElementById('erp-pc-fund-opening').value) || 0,
+          replenishThreshold: Number(document.getElementById('erp-pc-fund-threshold').value) || 0,
+          projectId: document.getElementById('erp-pc-fund-project').value || '',
+          notes: document.getElementById('erp-pc-fund-notes').value,
+        };
+        rpc('pettyCash.openFund', payload).then(function () {
+          STATE.fundModal.hide();
+          ERP.toast('Fund opened.', 'success');
+          loadFunds();
+        }).catch(function (err) {
+          var el = document.getElementById('erp-pc-fund-error');
+          el.className = 'alert alert-danger py-2 small';
+          el.textContent = (err && err.message) || 'Failed to open fund.';
+          el.style.display = 'block';
+        });
+      });
+    }
+
+    // ================================================================
+    // ENTRY LIST
+    // ================================================================
+
+    function renderEntryRows() {
+      var tbody = document.getElementById('erp-pc-entry-rows');
+      if (!tbody) return;
+      var f = STATE.entryFilter;
+      var me = currentUserId();
+      var rows = STATE.entries.filter(function (r) {
+        if (f.fundId && r.fundId !== f.fundId) return false;
+        if (f.type && r.type !== f.type) return false;
+        if (f.status && r.status !== f.status) return false;
+        if (f.mine && r.submittedBy !== me) return false;
+        return true;
+      });
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted py-4">No entries match these filters.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map(function (r, idx) { return _entryRowHtml(r, idx + 1, false); }).join('');
+      _bindEntryActionButtons(tbody);
+    }
+
+    function _entryRowHtml(r, seq, fundScoped) {
+      var badge = STATUS_BADGES[r.status] || 'secondary';
+      var amt = Number(r.amountSigned || 0) || (r.type === 'Spend' ? -Math.abs(r.amount) : Math.abs(r.amount));
+      var sign = amt < 0 ? 'text-danger' : (amt > 0 ? 'text-success' : 'text-muted');
+      return '<tr>'
+        + '<td class="text-muted small">' + seq + '</td>'
+        + '<td class="small fw-semibold">' + fmt(r.entryNumber) + '</td>'
+        + (fundScoped ? '' : '<td class="small">' + fmt(r.fundNumber || r.fundName) + '</td>')
+        + '<td class="small">' + fmt(r.type) + '</td>'
+        + (fundScoped ? '<td>' + fmtDate(r.entryDate) + '</td>' : '')
+        + (fundScoped ? '' : '<td>' + fmt(r.description) + '</td>')
+        + (fundScoped ? '<td>' + fmt(r.type) + '</td>' : '')
+        + (fundScoped ? '<td>' + fmt(r.description) + '</td>' : '<td class="small">' + fmtDate(r.entryDate) + '</td>')
+        + '<td class="text-end ' + sign + ' fw-semibold">' + (amt < 0 ? '−' : '') + currency(Math.abs(amt)) + '</td>'
+        + (fundScoped ? '<td class="text-end small text-muted">' + (r.status === 'Posted' ? currency(r.balanceAfter) : '—') + '</td>' : '')
+        + '<td><span class="badge bg-' + badge + '">' + fmt(r.status) + '</span></td>'
+        + '<td class="text-end">' + _entryActionButtons(r) + '</td>'
+        + '</tr>';
+    }
+
+    function _entryActionButtons(r) {
+      var buttons = [];
+      if (r.status === 'Draft') {
+        buttons.push('<button class="btn btn-sm btn-primary" data-action="submit" data-id="' + ERP.escapeHtml(r.id) + '">Submit</button>');
+      }
+      if (r.status === 'Submitted') {
+        if (ERP.can && ERP.can('pettyCash', 'approve', 'all')) {
+          buttons.push('<button class="btn btn-sm btn-success" data-action="approve" data-id="' + ERP.escapeHtml(r.id) + '">Approve</button>');
+          buttons.push('<button class="btn btn-sm btn-outline-danger" data-action="reject" data-id="' + ERP.escapeHtml(r.id) + '">Reject</button>');
+        }
+      }
+      if (r.status === 'Approved') {
+        if (ERP.can && ERP.can('pettyCash', 'post', 'all')) {
+          buttons.push('<button class="btn btn-sm btn-primary" data-action="post" data-id="' + ERP.escapeHtml(r.id) + '">Post</button>');
+        }
+      }
+      if (!buttons.length) buttons.push('<span class="text-muted small">—</span>');
+      return buttons.join(' ');
+    }
+
+    function _bindEntryActionButtons(scope) {
+      (scope || document).querySelectorAll('[data-action]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var action = btn.getAttribute('data-action');
+          var id = btn.getAttribute('data-id');
+          if (action === 'submit') runEntryAction('pettyCash.submitEntry', { id: id }, 'submitted');
+          else if (action === 'approve') runEntryAction('pettyCash.approveEntry', { id: id }, 'approved');
+          else if (action === 'post') runEntryAction('pettyCash.postEntry', { id: id }, 'posted');
+          else if (action === 'reject') openRejectModal(id);
+        });
+      });
+    }
+
+    function runEntryAction(rpcName, payload, verb) {
+      rpc(rpcName, payload).then(function (env) {
+        ERP.toast('Entry ' + verb + '.', 'success');
+        // Show any soft warnings from the server envelope.
+        var warnings = env && env.data && env.data.meta && env.data.meta.warnings;
+        if (warnings && warnings.length) {
+          warnings.forEach(function (w) { ERP.toast(w.message || w.code || 'warning', 'warning'); });
+        }
+        loadEntries();
+        if (STATE.currentFund) loadFundDetail(STATE.currentFund.id);
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Action failed.', 'danger');
+      });
+    }
+
+    function openRejectModal(id) {
+      var modal = STATE.rejectModal || new bootstrap.Modal(document.getElementById('erp-pc-entry-reject-modal'));
+      STATE.rejectModal = modal;
+      document.getElementById('erp-pc-entry-reject-id').value = id;
+      document.getElementById('erp-pc-entry-reject-reason').value = '';
+      modal.show();
+    }
+
+    function bindRejectFormOnce() {
+      var save = document.getElementById('erp-pc-entry-reject-save');
+      if (!save || save.dataset.bound) return;
+      save.dataset.bound = '1';
+      save.addEventListener('click', function () {
+        var id = document.getElementById('erp-pc-entry-reject-id').value;
+        var reason = document.getElementById('erp-pc-entry-reject-reason').value.trim();
+        rpc('pettyCash.rejectEntry', { id: id, rejectReason: reason }).then(function () {
+          STATE.rejectModal.hide();
+          ERP.toast('Entry rejected.', 'success');
+          loadEntries();
+          if (STATE.currentFund) loadFundDetail(STATE.currentFund.id);
+        }).catch(function (err) {
+          ERP.toast((err && err.message) || 'Reject failed.', 'danger');
+        });
+      });
+    }
+
+    function loadEntries() {
+      var tbody = document.getElementById('erp-pc-entry-rows');
+      if (tbody) tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted py-4">Loading…</td></tr>';
+      return rpc('pettyCash.listEntries', {}).then(function (env) {
+        STATE.entries = (env && env.data) || [];
+        renderEntryRows();
+      }).catch(function (err) {
+        if (tbody) tbody.innerHTML = '<tr><td colspan="9" class="text-center text-danger py-4">'
+          + ERP.escapeHtml((err && err.message) || 'Failed to load entries.')
+          + '</td></tr>';
+      });
+    }
+
+    function bindEntryFilters() {
+      ['erp-pc-entry-fund', 'erp-pc-entry-type', 'erp-pc-entry-status', 'erp-pc-entry-mine'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (!el) return;
+        var key = id.replace('erp-pc-entry-', '');
+        var mapped = { fund: 'fundId', type: 'type', status: 'status', mine: 'mine' }[key];
+        el.addEventListener('change', function () {
+          STATE.entryFilter[mapped] = el.type === 'checkbox' ? el.checked : el.value;
+          renderEntryRows();
+        });
+      });
+      var clear = document.getElementById('erp-pc-entry-clear');
+      if (clear) clear.addEventListener('click', function () {
+        STATE.entryFilter = { fundId: '', type: '', status: '', mine: false };
+        ['erp-pc-entry-fund', 'erp-pc-entry-type', 'erp-pc-entry-status'].forEach(function (id) {
+          var el = document.getElementById(id); if (el) el.value = '';
+        });
+        var mine = document.getElementById('erp-pc-entry-mine');
+        if (mine) mine.checked = false;
+        renderEntryRows();
+      });
+    }
+
+    // ---------------- Entry modal ----------------
+    function openEntryModal(prefillFundId) {
+      var modal = STATE.entryModal || new bootstrap.Modal(document.getElementById('erp-pc-entry-modal'));
+      STATE.entryModal = modal;
+      populateFundSelectors();
+      var fund = document.getElementById('erp-pc-entry-form-fund');
+      if (prefillFundId && fund) fund.value = prefillFundId;
+      var proj = document.getElementById('erp-pc-entry-form-project');
+      proj.innerHTML = '<option value="">— none —</option>' + STATE.projects.map(function (p) {
+        return '<option value="' + ERP.escapeHtml(p.id) + '">' + ERP.escapeHtml((p.projectNumber || '') + ' — ' + (p.name || p.id)) + '</option>';
+      }).join('');
+      document.getElementById('erp-pc-entry-id').value = '';
+      document.getElementById('erp-pc-entry-title').textContent = 'New entry';
+      document.getElementById('erp-pc-entry-form-type').value = 'Spend';
+      document.getElementById('erp-pc-entry-form-amount').value = '';
+      document.getElementById('erp-pc-entry-form-date').value = new Date().toISOString().slice(0, 10);
+      document.getElementById('erp-pc-entry-form-description').value = '';
+      document.getElementById('erp-pc-entry-form-vendor').value = '';
+      document.getElementById('erp-pc-entry-form-notes').value = '';
+      _syncAdjustmentUi();
+      document.getElementById('erp-pc-entry-error').style.display = 'none';
+      modal.show();
+    }
+
+    function _syncAdjustmentUi() {
+      var type = document.getElementById('erp-pc-entry-form-type').value;
+      var wrap = document.getElementById('erp-pc-entry-form-signed-wrap');
+      if (wrap) wrap.style.display = (type === 'Adjustment') ? 'block' : 'none';
+    }
+
+    function bindEntryFormOnce() {
+      var type = document.getElementById('erp-pc-entry-form-type');
+      if (type && !type.dataset.bound) {
+        type.dataset.bound = '1';
+        type.addEventListener('change', _syncAdjustmentUi);
+      }
+      var save = document.getElementById('erp-pc-entry-save');
+      if (!save || save.dataset.bound) return;
+      save.dataset.bound = '1';
+      save.addEventListener('click', function () {
+        var typeVal = document.getElementById('erp-pc-entry-form-type').value;
+        var amt = Number(document.getElementById('erp-pc-entry-form-amount').value) || 0;
+        var payload = {
+          fundId: document.getElementById('erp-pc-entry-form-fund').value,
+          type: typeVal,
+          amount: amt,
+          entryDate: document.getElementById('erp-pc-entry-form-date').value,
+          description: document.getElementById('erp-pc-entry-form-description').value,
+          vendor: document.getElementById('erp-pc-entry-form-vendor').value,
+          projectId: document.getElementById('erp-pc-entry-form-project').value || '',
+          notes: document.getElementById('erp-pc-entry-form-notes').value,
+        };
+        if (typeVal === 'Adjustment') {
+          var sign = Number(document.getElementById('erp-pc-entry-form-signed').value) || 1;
+          payload.amountSigned = sign * Math.abs(amt);
+        }
+        rpc('pettyCash.upsertEntry', payload).then(function () {
+          STATE.entryModal.hide();
+          ERP.toast('Entry drafted.', 'success');
+          loadEntries();
+          if (STATE.currentFund) loadFundDetail(STATE.currentFund.id);
+        }).catch(function (err) {
+          var el = document.getElementById('erp-pc-entry-error');
+          el.className = 'alert alert-danger py-2 small';
+          el.textContent = (err && err.message) || 'Failed to save entry.';
+          el.style.display = 'block';
+        });
+      });
+    }
+
+    // ================================================================
+    // FUND DETAIL
+    // ================================================================
+
+    function loadFundDetail(id) {
+      return rpc('pettyCash.getFund', { id: id }).then(function (env) {
+        var fund = env && env.data;
+        if (!fund) throw new Error('Fund not found.');
+        STATE.currentFund = fund;
+        renderFundDetail(fund);
+      });
+    }
+
+    function renderFundDetail(fund) {
+      document.getElementById('erp-pc-fund-name').textContent = fund.name + ' — ' + fund.fundNumber;
+      document.getElementById('erp-pc-fund-subtitle').textContent =
+        'Status: ' + fund.status + ' · Custodian: ' + (fund.custodianName || fund.custodianUserId);
+      document.getElementById('erp-pc-fund-balance').textContent = currency(fund.currentBalance);
+      document.getElementById('erp-pc-fund-opening').textContent = currency(fund.openingBalance);
+      document.getElementById('erp-pc-fund-threshold').textContent = currency(fund.replenishThreshold);
+      document.getElementById('erp-pc-fund-custodian').textContent = fund.custodianName || fund.custodianUserId;
+
+      var suspendBtn = document.getElementById('erp-pc-fund-suspend-btn');
+      var resumeBtn = document.getElementById('erp-pc-fund-resume-btn');
+      var closeBtn = document.getElementById('erp-pc-fund-close-btn');
+      var reconBtn = document.getElementById('erp-pc-fund-recon-btn');
+      suspendBtn.style.display = fund.status === 'Active' ? '' : 'none';
+      resumeBtn.style.display = fund.status === 'Suspended' ? '' : 'none';
+      closeBtn.style.display = fund.status === 'Closed' ? 'none' : '';
+      reconBtn.style.display = fund.status === 'Closed' ? 'none' : '';
+
+      // Entries table
+      var eTbody = document.getElementById('erp-pc-fund-entry-rows');
+      var entries = (fund.entries || []);
+      if (!entries.length) {
+        eTbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-4">No entries yet.</td></tr>';
+      } else {
+        eTbody.innerHTML = entries.map(function (r) { return _entryRowHtml(r, '', true); }).join('');
+        _bindEntryActionButtons(eTbody);
+      }
+
+      // Recons table
+      var rTbody = document.getElementById('erp-pc-fund-recon-rows');
+      var recons = (fund.reconciliations || []);
+      if (!recons.length) {
+        rTbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-4">No reconciliations on file.</td></tr>';
+      } else {
+        rTbody.innerHTML = recons.map(function (r) {
+          var varClass = Math.abs(Number(r.variance) || 0) > 0 ? 'text-danger fw-semibold' : 'text-success';
+          var statusBadge = { Draft: 'secondary', Submitted: 'warning', Approved: 'success' }[r.status] || 'secondary';
+          var canApprove = r.status === 'Submitted' && ERP.can && ERP.can('pettyCash', 'reconcile', 'all');
+          return '<tr>'
+            + '<td class="small fw-semibold">' + fmt(r.reconciliationNumber) + '</td>'
+            + '<td class="small">' + fmt(r.periodStart) + ' → ' + fmt(r.periodEnd) + '</td>'
+            + '<td class="text-end small">' + currency(r.ledgerBalance) + '</td>'
+            + '<td class="text-end small">' + currency(r.physicalBalance) + '</td>'
+            + '<td class="text-end ' + varClass + '">' + (Number(r.variance) < 0 ? '−' : '') + currency(Math.abs(Number(r.variance) || 0)) + '</td>'
+            + '<td><span class="badge bg-' + statusBadge + '">' + fmt(r.status) + '</span></td>'
+            + '<td class="small text-muted">' + fmt(r.varianceReason || r.notes) + '</td>'
+            + '<td class="text-end">'
+            + (r.status === 'Draft' ? '<button class="btn btn-sm btn-primary" data-recon-action="submit" data-id="' + ERP.escapeHtml(r.id) + '">Submit</button>' : '')
+            + (canApprove ? '<button class="btn btn-sm btn-success" data-recon-action="approve" data-id="' + ERP.escapeHtml(r.id) + '">Approve</button>' : '')
+            + '</td>'
+            + '</tr>';
+        }).join('');
+        rTbody.querySelectorAll('[data-recon-action]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var action = btn.getAttribute('data-recon-action');
+            var id = btn.getAttribute('data-id');
+            var route = action === 'submit' ? 'pettyCash.submitReconciliation' : 'pettyCash.approveReconciliation';
+            rpc(route, { id: id }).then(function () {
+              ERP.toast('Reconciliation ' + (action === 'submit' ? 'submitted' : 'approved') + '.', 'success');
+              loadFundDetail(fund.id);
+            }).catch(function (err) { ERP.toast((err && err.message) || 'Action failed.', 'danger'); });
+          });
+        });
+      }
+    }
+
+    function bindFundDetailButtonsOnce() {
+      var reconBtn = document.getElementById('erp-pc-fund-recon-btn');
+      if (reconBtn && !reconBtn.dataset.bound) {
+        reconBtn.dataset.bound = '1';
+        reconBtn.addEventListener('click', function () {
+          if (!STATE.currentFund) return;
+          openReconModal(STATE.currentFund);
+        });
+      }
+      var suspendBtn = document.getElementById('erp-pc-fund-suspend-btn');
+      if (suspendBtn && !suspendBtn.dataset.bound) {
+        suspendBtn.dataset.bound = '1';
+        suspendBtn.addEventListener('click', function () {
+          if (!STATE.currentFund) return;
+          var reason = window.prompt('Reason for suspending this fund?');
+          if (!reason || reason.length < 5) return;
+          rpc('pettyCash.suspendFund', { id: STATE.currentFund.id, suspendReason: reason })
+            .then(function () { ERP.toast('Fund suspended.', 'success'); loadFundDetail(STATE.currentFund.id); })
+            .catch(function (err) { ERP.toast((err && err.message) || 'Suspend failed.', 'danger'); });
+        });
+      }
+      var resumeBtn = document.getElementById('erp-pc-fund-resume-btn');
+      if (resumeBtn && !resumeBtn.dataset.bound) {
+        resumeBtn.dataset.bound = '1';
+        resumeBtn.addEventListener('click', function () {
+          if (!STATE.currentFund) return;
+          rpc('pettyCash.resumeFund', { id: STATE.currentFund.id })
+            .then(function () { ERP.toast('Fund resumed.', 'success'); loadFundDetail(STATE.currentFund.id); })
+            .catch(function (err) { ERP.toast((err && err.message) || 'Resume failed.', 'danger'); });
+        });
+      }
+      var closeBtn = document.getElementById('erp-pc-fund-close-btn');
+      if (closeBtn && !closeBtn.dataset.bound) {
+        closeBtn.dataset.bound = '1';
+        closeBtn.addEventListener('click', function () {
+          if (!STATE.currentFund) return;
+          var reason = window.prompt('Reason for closing this fund? (fund must be at zero balance and have no open entries)');
+          if (!reason || reason.length < 5) return;
+          rpc('pettyCash.closeFund', { id: STATE.currentFund.id, closeReason: reason })
+            .then(function () { ERP.toast('Fund closed.', 'success'); loadFundDetail(STATE.currentFund.id); })
+            .catch(function (err) { ERP.toast((err && err.message) || 'Close failed.', 'danger'); });
+        });
+      }
+    }
+
+    function openReconModal(fund) {
+      var modal = STATE.reconModal || new bootstrap.Modal(document.getElementById('erp-pc-recon-modal'));
+      STATE.reconModal = modal;
+      document.getElementById('erp-pc-recon-fund-id').value = fund.id;
+      var today = new Date().toISOString().slice(0, 10);
+      var firstOfMonth = today.slice(0, 8) + '01';
+      document.getElementById('erp-pc-recon-start').value = firstOfMonth;
+      document.getElementById('erp-pc-recon-end').value = today;
+      document.getElementById('erp-pc-recon-physical').value = fund.currentBalance || '';
+      document.getElementById('erp-pc-recon-reason').value = '';
+      document.getElementById('erp-pc-recon-error').style.display = 'none';
+      modal.show();
+    }
+
+    function bindReconFormOnce() {
+      function build() {
+        return {
+          fundId: document.getElementById('erp-pc-recon-fund-id').value,
+          periodStart: document.getElementById('erp-pc-recon-start').value,
+          periodEnd: document.getElementById('erp-pc-recon-end').value,
+          physicalBalance: Number(document.getElementById('erp-pc-recon-physical').value) || 0,
+          varianceReason: document.getElementById('erp-pc-recon-reason').value,
+        };
+      }
+      var save = document.getElementById('erp-pc-recon-save');
+      if (save && !save.dataset.bound) {
+        save.dataset.bound = '1';
+        save.addEventListener('click', function () {
+          rpc('pettyCash.upsertReconciliation', build()).then(function () {
+            STATE.reconModal.hide();
+            ERP.toast('Reconciliation drafted.', 'success');
+            if (STATE.currentFund) loadFundDetail(STATE.currentFund.id);
+          }).catch(function (err) {
+            var el = document.getElementById('erp-pc-recon-error');
+            el.className = 'alert alert-danger py-2 small';
+            el.textContent = (err && err.message) || 'Failed.';
+            el.style.display = 'block';
+          });
+        });
+      }
+      var submit = document.getElementById('erp-pc-recon-submit');
+      if (submit && !submit.dataset.bound) {
+        submit.dataset.bound = '1';
+        submit.addEventListener('click', function () {
+          rpc('pettyCash.upsertReconciliation', build()).then(function (env) {
+            var reconId = env && env.data && env.data.id;
+            if (!reconId) throw new Error('Draft failed.');
+            return rpc('pettyCash.submitReconciliation', { id: reconId });
+          }).then(function () {
+            STATE.reconModal.hide();
+            ERP.toast('Reconciliation submitted.', 'success');
+            if (STATE.currentFund) loadFundDetail(STATE.currentFund.id);
+          }).catch(function (err) {
+            var el = document.getElementById('erp-pc-recon-error');
+            el.className = 'alert alert-danger py-2 small';
+            el.textContent = (err && err.message) || 'Failed.';
+            el.style.display = 'block';
+          });
+        });
+      }
+    }
+
+    // ================================================================
+    // ROUTING
+    // ================================================================
+
+    ERP.registerRoute('petty-cash', function (content, route) {
+      var params = route && route.params ? route.params : [];
+      if (params.length && params[0]) {
+        // Fund detail
+        content.innerHTML = document.getElementById('erp-tpl-petty-cash-fund').innerHTML;
+        STATE.currentFund = null;
+        loadRefData().then(function () {
+          bindFundDetailButtonsOnce();
+          bindReconFormOnce();
+          bindRejectFormOnce();
+          return loadFundDetail(params[0]);
+        }).catch(function (err) {
+          content.innerHTML = '<div class="alert alert-danger">' +
+            ERP.escapeHtml((err && err.message) || 'Failed to load fund.') + '</div>';
+        });
+        return;
+      }
+      // List
+      content.innerHTML = document.getElementById('erp-tpl-petty-cash').innerHTML;
+      STATE.fundModal = null; STATE.entryModal = null;
+      STATE.rejectModal = null; STATE.reconModal = null;
+      document.getElementById('erp-pc-new-fund-btn').addEventListener('click', openFundModal);
+      document.getElementById('erp-pc-new-entry-btn').addEventListener('click', function () { openEntryModal(); });
+
+      loadRefData().then(function () {
+        bindFundFilters();
+        bindEntryFilters();
+        bindFundFormOnce();
+        bindEntryFormOnce();
+        bindRejectFormOnce();
+        return Promise.all([loadFunds(), loadEntries()]);
+      });
+    });
+  })();
+</script>

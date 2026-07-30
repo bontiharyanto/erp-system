@@ -69,6 +69,21 @@ const DashboardService = (function () {
       budgets: BudgetRepository.findAll(),
       expenses: ExpenseRepository.findAll(),
       employees: EmployeeRepository.findAll(),
+      cashAdvances: (typeof CashAdvanceRepository !== 'undefined')
+        ? CashAdvanceRepository.findAll()
+        : [],
+      issues: (typeof ProjectIssueRepository !== 'undefined')
+        ? ProjectIssueRepository.findAll()
+        : [],
+      pettyCashFunds: (typeof PettyCashFundRepository !== 'undefined')
+        ? PettyCashFundRepository.findAll()
+        : [],
+      pettyCashEntries: (typeof PettyCashEntryRepository !== 'undefined')
+        ? PettyCashEntryRepository.findAll()
+        : [],
+      budgetRequests: (typeof BudgetRequestRepository !== 'undefined')
+        ? BudgetRequestRepository.findAll()
+        : [],
     };
   }
 
@@ -90,7 +105,17 @@ const DashboardService = (function () {
     const inChainExpenses = s.expenses.filter(function (e) {
       return _inChain(e.status) && !e.isDeleted;
     }).length;
-    const totalPending = pendingBudgets + inChainExpenses;
+    const inChainAdvances = (s.cashAdvances || []).filter(function (a) {
+      return _inChain(a.status) && !a.isDeleted;
+    }).length;
+    const totalPending = pendingBudgets + inChainExpenses + inChainAdvances;
+    const outstandingAdvances = (s.cashAdvances || []).filter(function (a) {
+      return a.status === CASH_ADVANCE_STATUS.DISBURSED
+          || a.status === CASH_ADVANCE_STATUS.PENDING_SETTLEMENT;
+    });
+    const outstandingAdvanceTotal = outstandingAdvances.reduce(function (t, a) {
+      return t + (Number(a.amount) || 0);
+    }, 0);
 
     // Company-wide utilisation across every active/approved budget.
     const utilisation = _utilisation(s.budgets, function (b) {
@@ -105,10 +130,80 @@ const DashboardService = (function () {
       _card('active_value', 'Active contract value', activeValue, 'monetization_on',
         'Sum of active-status projects', null, 'currency'),
       _card('pending_approvals', 'Pending approvals', totalPending, 'rule_folder',
-        pendingBudgets + ' budgets · ' + inChainExpenses + ' expenses', '#/approvals'),
+        pendingBudgets + ' budgets · ' + inChainExpenses + ' expenses · ' + inChainAdvances + ' advances',
+        '#/approvals'),
       _card('budget_utilisation', 'Budget utilisation', utilisation.pct, 'trending_up',
         _fmtCurrency(utilisation.realized) + ' of ' + _fmtCurrency(utilisation.planned), '#/budgets', 'percent'),
+      _card('outstanding_advances', 'Outstanding advances', outstandingAdvances.length,
+        'account_balance_wallet',
+        _fmtCurrency(outstandingAdvanceTotal) + ' out with staff', '#/cash-advances'),
     ];
+
+    // Phase 2c — Issues surface for Director oversight.
+    const openIssues = (s.issues || []).filter(function (i) {
+      return !i.isDeleted
+        && (i.status === ISSUE_STATUS.OPEN || i.status === ISSUE_STATUS.IN_PROGRESS);
+    });
+    const escalatedIssues = openIssues.filter(function (i) { return i.escalated === true; });
+    const criticalOpen = openIssues.filter(function (i) { return i.priority === ISSUE_PRIORITY.CRITICAL; });
+    view.cards.push(
+      _card('open_issues', 'Open issues', openIssues.length, 'report_problem',
+        escalatedIssues.length + ' escalated · ' + criticalOpen.length + ' Critical',
+        '#/issues')
+    );
+    view.tables.escalatedIssues = escalatedIssues.slice(0, 8).map(function (i) {
+      return {
+        id: i.id,
+        issueNumber: i.issueNumber,
+        title: i.title,
+        priority: i.priority,
+        projectId: i.projectId,
+        projectName: _lookupName(s.projects, i.projectId),
+        reportedAt: i.reportedAt,
+        escalatedAt: i.escalatedAt,
+        status: i.status,
+      };
+    });
+
+    // Phase 2d — Petty Cash surface for Director oversight.
+    const pcFunds = (s.pettyCashFunds || []).filter(function (f) { return !f.isDeleted; });
+    const pcActiveFunds = pcFunds.filter(function (f) { return f.status === PETTY_CASH_FUND_STATUS.ACTIVE; });
+    const pcLowFunds = pcActiveFunds.filter(function (f) {
+      const threshold = Number(f.replenishThreshold) || 0;
+      const balance = Number(f.currentBalance) || 0;
+      return threshold > 0 && balance < threshold;
+    });
+    const pcBalanceTotal = pcActiveFunds.reduce(function (a, f) {
+      return a + (Number(f.currentBalance) || 0);
+    }, 0);
+    view.cards.push(
+      _card('petty_cash_balance', 'Petty cash on hand', pcBalanceTotal, 'payments',
+        pcActiveFunds.length + ' funds · ' + pcLowFunds.length + ' below threshold',
+        '#/petty-cash', 'currency')
+    );
+
+    // Phase 2e — Budget request surface for Director oversight.
+    const brqPending = (s.budgetRequests || []).filter(function (r) {
+      return !r.isDeleted
+        && (r.status === BUDGET_REQUEST_STATUS.PENDING_PM
+          || r.status === BUDGET_REQUEST_STATUS.PENDING_FINANCE
+          || r.status === BUDGET_REQUEST_STATUS.PENDING_DIRECTOR);
+    });
+    const brqAppliedYtd = (s.budgetRequests || []).filter(function (r) {
+      return r.status === BUDGET_REQUEST_STATUS.APPLIED
+        && Date.parse(r.appliedAt || r.updatedAt || r.createdAt) >= _yearStart();
+    });
+    const brqAppliedNetDelta = brqAppliedYtd.reduce(function (t, r) {
+      const amt = Number(r.amount) || 0;
+      if (r.type === BUDGET_REQUEST_TYPE.INCREASE) return t + amt;
+      if (r.type === BUDGET_REQUEST_TYPE.DECREASE) return t - amt;
+      return t;
+    }, 0);
+    view.cards.push(
+      _card('budget_requests', 'Budget requests pending', brqPending.length, 'edit_note',
+        brqAppliedYtd.length + ' applied YTD · net ' + _fmtCurrency(brqAppliedNetDelta),
+        '#/budget-requests')
+    );
 
     view.charts.expenseByMonth = _expenseByMonth(s.expenses, 6);
     view.charts.projectStatus = _projectStatusBreakdown(s.projects);
@@ -176,20 +271,75 @@ const DashboardService = (function () {
     }, 0);
     const pctYtd = plannedYtd > 0 ? Math.min(100, Math.round((paidYtd / plannedYtd) * 100)) : 0;
 
+    // Cash advances Finance can act on right now — approvals + disbursement +
+    // settlement finalisation.
+    const financeAdvanceApprovalInbox = (s.cashAdvances || []).filter(function (a) {
+      if (!_inChain(a.status)) return false;
+      const chain = ApprovalService.parse(a.approvalChain);
+      const step = chain ? _currentStep(chain) : null;
+      return !step || step.role === 'FINANCE';
+    });
+    const advancesReadyToDisburse = (s.cashAdvances || []).filter(function (a) {
+      return a.status === CASH_ADVANCE_STATUS.APPROVED && !a.isDeleted;
+    });
+    const advancesReadyToSettle = (s.cashAdvances || []).filter(function (a) {
+      return a.status === CASH_ADVANCE_STATUS.PENDING_SETTLEMENT && !a.isDeleted;
+    });
+    const outstandingAdvances = (s.cashAdvances || []).filter(function (a) {
+      return a.status === CASH_ADVANCE_STATUS.DISBURSED
+          || a.status === CASH_ADVANCE_STATUS.PENDING_SETTLEMENT;
+    });
+    const outstandingTotal = outstandingAdvances.reduce(function (t, a) {
+      return t + (Number(a.amount) || 0);
+    }, 0);
+    const overdueAdvances = outstandingAdvances.filter(function (a) {
+      if (a.status !== CASH_ADVANCE_STATUS.DISBURSED) return false;
+      const t = Date.parse(a.expectedSettlementDate);
+      return !isNaN(t) && t < Date.now();
+    });
+
     view.cards = [
       _card('finance_inbox', 'My approval inbox',
-        financeInbox.length + financeBudgetInbox.length, 'rule_folder',
-        financeInbox.length + ' expenses · ' + financeBudgetInbox.length + ' budgets', '#/approvals'),
-      _card('approved_unpaid', 'Approved · not yet paid', approvedUnpaid.length, 'schedule',
-        _fmtCurrency(approvedUnpaidTotal) + ' pending disbursement', '#/expenses'),
-      _card('paid_ytd', 'Paid YTD', paidYtd, 'payments',
-        'FY ' + new Date().getFullYear() + ' cash-out', null, 'currency'),
+        financeInbox.length + financeBudgetInbox.length + financeAdvanceApprovalInbox.length,
+        'rule_folder',
+        financeInbox.length + ' expenses · ' + financeBudgetInbox.length + ' budgets · ' +
+          financeAdvanceApprovalInbox.length + ' advances',
+        '#/approvals'),
+      _card('approved_unpaid', 'Approved · not yet paid',
+        approvedUnpaid.length + advancesReadyToDisburse.length, 'schedule',
+        _fmtCurrency(approvedUnpaidTotal) + ' expenses · ' +
+          advancesReadyToDisburse.length + ' advances to disburse',
+        '#/expenses'),
+      _card('outstanding_advances', 'Outstanding cash advances', outstandingAdvances.length,
+        'account_balance_wallet',
+        _fmtCurrency(outstandingTotal) + ' out · ' + overdueAdvances.length + ' overdue',
+        '#/cash-advances'),
       _card('utilisation_ytd', 'Utilisation YTD', pctYtd, 'trending_up',
         _fmtCurrency(paidYtd) + ' of ' + _fmtCurrency(plannedYtd), null, 'percent'),
     ];
 
     view.charts.cashflow = _expenseByMonth(s.expenses, 6);
     view.charts.expenseByCategory = _expenseByCategory(s.expenses);
+
+    view.tables.outstandingAdvances = outstandingAdvances
+      .sort(function (a, b) {
+        // Overdue first (earliest expected first), then rest.
+        return String(a.expectedSettlementDate || '').localeCompare(String(b.expectedSettlementDate || ''));
+      })
+      .slice(0, 8)
+      .map(function (a) {
+        const overdue = a.status === CASH_ADVANCE_STATUS.DISBURSED
+          && Date.parse(a.expectedSettlementDate) < Date.now();
+        return {
+          id: a.id,
+          number: a.advanceNumber,
+          projectName: _lookupName(s.projects, a.projectId),
+          amount: Number(a.amount) || 0,
+          expectedSettlementDate: a.expectedSettlementDate,
+          status: a.status,
+          isOverdue: overdue,
+        };
+      });
 
     view.tables.approvedUnpaid = approvedUnpaid
       .sort(function (a, b) { return String(b.approvedAt || '').localeCompare(String(a.approvedAt || '')); })
@@ -202,6 +352,85 @@ const DashboardService = (function () {
           amount: Number(e.amount) || 0,
           approvedAt: e.approvedAt,
           maCode: e.maCode,
+        };
+      });
+
+    // Phase 2d — Petty Cash Finance surface.
+    const pcFunds = (s.pettyCashFunds || []).filter(function (f) { return !f.isDeleted; });
+    const pcActive = pcFunds.filter(function (f) { return f.status === PETTY_CASH_FUND_STATUS.ACTIVE; });
+    const pcLow = pcActive.filter(function (f) {
+      const threshold = Number(f.replenishThreshold) || 0;
+      const balance = Number(f.currentBalance) || 0;
+      return threshold > 0 && balance < threshold;
+    });
+    const pcEntries = (s.pettyCashEntries || []).filter(function (e) { return !e.isDeleted; });
+    const pcPendingApprove = pcEntries.filter(function (e) {
+      return e.status === PETTY_CASH_ENTRY_STATUS.SUBMITTED;
+    });
+    const pcPendingPost = pcEntries.filter(function (e) {
+      return e.status === PETTY_CASH_ENTRY_STATUS.APPROVED;
+    });
+
+    view.cards.push(
+      _card('petty_cash_inbox', 'Petty cash to action',
+        pcPendingApprove.length + pcPendingPost.length, 'payments',
+        pcPendingApprove.length + ' to approve · ' + pcPendingPost.length + ' to post',
+        '#/petty-cash')
+    );
+    if (pcLow.length) {
+      view.cards.push(
+        _card('petty_cash_low', 'Funds below threshold', pcLow.length, 'warning',
+          pcLow.map(function (f) { return f.name; }).join(' · '), '#/petty-cash')
+      );
+    }
+
+    view.tables.pettyCashFunds = pcActive
+      .sort(function (a, b) {
+        const la = (Number(a.replenishThreshold) || 0) - (Number(a.currentBalance) || 0);
+        const lb = (Number(b.replenishThreshold) || 0) - (Number(b.currentBalance) || 0);
+        return lb - la; // lowest-below-threshold first
+      })
+      .slice(0, 8)
+      .map(function (f) {
+        return {
+          id: f.id,
+          number: f.fundNumber,
+          name: f.name,
+          currentBalance: Number(f.currentBalance) || 0,
+          replenishThreshold: Number(f.replenishThreshold) || 0,
+          isBelowThreshold: (Number(f.replenishThreshold) || 0) > 0 &&
+            (Number(f.currentBalance) || 0) < (Number(f.replenishThreshold) || 0),
+        };
+      });
+
+    // Phase 2e — Budget request Finance surface (approval inbox).
+    const financeBrqInbox = (s.budgetRequests || []).filter(function (r) {
+      if (!r || r.isDeleted) return false;
+      if (r.status !== BUDGET_REQUEST_STATUS.PENDING_FINANCE
+        && r.status !== BUDGET_REQUEST_STATUS.PENDING_PM
+        && r.status !== BUDGET_REQUEST_STATUS.PENDING_DIRECTOR) return false;
+      const chain = ApprovalService.parse(r.approvalChain);
+      const step = chain ? _currentStep(chain) : null;
+      return !step || step.role === 'FINANCE';
+    });
+    if (financeBrqInbox.length) {
+      view.cards.push(
+        _card('budget_requests_inbox', 'Budget requests to review', financeBrqInbox.length, 'edit_note',
+          'Waiting on Finance', '#/budget-requests')
+      );
+    }
+    view.tables.budgetRequestsInbox = financeBrqInbox
+      .sort(function (a, b) { return String(b.submittedAt || '').localeCompare(String(a.submittedAt || '')); })
+      .slice(0, 8)
+      .map(function (r) {
+        return {
+          id: r.id,
+          number: r.requestNumber,
+          projectName: _lookupName(s.projects, r.projectId),
+          maCode: r.maCode,
+          type: r.type,
+          amount: Number(r.amount) || 0,
+          submittedAt: r.submittedAt,
         };
       });
   }
@@ -247,22 +476,79 @@ const DashboardService = (function () {
       const step = chain ? _currentStep(chain) : null;
       return step && step.role === 'PM' && myProjectIds.indexOf(e.projectId) !== -1;
     });
+    const pmAdvanceInbox = (s.cashAdvances || []).filter(function (a) {
+      if (!_inChain(a.status)) return false;
+      const chain = ApprovalService.parse(a.approvalChain);
+      const step = chain ? _currentStep(chain) : null;
+      return step && step.role === 'PM' && myProjectIds.indexOf(a.projectId) !== -1;
+    });
+    // Phase 2e — Budget requests where I'm the PM.
+    const pmBrqInbox = (s.budgetRequests || []).filter(function (r) {
+      if (r.isDeleted) return false;
+      if (r.status !== BUDGET_REQUEST_STATUS.PENDING_PM) return false;
+      const chain = ApprovalService.parse(r.approvalChain);
+      const step = chain ? _currentStep(chain) : null;
+      return step && step.role === 'PM' && myProjectIds.indexOf(r.projectId) !== -1;
+    });
 
     // Overdue milestones on my projects.
     const myOverdue = _overdueMilestones(s.milestones).filter(function (m) {
       return myProjectIds.indexOf(m.projectId) !== -1;
     });
 
+    // Phase 2c — Issues on my projects.
+    const myProjectIssues = (s.issues || []).filter(function (i) {
+      return !i.isDeleted && myProjectIds.indexOf(i.projectId) !== -1;
+    });
+    const myOpenIssues = myProjectIssues.filter(function (i) {
+      return i.status === ISSUE_STATUS.OPEN || i.status === ISSUE_STATUS.IN_PROGRESS;
+    });
+    const myEscalatedIssues = myOpenIssues.filter(function (i) { return i.escalated === true; });
+
     view.cards = [
       _card('my_projects', 'My active projects', activeMyProjects.length, 'folder_special',
         myProjects.length + ' total across all statuses', '#/projects'),
       _card('team_size', 'Team headcount', teamHeadcount, 'group',
         'Unique employees across my projects'),
-      _card('pm_inbox', 'Awaiting my approval', pmInbox.length, 'rule_folder',
-        'Expenses on my projects at the PM step', '#/approvals'),
+      _card('pm_inbox', 'Awaiting my approval',
+        pmInbox.length + pmAdvanceInbox.length + pmBrqInbox.length, 'rule_folder',
+        pmInbox.length + ' expenses · ' + pmAdvanceInbox.length + ' advances · ' +
+          pmBrqInbox.length + ' budget requests',
+        '#/approvals'),
       _card('my_overdue', 'Overdue milestones', myOverdue.length, 'schedule',
         myOverdue.length ? 'Attention needed' : 'On track'),
+      _card('my_issues', 'Open issues on my projects', myOpenIssues.length, 'report_problem',
+        myEscalatedIssues.length + ' escalated', '#/issues'),
     ];
+
+    view.tables.escalatedIssues = myEscalatedIssues.slice(0, 8).map(function (i) {
+      return {
+        id: i.id,
+        issueNumber: i.issueNumber,
+        title: i.title,
+        priority: i.priority,
+        projectId: i.projectId,
+        projectName: _lookupName(s.projects, i.projectId),
+        reportedAt: i.reportedAt,
+        assignedTo: i.assignedTo,
+        status: i.status,
+      };
+    });
+
+    view.tables.budgetRequestsInbox = pmBrqInbox
+      .sort(function (a, b) { return String(b.submittedAt || '').localeCompare(String(a.submittedAt || '')); })
+      .slice(0, 8)
+      .map(function (r) {
+        return {
+          id: r.id,
+          number: r.requestNumber,
+          projectName: _lookupName(s.projects, r.projectId),
+          maCode: r.maCode,
+          type: r.type,
+          amount: Number(r.amount) || 0,
+          submittedAt: r.submittedAt,
+        };
+      });
 
     view.charts.teamAllocation = _teamAllocation(teamAssignments, myProjects, s.employees);
 
@@ -305,6 +591,17 @@ const DashboardService = (function () {
     const drafts = myExpenses.filter(function (e) { return e.status === EXPENSE_STATUS.DRAFT; });
     const reimbursed = myExpenses.filter(function (e) { return e.status === EXPENSE_STATUS.PAID; });
 
+    const myAdvances = (s.cashAdvances || []).filter(function (a) { return a.requesterId === ctx.userId; });
+    const myOpenAdvances = myAdvances.filter(function (a) {
+      return a.status === CASH_ADVANCE_STATUS.DISBURSED
+          || a.status === CASH_ADVANCE_STATUS.PENDING_SETTLEMENT;
+    });
+    const myOverdueAdvances = myOpenAdvances.filter(function (a) {
+      if (a.status !== CASH_ADVANCE_STATUS.DISBURSED) return false;
+      const t = Date.parse(a.expectedSettlementDate);
+      return !isNaN(t) && t < Date.now();
+    });
+
     // Milestones on my projects due in the next 30 days (or already overdue).
     const horizon = Date.now() + 30 * 86400 * 1000;
     const upcoming = s.milestones.filter(function (m) {
@@ -316,16 +613,67 @@ const DashboardService = (function () {
       return String(a.dueDate || '').localeCompare(String(b.dueDate || ''));
     });
 
+    // Phase 2c — issues where I'm the reporter or assignee.
+    const myIssues = (s.issues || []).filter(function (i) {
+      return !i.isDeleted
+        && (i.reportedBy === ctx.userId || i.assignedTo === ctx.userId);
+    });
+    const myOpenIssues = myIssues.filter(function (i) {
+      return i.status === ISSUE_STATUS.OPEN || i.status === ISSUE_STATUS.IN_PROGRESS;
+    });
+    const myAssignedIssues = myIssues.filter(function (i) {
+      return i.assignedTo === ctx.userId
+        && (i.status === ISSUE_STATUS.OPEN || i.status === ISSUE_STATUS.IN_PROGRESS);
+    });
+    const myResolvedAwaitingVerify = myIssues.filter(function (i) {
+      return i.reportedBy === ctx.userId && i.status === ISSUE_STATUS.RESOLVED;
+    });
+
     view.cards = [
       _card('my_assignments', 'Active assignments', myAssignments.length, 'group_work',
         myProjectIds.length + ' project' + (myProjectIds.length === 1 ? '' : 's'), '#/assignments'),
       _card('my_in_flight', 'Expenses in flight', inFlight.length, 'receipt_long',
         drafts.length + ' still in Draft', '#/expenses'),
+      _card('my_advances', 'Cash advances open', myOpenAdvances.length, 'account_balance_wallet',
+        myOverdueAdvances.length
+          ? myOverdueAdvances.length + ' overdue — settle now'
+          : (myOpenAdvances.length ? 'Waiting for settlement' : 'None outstanding'),
+        '#/cash-advances'),
       _card('my_upcoming', 'Milestones · next 30d', upcoming.length, 'flag',
         'Includes anything overdue', '#/projects'),
-      _card('my_paid', 'Reimbursed to date', reimbursed.length, 'payments',
-        _fmtCurrency(reimbursed.reduce(function (a, e) { return a + (Number(e.amount) || 0); }, 0)) + ' paid'),
+      _card('my_issues', 'Issues on my plate', myOpenIssues.length, 'report_problem',
+        myAssignedIssues.length + ' assigned to me · ' + myResolvedAwaitingVerify.length + ' awaiting my verify',
+        '#/issues'),
     ];
+
+    // Phase 2d — Petty Cash custodian surface (only if the caller holds a fund).
+    const myFunds = (s.pettyCashFunds || []).filter(function (f) {
+      return !f.isDeleted && f.custodianUserId === ctx.userId;
+    });
+    if (myFunds.length) {
+      const myLow = myFunds.filter(function (f) {
+        const threshold = Number(f.replenishThreshold) || 0;
+        return threshold > 0 && (Number(f.currentBalance) || 0) < threshold;
+      });
+      const myBalance = myFunds.reduce(function (a, f) { return a + (Number(f.currentBalance) || 0); }, 0);
+      view.cards.push(
+        _card('my_petty_cash', 'Petty cash I hold', myBalance, 'payments',
+          myFunds.length + ' fund' + (myFunds.length === 1 ? '' : 's') +
+            (myLow.length ? ' · ' + myLow.length + ' below threshold' : ''),
+          '#/petty-cash', 'currency')
+      );
+      view.tables.myPettyCashFunds = myFunds.map(function (f) {
+        return {
+          id: f.id,
+          number: f.fundNumber,
+          name: f.name,
+          currentBalance: Number(f.currentBalance) || 0,
+          replenishThreshold: Number(f.replenishThreshold) || 0,
+          isBelowThreshold: (Number(f.replenishThreshold) || 0) > 0 &&
+            (Number(f.currentBalance) || 0) < (Number(f.replenishThreshold) || 0),
+        };
+      });
+    }
 
     view.tables.myAssignments = myAssignments.slice(0, 8).map(function (a) {
       const p = _findById(s.projects, a.projectId);
@@ -362,6 +710,75 @@ const DashboardService = (function () {
           projectName: _lookupName(s.projects, e.projectId),
         };
       });
+    view.tables.myAdvances = myOpenAdvances
+      .sort(function (a, b) {
+        return String(a.expectedSettlementDate || '').localeCompare(String(b.expectedSettlementDate || ''));
+      })
+      .slice(0, 6)
+      .map(function (a) {
+        const overdue = a.status === CASH_ADVANCE_STATUS.DISBURSED
+          && Date.parse(a.expectedSettlementDate) < Date.now();
+        return {
+          id: a.id,
+          number: a.advanceNumber,
+          amount: Number(a.amount) || 0,
+          status: a.status,
+          expectedSettlementDate: a.expectedSettlementDate,
+          projectName: _lookupName(s.projects, a.projectId),
+          isOverdue: overdue,
+        };
+      });
+
+    // Phase 2c — issues awaiting my action (either mine to work, or mine to verify).
+    const myIssueQueue = myOpenIssues.concat(myResolvedAwaitingVerify);
+    view.tables.myIssues = myIssueQueue
+      .slice(0, 8)
+      .map(function (i) {
+        return {
+          id: i.id,
+          issueNumber: i.issueNumber,
+          title: i.title,
+          priority: i.priority,
+          status: i.status,
+          projectName: _lookupName(s.projects, i.projectId),
+          reportedAt: i.reportedAt,
+          escalated: i.escalated === true,
+          role: i.assignedTo === ctx.userId ? 'assignee' : 'reporter',
+        };
+      });
+
+    // Phase 2e — Budget requests I raised, sorted by activity.
+    const myBrq = (s.budgetRequests || []).filter(function (r) {
+      return !r.isDeleted && r.requesterId === ctx.userId;
+    });
+    const myBrqInFlight = myBrq.filter(function (r) {
+      return r.status === BUDGET_REQUEST_STATUS.DRAFT
+        || r.status === BUDGET_REQUEST_STATUS.PENDING_PM
+        || r.status === BUDGET_REQUEST_STATUS.PENDING_FINANCE
+        || r.status === BUDGET_REQUEST_STATUS.PENDING_DIRECTOR;
+    });
+    if (myBrq.length) {
+      view.cards.push(
+        _card('my_budget_requests', 'My budget requests', myBrqInFlight.length, 'edit_note',
+          myBrqInFlight.length + ' in flight · ' + (myBrq.length - myBrqInFlight.length) + ' closed',
+          '#/budget-requests')
+      );
+      view.tables.myBudgetRequests = myBrq
+        .sort(function (a, b) { return String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')); })
+        .slice(0, 6)
+        .map(function (r) {
+          return {
+            id: r.id,
+            number: r.requestNumber,
+            projectName: _lookupName(s.projects, r.projectId),
+            maCode: r.maCode,
+            type: r.type,
+            amount: Number(r.amount) || 0,
+            status: r.status,
+            submittedAt: r.submittedAt,
+          };
+        });
+    }
   }
 
   // -----------------------------------------------------------------

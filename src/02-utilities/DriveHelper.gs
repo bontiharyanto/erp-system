@@ -78,6 +78,62 @@ const DriveHelper = (function () {
   }
 
   /**
+   * Per-cash-advance receipt folder. Settlement uploads land under
+   * `<project>/cash-advances/<CA number>/`. Falls back to a top-level
+   * `orphan-cash-advances/` folder when the project folder is missing.
+   *
+   * @param {GoogleAppsScript.Drive.Folder|null} projectFolder
+   * @param {string} advanceNumber e.g. "CA-2026-0001"
+   */
+  function ensureCashAdvanceFolder(projectFolder, advanceNumber) {
+    let parent;
+    if (projectFolder) {
+      parent = getOrCreateChild(projectFolder, 'cash-advances');
+    } else {
+      const root = getDriveRoot();
+      parent = getOrCreateChild(root, 'orphan-cash-advances');
+    }
+    return getOrCreateChild(parent, advanceNumber);
+  }
+
+  /**
+   * Per-issue evidence folder. Screenshots, logs, and any other files
+   * attached during triage / resolution land under
+   * `<project>/issues/<ISS number>/`. Falls back to a top-level
+   * `orphan-issues/` folder when the project folder is missing.
+   *
+   * @param {GoogleAppsScript.Drive.Folder|null} projectFolder
+   * @param {string} issueNumber e.g. "ISS-2026-0001"
+   */
+  function ensureIssueFolder(projectFolder, issueNumber) {
+    let parent;
+    if (projectFolder) {
+      parent = getOrCreateChild(projectFolder, 'issues');
+    } else {
+      const root = getDriveRoot();
+      parent = getOrCreateChild(root, 'orphan-issues');
+    }
+    return getOrCreateChild(parent, issueNumber);
+  }
+
+  /**
+   * Per-entry evidence folder for petty cash. Receipts and adjustment
+   * memos land under `<root>/petty-cash/<PCF number>/<PCE number>/`.
+   * Petty cash funds are org-wide (not always tied to a project) so we
+   * keep them under a dedicated `petty-cash/` root subfolder rather
+   * than nesting under a project.
+   *
+   * @param {string} fundNumber e.g. "PCF-2026-001"
+   * @param {string} entryNumber e.g. "PCE-2026-0001"
+   */
+  function ensurePettyCashEntryFolder(fundNumber, entryNumber) {
+    const root = getDriveRoot();
+    const bucket = getOrCreateChild(root, 'petty-cash');
+    const fundFolder = getOrCreateChild(bucket, fundNumber || 'orphan-fund');
+    return getOrCreateChild(fundFolder, entryNumber);
+  }
+
+  /**
    * Upload a receipt file from a base64-encoded payload. Meant to be
    * called from an RPC handler; the browser encodes File objects with
    * FileReader before shipping them over `google.script.run`.
@@ -136,6 +192,9 @@ const DriveHelper = (function () {
     createClientFolder: createClientFolder,
     createEmployeeFolder: createEmployeeFolder,
     ensureExpenseFolder: ensureExpenseFolder,
+    ensureCashAdvanceFolder: ensureCashAdvanceFolder,
+    ensureIssueFolder: ensureIssueFolder,
+    ensurePettyCashEntryFolder: ensurePettyCashEntryFolder,
     uploadBase64: uploadBase64,
     trashFile: trashFile,
     getFile: getFile,
