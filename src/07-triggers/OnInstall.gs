@@ -1780,6 +1780,73 @@ const OnInstall = (function () {
     return summary;
   }
 
+  /**
+   * Force-authorize every OAuth scope declared in appsscript.json.
+   *
+   * Apps Script consent is scoped: even when the manifest lists a
+   * scope, the *deploying user* only actually consents to it the
+   * first time a function invokes an API in that scope from the
+   * editor. If a phase adds a brand-new scope (e.g. Phase 2i added
+   * Calendar), the deployed web app will fail with
+   *   "The script does not have permission to perform that action.
+   *    Required permissions: (…/calendar || …/feeds)"
+   * until the deployer runs *some* function that statically references
+   * that API — because Apps Script's scope detection is static
+   * per-invocation.
+   *
+   * This helper touches every sensitive service the ERP declares
+   * so that a single run from the editor (Run → authorizeAllScopes)
+   * covers everything at once and the deployed web app immediately
+   * regains full functionality. All calls are read-only and safe.
+   *
+   * Idempotent — safe to re-run after any future scope addition.
+   */
+  function authorizeAllScopes() {
+    const results = { ok: [], failed: [] };
+
+    function step(name, fn) {
+      try {
+        fn();
+        results.ok.push(name);
+        console.log('authorize.ok: ' + name);
+      } catch (e) {
+        results.failed.push({ name: name, err: String(e && e.message ? e.message : e) });
+        console.warn('authorize.failed: ' + name + ' — ' + e.message);
+      }
+    }
+
+    step('spreadsheets', function () {
+      SpreadsheetApp.openById(Config.SPREADSHEET_ID).getName();
+    });
+    step('drive', function () {
+      DriveApp.getRootFolder().getName();
+    });
+    step('gmail.send', function () {
+      MailApp.getRemainingDailyQuota();
+    });
+    step('script.scriptapp', function () {
+      ScriptApp.getProjectTriggers().length;
+    });
+    step('script.container.ui', function () {
+      HtmlService.createHtmlOutput('<b>ok</b>').getContent();
+    });
+    step('userinfo.email', function () {
+      Session.getActiveUser().getEmail();
+    });
+    step('script.storage', function () {
+      PropertiesService.getScriptProperties().getKeys();
+    });
+    step('script.locale', function () {
+      Session.getScriptTimeZone();
+    });
+    step('calendar', function () {
+      CalendarApp.getAllOwnedCalendars();
+    });
+
+    console.log('authorizeAllScopes summary: ' + JSON.stringify(results));
+    return results;
+  }
+
   return {
     setupSpreadsheet: setupSpreadsheet,
     setupDriveRoot: setupDriveRoot,
@@ -1806,6 +1873,7 @@ const OnInstall = (function () {
     migrateUserTheme: migrateUserTheme,
     migrateTimesheet: migrateTimesheet,
     migrateAll: migrateAll,
+    authorizeAllScopes: authorizeAllScopes,
     installNotificationTriggers: installNotificationTriggers,
     uninstallNotificationTriggers: uninstallNotificationTriggers,
     installBackupTrigger: installBackupTrigger,
@@ -1929,6 +1997,23 @@ function migrateTimesheet() {
 
 function migrateAll() {
   return OnInstall.migrateAll();
+}
+
+/**
+ * Force-authorize every OAuth scope declared in appsscript.json.
+ *
+ * Run this ONCE from the Apps Script editor (Run → authorizeAllScopes)
+ * as the deploying user whenever a new phase adds a scope that the
+ * deployer has not previously consented to (e.g. Phase 2i's Calendar
+ * scope). Without it the deployed web app hits
+ *   "The script does not have permission to perform that action.
+ *    Required permissions: (…/calendar || …/feeds)"
+ * when RPC handlers actually call the new API.
+ *
+ * All calls inside are read-only and side-effect-free.
+ */
+function authorizeAllScopes() {
+  return OnInstall.authorizeAllScopes();
 }
 
 function installBackupTrigger() {
