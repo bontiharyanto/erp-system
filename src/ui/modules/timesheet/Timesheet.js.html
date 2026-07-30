@@ -70,8 +70,8 @@
     function loadRefData() {
       var jobs = [];
       if (!STATE.projects.length) {
-        jobs.push(ERP.api('project.list', {}).then(function (res) {
-          STATE.projects = (res && res.data && res.data.rows) || res.data || [];
+        jobs.push(ERP.api('project.list', {}).then(function (rows) {
+          STATE.projects = Array.isArray(rows) ? rows : [];
         }));
       }
       return Promise.all(jobs);
@@ -152,7 +152,7 @@
       if (f.mine) payload.mine = true;
       if (f.awaitingMe) payload.awaitingMe = true;
       return ERP.api('timesheet.list', payload).then(function (res) {
-        STATE.rows = (res && res.data && res.data.rows) || [];
+        STATE.rows = (res && res.rows) || [];
         renderList();
       }).catch(function (err) {
         ERP.toast((err && err.message) || 'Failed to load timesheets.', 'danger');
@@ -161,7 +161,7 @@
 
     function loadMetrics() {
       return ERP.api('timesheet.stats', {}).then(function (res) {
-        var d = (res && res.data) || {};
+        var d = res || {};
         var $ = function (id) { return document.getElementById(id); };
         if ($('erp-ts-metric-draft')) $('erp-ts-metric-draft').textContent = d.currentDraftCount || 0;
         if ($('erp-ts-metric-submitted')) $('erp-ts-metric-submitted').textContent = d.currentSubmittedCount || 0;
@@ -535,7 +535,7 @@
       };
       return ERP.api('timesheet.upsertWeek', payload).then(function (res) {
         ERP.toast('Saved.', 'success');
-        STATE.current = (res && res.data) || STATE.current;
+        STATE.current = res || STATE.current;
         window.location.hash = '#/timesheets/' + STATE.current.id;
       }).catch(function (err) {
         ERP.toast((err && err.message) || 'Save failed.', 'danger');
@@ -549,8 +549,8 @@
         if (!STATE.current || !STATE.current.id) return;
         return ERP.api('timesheet.submit', { id: STATE.current.id });
       }).then(function (res) {
-        if (res && res.data) {
-          STATE.current = res.data;
+        if (res) {
+          STATE.current = res;
           ERP.toast('Submitted for approval.', 'success');
           renderEditor();
         }
@@ -564,7 +564,7 @@
       if (!confirm('Approve this timesheet?')) return;
       ERP.api('timesheet.approve', { id: STATE.current.id }).then(function (res) {
         ERP.toast('Approved.', 'success');
-        STATE.current = (res && res.data) || STATE.current;
+        STATE.current = res || STATE.current;
         renderEditor();
       }).catch(function (err) {
         ERP.toast((err && err.message) || 'Approve failed.', 'danger');
@@ -582,7 +582,7 @@
       ERP.api('timesheet.reject', { id: STATE.current.id, reason: reason }).then(function (res) {
         if (STATE.rejectModal) STATE.rejectModal.hide();
         ERP.toast('Rejected. Employee has been notified.', 'success');
-        STATE.current = (res && res.data) || STATE.current;
+        STATE.current = res || STATE.current;
         renderEditor();
       }).catch(function (err) {
         ERP.toast((err && err.message) || 'Reject failed.', 'danger');
@@ -596,7 +596,7 @@
         ERP.toast('Locked.', 'success');
         return ERP.api('timesheet.get', { id: STATE.current.id });
       }).then(function (res) {
-        STATE.current = (res && res.data) || STATE.current;
+        STATE.current = res || STATE.current;
         renderEditor();
       }).catch(function (err) {
         ERP.toast((err && err.message) || 'Lock failed.', 'danger');
@@ -610,7 +610,7 @@
         ERP.toast('Unlocked.', 'success');
         return ERP.api('timesheet.get', { id: STATE.current.id });
       }).then(function (res) {
-        STATE.current = (res && res.data) || STATE.current;
+        STATE.current = res || STATE.current;
         renderEditor();
       }).catch(function (err) {
         ERP.toast((err && err.message) || 'Unlock failed.', 'danger');
@@ -671,13 +671,13 @@
 
     function loadWeek(iso) {
       return ERP.api('timesheet.myCurrentWeek', iso ? { weekStartDate: iso } : {}).then(function (res) {
-        STATE.current = (res && res.data) || null;
+        STATE.current = res || null;
       });
     }
 
     function loadById(id) {
       return ERP.api('timesheet.get', { id: id }).then(function (res) {
-        STATE.current = (res && res.data) || null;
+        STATE.current = res || null;
       });
     }
 
