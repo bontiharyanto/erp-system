@@ -63,19 +63,22 @@ BACKEND_LIST_SCOPE = {
     "client":        "admin-only",
     "budgetCategory":"admin-only",
     "user":          "admin-only",
-    # Domain — mostly client-scoped (LEAK RISK for team/own roles).
-    "project":       "client-scoped",
-    "milestone":     "client-scoped",
-    "assignment":    "client-scoped",
-    "employee":      "client-scoped",
-    "budget":        "client-scoped",
-    "budgetRequest": "client-scoped",
-    "expense":       "client-scoped",
-    "cashAdvance":   "client-scoped",
-    "issue":         "client-scoped",
-    "pettyCash":     "client-scoped",
-    "timesheet":     "client-scoped",
-    "report":        "client-scoped",
+    # Domain — auto-scoped via ScopeService.scopeRows() in each list().
+    # See src/04-services/ScopeService.gs for the per-resource rules.
+    "project":       "auto",
+    "milestone":     "auto",
+    "assignment":    "auto",
+    "employee":      "auto",
+    "budget":        "auto",
+    "budgetRequest": "auto",
+    "expense":       "auto",
+    "cashAdvance":   "auto",
+    "issue":         "auto",   # Uses own _visibilityFilter (predates ScopeService).
+    "pettyCash":     "auto",   # Uses own _visibilityFilterFunds.
+    "timesheet":     "auto",   # Inline scope filter in list().
+    # Report is aggregate-oriented; filtered per-report via `audience` +
+    # PM-specific ProjectRepository.findByManager(). Not a scopeRows fit.
+    "report":        "auto",
     "calendar":      "auto-per-user",
     "notification":  "auto-per-user",
     "savedFilter":   "auto-per-user",

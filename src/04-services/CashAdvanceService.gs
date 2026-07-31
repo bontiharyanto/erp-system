@@ -264,6 +264,9 @@ const CashAdvanceService = (function () {
     PermissionService.require(ctx, 'cashAdvance', 'read', 'own');
     let rows = CashAdvanceRepository.findAll();
 
+    // Defense-in-depth: scope filter BEFORE payload filters.
+    rows = ScopeService.scopeRows(rows, ctx, 'cashAdvance');
+
     if (payload) {
       if (payload.projectId) {
         rows = rows.filter(function (a) { return a.projectId === payload.projectId; });
@@ -326,6 +329,7 @@ const CashAdvanceService = (function () {
     if (!payload || !payload.id) throw ValidationError('id is required.');
     const rec = CashAdvanceRepository.findById(payload.id);
     if (!rec) throw NotFoundError('CashAdvance', payload.id);
+    ScopeService.requireRowVisible(rec, ctx, 'cashAdvance');
     return Response.ok(_expand(rec, { includeAttachments: true, includeLinkedExpense: true }));
   }
 

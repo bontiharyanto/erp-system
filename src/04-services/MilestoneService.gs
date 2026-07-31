@@ -19,7 +19,10 @@ const MilestoneService = (function () {
     PermissionService.require(ctx, 'milestone', 'read', 'own');
     if (!payload || !payload.projectId) throw ValidationError('projectId is required.');
     const rows = MilestoneRepository.findByProject(payload.projectId);
-    return Response.ok(rows);
+    // Milestone visibility follows project visibility. If the caller
+    // can't see this project, the list must come back empty even if
+    // they know the projectId.
+    return Response.ok(ScopeService.scopeRows(rows, ctx, 'milestone'));
   }
 
   function get(payload, ctx) {
@@ -27,6 +30,7 @@ const MilestoneService = (function () {
     if (!payload || !payload.id) throw ValidationError('id is required.');
     const rec = MilestoneRepository.findById(payload.id);
     if (!rec) throw NotFoundError('Milestone', payload.id);
+    ScopeService.requireRowVisible(rec, ctx, 'milestone');
     return Response.ok(rec);
   }
 

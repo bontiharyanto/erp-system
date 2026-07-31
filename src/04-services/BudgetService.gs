@@ -311,6 +311,11 @@ const BudgetService = (function () {
     PermissionService.require(ctx, 'budget', 'read', 'own');
     let rows = BudgetRepository.findAll();
 
+    // Defense-in-depth: budgets are visible only for projects the
+    // caller can see (scope-agnostic — 'team' and 'own' resolve to
+    // the same "your projects" set for budget).
+    rows = ScopeService.scopeRows(rows, ctx, 'budget');
+
     if (payload) {
       if (payload.projectId) rows = rows.filter(function (b) { return b.projectId === payload.projectId; });
       if (payload.fiscalYear) {
@@ -349,6 +354,7 @@ const BudgetService = (function () {
     if (!payload || !payload.id) throw ValidationError('id is required.');
     const rec = BudgetRepository.findById(payload.id);
     if (!rec) throw NotFoundError('Budget', payload.id);
+    ScopeService.requireRowVisible(rec, ctx, 'budget');
     return Response.ok(_expand(rec, { includeDetails: true }));
   }
 

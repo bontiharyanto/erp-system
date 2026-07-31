@@ -71,6 +71,11 @@ const ProjectService = (function () {
     const q = (payload && payload.query) || '';
     let rows = q ? ProjectRepository.search(q) : ProjectRepository.findAll();
 
+    // Defense-in-depth: filter to caller's effective scope BEFORE any
+    // user-supplied filters. Prevents a curl/DevTools user from
+    // over-fetching by simply omitting the filter payload.
+    rows = ScopeService.scopeRows(rows, ctx, 'project');
+
     if (payload) {
       if (payload.clientId) rows = rows.filter(function (p) { return p.clientId === payload.clientId; });
       if (payload.managerId) rows = rows.filter(function (p) { return p.managerId === payload.managerId; });
@@ -107,6 +112,7 @@ const ProjectService = (function () {
     if (!payload || !payload.id) throw ValidationError('id is required.');
     const rec = ProjectRepository.findById(payload.id);
     if (!rec) throw NotFoundError('Project', payload.id);
+    ScopeService.requireRowVisible(rec, ctx, 'project');
     return Response.ok(_expand(rec, { includeDriveUrl: true, includeMilestones: true }));
   }
 

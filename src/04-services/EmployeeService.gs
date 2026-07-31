@@ -34,8 +34,8 @@ const EmployeeService = (function () {
     PermissionService.require(ctx, 'employee', 'read', 'own');
     const q = (payload && payload.query) || '';
     const rows = q ? EmployeeRepository.search(q) : EmployeeRepository.findAll();
-    // Optional filters
-    let filtered = rows;
+    // Defense-in-depth: apply scope filter first.
+    let filtered = ScopeService.scopeRows(rows, ctx, 'employee');
     if (payload && payload.departmentId) {
       filtered = filtered.filter(function (e) { return e.departmentId === payload.departmentId; });
     }
@@ -67,14 +67,9 @@ const EmployeeService = (function () {
     if (!payload || !payload.id) throw ValidationError('id is required.');
     const rec = EmployeeRepository.findById(payload.id);
     if (!rec) throw NotFoundError('Employee', payload.id);
-    // Scope check for 'own' — an employee can only read their own record
-    // unless they have wider read permission.
-    if (!PermissionService.can(ctx, 'employee', 'read', 'all') &&
-        !PermissionService.can(ctx, 'employee', 'read', 'team')) {
-      if (ctx.employeeId !== rec.id) {
-        throw PermissionError('employee', 'read');
-      }
-    }
+    // Scope check — team users see employees on their visible projects,
+    // 'own' users see only themselves. Handled uniformly via ScopeService.
+    ScopeService.requireRowVisible(rec, ctx, 'employee');
     return Response.ok(_expand(rec, { includeDriveUrl: true }));
   }
 

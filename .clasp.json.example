@@ -65,6 +65,7 @@
     "src/03-repositories/UserNotificationChannelRepository.gs",
     "src/04-services/AuditService.gs",
     "src/04-services/PermissionService.gs",
+    "src/04-services/ScopeService.gs",
     "src/04-services/EmailService.gs",
     "src/04-services/TelegramService.gs",
     "src/04-services/GoogleChatService.gs",
