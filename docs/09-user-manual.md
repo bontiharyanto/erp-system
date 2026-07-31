@@ -615,6 +615,51 @@ module=notificationChannel action=SEND
   in the sheet: set `status = Disabled`, `identifier = ''`. Cache is
   auto-invalidated on the next sheet write.
 
+### 2.13 PM Handover (Phase 3i)
+
+**What it is:** Atomically transfer a project from one *Manager
+On-site* to another in a single lock. The old three-step manual
+workflow (edit project → complete outgoing assignment → create
+incoming assignment) is replaced by a single button + modal.
+
+**Who can trigger it:** Admin, Lead Operation Manager.
+
+**How to do it:**
+
+1. Sidebar → **Projects** → open the project detail.
+2. Click **Handover PM** (yellow button top-right, next to *Edit*).
+3. Pick the incoming PM from the dropdown (only employees whose linked
+   login has role Manager On-site are listed; the current PM is
+   excluded automatically).
+4. Adjust **Effective date** if the transfer is future-dated (default
+   is today). The outgoing assignment ends the day before this date.
+5. Optional but recommended: write a short **reason** (max 500 chars).
+6. Confirm.
+
+**What happens under the hood (all in one lock):**
+
+1. Every active `ProjectManager` assignment for the outgoing PM on this
+   project is marked `Completed` with `endDate = effective − 1`.
+2. A fresh `ProjectManager` assignment is inserted for the incoming
+   PM (`startDate = effective`, allocation copied from the outgoing
+   assignment).
+3. `Project.managerId` is updated to the incoming PM.
+4. A single `HANDOVER` audit row is written spanning both sides.
+5. Notifications fan out to outgoing PM, incoming PM, all active OMs
+   assigned to the project, and Head of Operations users.
+
+**Open approvals**: they follow the ownership change automatically —
+the chain resolves the PM step dynamically from active assignments,
+so any `PendingPM` items on this project move to the incoming PM's
+inbox at the same moment. If a new submission happens during the
+brief overlap window (both employees are momentarily active PMs),
+the co-PM disambiguation kicks in (see § 4.6) and routes it to the
+Lead OM instead — safe by design.
+
+**Rollback**: if a handover was done in error, re-run the modal in
+the reverse direction (Charlie → Budi). This is symmetric — the same
+audit trail, same notifications, same lock. No manual sheet edits.
+
 ---
 
 ## 3. Director manual
@@ -903,6 +948,17 @@ approver. Sidebar → **Approvals** → open item → **Approve** / **Reject**.
 PM step auto-approves with an audit note "self-approved (PM = requester)"
 and the chain advances directly to Finance. This is by design so you don't
 approve your own request twice.
+
+**Co-PM projects (Phase 3i)**: If your project has **two or more active
+Managers On-site** (co-PM), the PM approval step is auto-substituted
+with a **Lead Operation Manager** step to remove any "who signs off?"
+ambiguity between co-PMs. You won't see the item in your Approvals
+inbox — the Lead OM does. Status shows as `PendingOM` / *Pending Lead
+Operation Manager*.
+
+The substitution also fires automatically during a **PM handover
+window** (see § 2.13) — if a submission is caught mid-transition it is
+safely routed to the Lead OM rather than either outgoing/incoming PM.
 
 ### 4.7 Approving cash advances (Phase 2b)
 

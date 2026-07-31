@@ -10,6 +10,10 @@
  *   project.setStatus      → lightweight status transition
  *   project.delete         → soft delete
  *   project.restore        → un-soft-delete
+ *   project.handover       → atomic PM handover: completes outgoing PM
+ *                            assignment, creates incoming one, updates
+ *                            Project.managerId, emits notifications
+ *                            (Admin + OM only)
  *
  * Milestone routes:
  *   milestone.listByProject → all milestones for a project (sorted by order)
@@ -28,6 +32,7 @@
   registerRoute('project.setStatus', function (p, ctx) { return ProjectService.setStatus(p, ctx); });
   registerRoute('project.delete', function (p, ctx) { return ProjectService.remove(p, ctx); });
   registerRoute('project.restore', function (p, ctx) { return ProjectService.restore(p, ctx); });
+  registerRoute('project.handover', function (p, ctx) { return ProjectService.handover(p, ctx); });
 
   registerRoute('milestone.listByProject', function (p, ctx) { return MilestoneService.listByProject(p, ctx); });
   registerRoute('milestone.get', function (p, ctx) { return MilestoneService.get(p, ctx); });

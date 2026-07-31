@@ -29,6 +29,7 @@
     var STATUS_BADGES = {
       Draft: 'secondary',
       PendingPM: 'info',
+      PendingOM: 'info',
       PendingFinance: 'info',
       PendingDirector: 'info',
       Approved: 'success',
@@ -38,6 +39,7 @@
     var STATUS_LABELS = {
       Draft: 'Draft',
       PendingPM: 'Pending Manager On-site',
+      PendingOM: 'Pending Lead Operation Manager',
       PendingFinance: 'Pending Finance',
       PendingDirector: 'Pending Head of Operations',
       Approved: 'Approved',
@@ -585,7 +587,7 @@
           if (confirm('Delete this draft request?')) doAction('budgetRequest.delete', { id: rec.id }, 'Deleted', '#/budget-requests');
         });
       }
-      if (status === 'PendingPM' || status === 'PendingFinance' || status === 'PendingDirector') {
+      if (status === 'PendingPM' || status === 'PendingOM' || status === 'PendingFinance' || status === 'PendingDirector') {
         btn('btn-success', 'check', 'Approve', function () { doAction('budgetRequest.approve', { id: rec.id }, 'Approved'); });
         btn('btn-outline-danger', 'cancel', 'Reject', function () { openRejectModal(rec); });
       }

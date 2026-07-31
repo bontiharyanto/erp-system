@@ -107,6 +107,54 @@ Chain approval dipilih berdasarkan **amount**:
 | `IDR 5M – 50M` | Manager On-site → Finance |
 | `≥ IDR 50M` | Manager On-site → Finance → Head of Operations |
 
+### 3.3 Auto-substitute PM → OM (Co-PM Rule, Phase 3i)
+
+**Kondisi trigger:** project punya **≥ 2 active `ProjectManager`
+assignments** (co-PM) saat submission.
+
+**Perilaku:** step PM di chain otomatis dipindah ke step
+**Lead Operation Manager** — bukan salah satu PM di project.
+
+**Alasan design:**
+- Menghilangkan ambiguitas "siapa yang approve" antar co-PM.
+- Menghindari race condition dua PM klik Approve nyaris bersamaan.
+- Meng-eskalasi keputusan satu tingkat lebih tinggi (senior lead).
+
+**Alur resolve OM:**
+1. Cari active `OperationManager` assignment di project tsb → jika ada, kirim ke mereka.
+2. Fallback ke user dengan `roleCode='OM'` di sistem (semua Lead OM aktif).
+3. Head of Operations tetap bisa bypass step ini (permission `approve.om:all`).
+
+**Efek samping PM Handover:** Selama window handover (moment sesaat
+Budi + Charlie dua-duanya jadi active PM), semua submission baru
+otomatis routed ke OM — safe by design.
+
+**Status baru:** `PendingOM` — muncul di dropdown filter Expense,
+Cash Advance, dan Budget Request.
+
+### 3.4 PM Handover (Phase 3i)
+
+**Kebutuhan:** Transfer kepemilikan project dari satu PM ke PM lain
+tanpa memerlukan 3 langkah manual terpisah (edit project, complete
+assignment lama, buat assignment baru).
+
+**Akses:** Admin + Lead Operation Manager.
+
+**Aksi tunggal (`project.handover`) melakukan dalam 1 lock:**
+1. **Complete** semua active `ProjectManager` assignment milik PM
+   keluar (`endDate` = effectiveDate − 1).
+2. **Insert** active `ProjectManager` assignment baru untuk PM masuk
+   (`startDate` = effectiveDate, alokasi disalin).
+3. **Update** `Project.managerId` ke PM masuk.
+4. **Audit** `HANDOVER` — 1 row saja yang merangkum kedua sisi.
+5. **Notif** ke: PM keluar, PM masuk, OM(s) project, Head of Ops.
+
+**UI:** tombol "Handover PM" (warna kuning, ikon `swap_horiz`) di
+halaman detail project — visible hanya untuk Admin + OM.
+
+**Open approvals otomatis ikut pindah** karena chain builder me-
+resolve PM step secara dinamis dari active assignments.
+
 ---
 
 ## 4. Matriks RBAC — Sidebar × Role

@@ -59,7 +59,7 @@ const ApprovalService = (function () {
     let idx = 0;
 
     if (amount >= (Config.APPROVAL.EXPENSE_PM_THRESHOLD || 0)) {
-      steps.push(_makeStep(idx++, 'PM', 'expense', 'approve.pm', expense.projectId || null));
+      steps.push(_pmOrOmStep(idx++, 'expense', expense.projectId || null));
     }
     // Finance is always in the chain.
     steps.push(_makeStep(idx++, 'FINANCE', 'expense', 'approve.finance', null));
@@ -116,7 +116,7 @@ const ApprovalService = (function () {
     let idx = 0;
 
     if (amount >= (Config.APPROVAL.BUDGET_REQUEST_PM_THRESHOLD || 0)) {
-      steps.push(_makeStep(idx++, 'PM', 'budgetRequest', 'approve.pm', request.projectId || null));
+      steps.push(_pmOrOmStep(idx++, 'budgetRequest', request.projectId || null));
     }
     steps.push(_makeStep(idx++, 'FINANCE', 'budgetRequest', 'approve.finance', null));
     if (amount >= (Config.APPROVAL.BUDGET_REQUEST_DIRECTOR_THRESHOLD || 0)) {
@@ -147,7 +147,7 @@ const ApprovalService = (function () {
     let idx = 0;
 
     if (amount >= (Config.APPROVAL.CASH_ADVANCE_PM_THRESHOLD || 0)) {
-      steps.push(_makeStep(idx++, 'PM', 'cashAdvance', 'approve.pm', advance.projectId || null));
+      steps.push(_pmOrOmStep(idx++, 'cashAdvance', advance.projectId || null));
     }
     steps.push(_makeStep(idx++, 'FINANCE', 'cashAdvance', 'approve.finance', null));
     if (amount >= (Config.APPROVAL.CASH_ADVANCE_DIRECTOR_THRESHOLD || 0)) {
@@ -181,6 +181,72 @@ const ApprovalService = (function () {
     };
   }
 
+  /**
+   * Phase 3i — Co-PM disambiguation.
+   *
+   * When building the PM step of an approval chain, check how many
+   * active `ProjectManager` assignments the project has:
+   *
+   *   1 or 0 active PM  → normal 'PM' step (any of them can approve;
+   *                        or blocks if none, which is a data hygiene
+   *                        issue admins should catch immediately).
+   *   ≥ 2 active PMs    → substitute an 'OM' step. Any active OM on the
+   *                        project can approve; fallback to system OM
+   *                        users if the project has no OM assigned.
+   *
+   * This resolves the "which co-PM approves?" ambiguity by moving the
+   * decision one rung up the ladder. Also fires automatically during
+   * the brief overlap window of a PM handover — a submission caught
+   * mid-transition is safely routed to OM.
+   */
+  function _pmOrOmStep(index, resource, projectId) {
+    if (projectId && _countActivePMs(projectId) >= 2) {
+      return _makeStep(index, 'OM', resource, 'approve.om', projectId);
+    }
+    return _makeStep(index, 'PM', resource, 'approve.pm', projectId);
+  }
+
+  function _countActivePMs(projectId) {
+    if (!projectId) return 0;
+    const rows = AssignmentRepository.findByProject(projectId);
+    let n = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const a = rows[i];
+      if (a.isDeleted) continue;
+      if (a.assignmentStatus !== ASSIGNMENT_STATUS.ACTIVE) continue;
+      if (a.role !== ASSIGNMENT_ROLE.PROJECT_MANAGER) continue;
+      n++;
+      if (n >= 2) return n; // short-circuit — caller only needs the >= 2 fact
+    }
+    return n;
+  }
+
+  /**
+   * Check whether `userId` can act on an OM approval step for
+   * `projectId`. Two paths:
+   *   1. User has an active OM assignment on this project (dedicated
+   *      project OM), OR
+   *   2. User has system role code 'OM' (any OM in the org can pick
+   *      up an unassigned co-PM approval — matches user's decision
+   *      "fallback to system OM users").
+   */
+  function _userIsOmOfProject(userId, projectId) {
+    if (!userId || !projectId) return false;
+    const user = UserRepository.findById(userId);
+    if (!user) return false;
+    if (user.employeeId) {
+      const active = AssignmentRepository.findByProject(projectId).filter(function (a) {
+        return a.assignmentStatus === ASSIGNMENT_STATUS.ACTIVE
+          && a.role === ASSIGNMENT_ROLE.OPERATION_MANAGER
+          && a.employeeId === user.employeeId
+          && !a.isDeleted;
+      });
+      if (active.length > 0) return true;
+    }
+    const role = user.roleId ? RoleRepository.findById(user.roleId) : null;
+    return role && role.code === 'OM';
+  }
+
   // -----------------------------------------------------------------
   // Introspection
   // -----------------------------------------------------------------
@@ -199,6 +265,7 @@ const ApprovalService = (function () {
     if (!step) return EXPENSE_STATUS.APPROVED; // empty chain = auto-approved
     switch (step.role) {
       case 'PM': return EXPENSE_STATUS.PENDING_PM;
+      case 'OM': return EXPENSE_STATUS.PENDING_OM;
       case 'FINANCE': return EXPENSE_STATUS.PENDING_FINANCE;
       case 'DIRECTOR': return EXPENSE_STATUS.PENDING_DIRECTOR;
       default: return EXPENSE_STATUS.SUBMITTED;
@@ -238,6 +305,7 @@ const ApprovalService = (function () {
     if (!step) return BUDGET_REQUEST_STATUS.APPROVED;
     switch (step.role) {
       case 'PM': return BUDGET_REQUEST_STATUS.PENDING_PM;
+      case 'OM': return BUDGET_REQUEST_STATUS.PENDING_OM;
       case 'FINANCE': return BUDGET_REQUEST_STATUS.PENDING_FINANCE;
       case 'DIRECTOR': return BUDGET_REQUEST_STATUS.PENDING_DIRECTOR;
       default: return BUDGET_REQUEST_STATUS.PENDING_FINANCE;
@@ -260,6 +328,7 @@ const ApprovalService = (function () {
     if (!step) return CASH_ADVANCE_STATUS.APPROVED;
     switch (step.role) {
       case 'PM': return CASH_ADVANCE_STATUS.PENDING_PM;
+      case 'OM': return CASH_ADVANCE_STATUS.PENDING_OM;
       case 'FINANCE': return CASH_ADVANCE_STATUS.PENDING_FINANCE;
       case 'DIRECTOR': return CASH_ADVANCE_STATUS.PENDING_DIRECTOR;
       default: return CASH_ADVANCE_STATUS.PENDING_FINANCE;
@@ -300,6 +369,15 @@ const ApprovalService = (function () {
     if (step.role === 'PM' && step.projectId) {
       if (PermissionService.can(ctx, step.permResource, step.permAction, 'own')
         && _userIsPmOfProject(ctx.userId, step.projectId)) {
+        return true;
+      }
+    }
+    // OM step (co-PM disambiguation). Any user with the OM permission at
+    // scope 'own' who is an active OM on this project, or a system OM
+    // user (fallback for unassigned OMs), can approve.
+    if (step.role === 'OM' && step.projectId) {
+      if (PermissionService.can(ctx, step.permResource, step.permAction, 'own')
+        && _userIsOmOfProject(ctx.userId, step.projectId)) {
         return true;
       }
     }

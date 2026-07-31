@@ -855,6 +855,8 @@ Deliverables:
 - ✅ Timesheet & billable hours (Phase 3a — DONE, see §12.11.a)
 - ✅ Client-facing portal — read-only MVP (Phase 3c-α — DONE, see §12.11.c)
 - ✅ Notifications — Telegram + Google Chat (Phase 3g — DONE, see §12.11.g)
+- ✅ Role display rename (Phase 3h — DONE) — Director → Head of Operations, PM → Manager On-site, OM → Lead Operation Manager
+- ✅ PM handover + co-PM auto-substitute to OM (Phase 3i — DONE, see §12.11.i)
 - Invoice generation
 - Looker Studio dashboard
 - WhatsApp API integration
@@ -1167,6 +1169,82 @@ Deliverables:
   rate limits, feature-flag enforcement), `07-e2e` §7M test
   checklist, `09-user-manual` sections for Admin (bot setup) and
   every role (bind/unlink flow).
+
+#### 12.11.i Phase 3i — PM Handover + Co-PM auto-substitute to OM ✅ DONE
+
+- **Motivation**: Two related pain points around PM ownership.
+  1. Transferring a project from one PM to another required three
+     manual steps (edit project → complete outgoing assignment →
+     create incoming assignment) with no atomicity — dropping any
+     one step left the project in an inconsistent state (0 PM or
+     duplicate active PM).
+  2. Projects with two active PMs (co-PM) had ambiguous approval
+     ownership. Both PMs got the item in their inbox; whoever
+     clicked first won, and the loser hit a StateTransitionError.
+     Team was unclear on who was expected to sign off.
+- **PM Handover (`project.handover` RPC)**:
+  - Access: `project:handover:all` — granted to ADMIN + OM.
+  - Atomic in a single `LockHelper.withLock`:
+    1. Complete every active outgoing `ProjectManager` assignment
+       on the project (`endDate = effectiveDate − 1`).
+    2. Insert an active incoming assignment (`startDate = effective`,
+       allocation copied from the primary outgoing assignment).
+    3. Update `Project.managerId`.
+    4. Emit one `AUDIT_ACTION.HANDOVER` row spanning both sides.
+    5. Best-effort fan-out via `NotificationService.emitProjectHandover`:
+       outgoing PM ("you transferred"), incoming PM ("you are the new
+       PM — pending approvals moved to your inbox"), project OMs +
+       Head of Ops ("PM handover on <project>").
+  - Open approvals follow the ownership change automatically because
+    the chain's PM step resolves the approver dynamically from active
+    assignments — no chain rewrite needed.
+  - UI: yellow **Handover PM** button on the project detail page,
+    gated by `data-role-any="ADMIN,OM"`. Modal shows outgoing PM
+    (readonly), incoming PM dropdown (populated via a new
+    `employee.listPmCandidates` RPC that returns only employees
+    whose linked login has `roleCode='PM'`), effective date, and
+    a free-form reason.
+- **Co-PM disambiguation (auto-substitute PM → OM)**:
+  - `ApprovalService._pmOrOmStep(projectId)` runs at chain build
+    time. If `_countActivePMs(projectId) >= 2`, the chain's PM step
+    is replaced with an OM step targeting the same project.
+  - New enum values `EXPENSE_STATUS.PENDING_OM`, `CASH_ADVANCE_STATUS
+    .PENDING_OM`, `BUDGET_REQUEST_STATUS.PENDING_OM` distinguish
+    the co-PM path from a regular PM approval.
+  - `_userIsOmOfProject(userId, projectId)` resolves the approver:
+    an active `OperationManager` assignment on the project, or any
+    system OM user (fallback). Head of Operations still has full
+    bypass via `approve.om:all` (granted alongside their existing
+    approve.pm bypass).
+  - Notification: `_resolveApproversForStep` routes OM steps to
+    project OMs first, then falls back to org-wide OM users.
+  - Same substitution triggers automatically during a PM handover
+    window (both employees are momentarily active PMs) — submissions
+    caught mid-transition are safely routed to the Lead OM.
+- **Permissions added**:
+  - `project:handover:all` → DIRECTOR, OM.
+  - `expense:approve.om:all` / `cashAdvance:approve.om:all` /
+    `budgetRequest:approve.om:all` → DIRECTOR (bypass).
+  - `expense:approve.om:own` / `cashAdvance:approve.om:own` /
+    `budgetRequest:approve.om:own` → OM (project-scoped via
+    `_userIsOmOfProject`).
+  - ADMIN inherits everything via `*:*:all`.
+- **UI updates**: status dropdowns for Expense / CashAdvance /
+  BudgetRequest gain a `PendingOM → Pending Lead Operation Manager`
+  option; Report filters, Advanced Filter enum values, dashboard
+  badges, and the individual detail-view status notes all learn the
+  new state. Approval detail chain viz already handled `OM` from
+  Phase 3h.
+- **Migration**: none — new enum values / permission rows only
+  affect submissions filed AFTER re-seeding. Run
+  `seedPermissions()` in Apps Script editor to activate the new
+  permission grants without touching existing chains.
+- **Rollback**: revert to previous deployment version. New enums
+  become dead values, chains built during the rollback window
+  degrade gracefully to `PENDING_FINANCE` fallback.
+- **Docs**: this section, `09-user-manual` § 2.13 (Admin handover
+  procedure) + § 4.6 (co-PM approval behavior), `panduan-role-rbac`
+  §§ 3.3 – 3.4.
 
 ### 12.12 Testing Strategy
 

@@ -9,7 +9,8 @@
  *
  * Actions:
  *   read | create | update | delete | submit | approve | reject | revise |
- *   approve.pm | approve.finance | approve.director | markPaid | cancel |
+ *   approve.pm | approve.om | approve.finance | approve.director | markPaid | cancel |
+ *   handover (project) |
  *   export | history.read | employee | client | project | budget |
  *   expense | pettyCash (import.<resource>) |
  *   sync | configure (calendar.<action>) |
@@ -36,6 +37,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'project', action: 'read', scope: 'all' },
     { resource: 'project', action: 'create', scope: 'all' },
     { resource: 'project', action: 'update', scope: 'all' },
+    { resource: 'project', action: 'handover', scope: 'all' },
     { resource: 'milestone', action: 'read', scope: 'all' },
     { resource: 'assignment', action: 'read', scope: 'all' },
     { resource: 'budget', action: 'read', scope: 'all' },
@@ -45,6 +47,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'budgetRequest', action: 'read', scope: 'all' },
     { resource: 'budgetRequest', action: 'approve', scope: 'all' },
     { resource: 'budgetRequest', action: 'approve.pm', scope: 'all' },
+    { resource: 'budgetRequest', action: 'approve.om', scope: 'all' },
     { resource: 'budgetRequest', action: 'approve.finance', scope: 'all' },
     { resource: 'budgetRequest', action: 'approve.director', scope: 'all' },
     { resource: 'expense', action: 'read', scope: 'all' },
@@ -55,11 +58,13 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'expense', action: 'approve.finance', scope: 'all' },
     { resource: 'expense', action: 'approve.director', scope: 'all' },
     { resource: 'expense', action: 'approve.pm', scope: 'all' },
+    { resource: 'expense', action: 'approve.om', scope: 'all' },
     { resource: 'expense', action: 'markPaid', scope: 'all' },
     { resource: 'cashAdvance', action: 'read', scope: 'all' },
     { resource: 'cashAdvance', action: 'create', scope: 'all' },
     { resource: 'cashAdvance', action: 'approve', scope: 'all' },
     { resource: 'cashAdvance', action: 'approve.pm', scope: 'all' },
+    { resource: 'cashAdvance', action: 'approve.om', scope: 'all' },
     { resource: 'cashAdvance', action: 'approve.finance', scope: 'all' },
     { resource: 'cashAdvance', action: 'approve.director', scope: 'all' },
     { resource: 'issue', action: 'read', scope: 'all' },
@@ -218,6 +223,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'project', action: 'read', scope: 'all' },
     { resource: 'project', action: 'create', scope: 'all' },
     { resource: 'project', action: 'update', scope: 'all' },
+    { resource: 'project', action: 'handover', scope: 'all' },
     { resource: 'milestone', action: 'read', scope: 'all' },
     { resource: 'milestone', action: 'create', scope: 'all' },
     { resource: 'milestone', action: 'update', scope: 'all' },
@@ -227,14 +233,17 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'assignment', action: 'cancel', scope: 'all' },
     { resource: 'budget', action: 'read', scope: 'all' },
     { resource: 'budgetRequest', action: 'read', scope: 'all' },
+    { resource: 'budgetRequest', action: 'approve.om', scope: 'own' },
     { resource: 'expense', action: 'read', scope: 'all' },
     { resource: 'expense', action: 'create', scope: 'all' },
     { resource: 'expense', action: 'update', scope: 'all' },
     { resource: 'expense', action: 'delete', scope: 'own' },
+    { resource: 'expense', action: 'approve.om', scope: 'own' },
     { resource: 'cashAdvance', action: 'read', scope: 'all' },
     { resource: 'cashAdvance', action: 'create', scope: 'all' },
     { resource: 'cashAdvance', action: 'update', scope: 'all' },
     { resource: 'cashAdvance', action: 'delete', scope: 'own' },
+    { resource: 'cashAdvance', action: 'approve.om', scope: 'own' },
     { resource: 'issue', action: 'read', scope: 'all' },
     { resource: 'issue', action: 'create', scope: 'all' },
     { resource: 'issue', action: 'update', scope: 'all' },

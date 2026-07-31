@@ -37,6 +37,7 @@
       Draft: 'secondary',
       Submitted: 'info',
       PendingPM: 'info',
+      PendingOM: 'info',
       PendingFinance: 'info',
       PendingDirector: 'info',
       Approved: 'success',
@@ -664,6 +665,8 @@
         statusNote = 'Awaiting payment.';
       } else if (rec.status === 'PendingPM') {
         statusNote = 'Waiting on Manager On-site approval.';
+      } else if (rec.status === 'PendingOM') {
+        statusNote = 'Waiting on Lead Operation Manager approval (co-PM project).';
       } else if (rec.status === 'PendingFinance') {
         statusNote = 'Waiting on Finance approval.';
       } else if (rec.status === 'PendingDirector') {
@@ -780,6 +783,7 @@
 
       var inChain = (rec.status === 'Submitted' ||
                      rec.status === 'PendingPM' ||
+                     rec.status === 'PendingOM' ||
                      rec.status === 'PendingFinance' ||
                      rec.status === 'PendingDirector');
 

@@ -102,6 +102,10 @@ const EXPENSE_STATUS = Object.freeze({
   DRAFT: 'Draft',
   SUBMITTED: 'Submitted',
   PENDING_PM: 'PendingPM',
+  // Phase 3i — auto-substituted for PendingPM when the project has ≥ 2
+  // active ProjectManager assignments (co-PM). The step is owned by the
+  // Lead Operation Manager to resolve the "who approves?" ambiguity.
+  PENDING_OM: 'PendingOM',
   PENDING_FINANCE: 'PendingFinance',
   PENDING_DIRECTOR: 'PendingDirector',
   APPROVED: 'Approved',
@@ -136,6 +140,9 @@ const PAYMENT_METHOD = Object.freeze({
 const CASH_ADVANCE_STATUS = Object.freeze({
   DRAFT: 'Draft',
   PENDING_PM: 'PendingPM',
+  // Phase 3i — auto-substituted for PendingPM when the project has ≥ 2
+  // active ProjectManager assignments (co-PM).
+  PENDING_OM: 'PendingOM',
   PENDING_FINANCE: 'PendingFinance',
   PENDING_DIRECTOR: 'PendingDirector',
   APPROVED: 'Approved',
@@ -243,6 +250,8 @@ const PETTY_CASH_RECON_STATUS = Object.freeze({
 const BUDGET_REQUEST_STATUS = Object.freeze({
   DRAFT: 'Draft',
   PENDING_PM: 'PendingPM',
+  // Phase 3i — auto-substituted for PendingPM on co-PM projects.
+  PENDING_OM: 'PendingOM',
   PENDING_FINANCE: 'PendingFinance',
   PENDING_DIRECTOR: 'PendingDirector',
   APPROVED: 'Approved',
@@ -271,6 +280,7 @@ const NOTIFICATION_CATEGORY = Object.freeze({
   ISSUE: 'Issue',
   PETTY_CASH: 'PettyCash',
   TIMESHEET: 'Timesheet',
+  PROJECT: 'Project',
   SYSTEM: 'System',
 });
 
@@ -334,6 +344,10 @@ const NOTIFICATION_TYPE = Object.freeze({
   TIMESHEET_REJECTED: 'TimesheetRejected',          // → employee (with reason)
   TIMESHEET_WEEKLY_REMINDER: 'TimesheetWeeklyReminder', // → employee, Fri EOD
   TIMESHEET_LOCKED: 'TimesheetLocked',              // → employee (period locked, no more edits)
+  // Project — Phase 3i (PM handover). Emitted to both parties (outgoing
+  // and incoming PM) plus OM + Head of Operations so the org has full
+  // visibility of who owns which project at any point in time.
+  PROJECT_HANDOVER: 'ProjectHandover',
 });
 
 /** Delivery status for the email side-channel (β2). */
@@ -422,6 +436,11 @@ const AUDIT_ACTION = Object.freeze({
   LINK: 'LINK',
   UNLINK: 'UNLINK',
   SEND: 'SEND',
+  // Phase 3i — PM handover. Atomically transfers project management
+  // (complete outgoing assignment, create incoming, update managerId)
+  // as a single audit event so both sides of the transition can be
+  // traced from a single row.
+  HANDOVER: 'HANDOVER',
 });
 
 const AUDIT_MODULE = Object.freeze({

@@ -201,6 +201,52 @@ const EmployeeService = (function () {
     });
   }
 
+  /**
+   * Phase 3i — PM handover support.
+   *
+   * List active employees whose linked user account has roleCode='PM'
+   * (Manager On-site). Used to populate the "incoming PM" dropdown in
+   * the Handover modal so admins can only pick people who actually have
+   * a PM login. Optionally excludes an employeeId (the outgoing PM) so
+   * they don't appear as a handover target.
+   *
+   * Access: `project.handover:all` — the same permission that gates the
+   * handover itself, so we don't leak a directory of PMs to callers who
+   * couldn't act on it anyway.
+   */
+  function listPmCandidates(payload, ctx) {
+    PermissionService.require(ctx, 'project', 'handover', 'all');
+    const excludeId = (payload && payload.excludeEmployeeId) || '';
+    const pmRole = RoleRepository.findByCode('PM');
+    if (!pmRole) return Response.ok([]);
+    const pmUsers = UserRepository.findAll().filter(function (u) {
+      return u.roleId === pmRole.id
+        && u.status === USER_STATUS.ACTIVE
+        && !u.isDeleted
+        && u.employeeId;
+    });
+    const employees = pmUsers
+      .map(function (u) { return EmployeeRepository.findById(u.employeeId); })
+      .filter(function (e) {
+        return e && !e.isDeleted && e.id !== excludeId;
+      })
+      .map(function (e) {
+        return {
+          id: e.id,
+          firstName: e.firstName || '',
+          lastName: e.lastName || '',
+          email: e.email || '',
+          employeeNumber: e.employeeNumber || '',
+        };
+      })
+      .sort(function (a, b) {
+        const na = (a.firstName + ' ' + a.lastName).trim().toLowerCase();
+        const nb = (b.firstName + ' ' + b.lastName).trim().toLowerCase();
+        return na < nb ? -1 : na > nb ? 1 : 0;
+      });
+    return Response.ok(employees);
+  }
+
   return {
     list: list,
     get: get,
@@ -209,5 +255,6 @@ const EmployeeService = (function () {
     setAvailability: setAvailability,
     remove: remove,
     restore: restore,
+    listPmCandidates: listPmCandidates,
   };
 })();

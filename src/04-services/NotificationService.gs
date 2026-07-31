@@ -1049,8 +1049,33 @@ const NotificationService = (function () {
     if (step.role === 'PM' && subject && subject.projectId) {
       return _projectManagersFor(subject.projectId);
     }
+    // OM step (co-PM disambiguation, Phase 3i): prefer the OM(s) assigned
+    // to the project. If none, fall back to system OM users so someone
+    // always gets the notification and no approval sits unclaimed.
+    if (step.role === 'OM' && subject && subject.projectId) {
+      const projectOms = _operationManagersFor(subject.projectId);
+      if (projectOms.length > 0) return projectOms;
+      return _usersWithRoleCode(ROLE_CODES.OM);
+    }
     // Finance and Director are role-wide.
     return _usersWithRoleCode(step.role);
+  }
+
+  function _operationManagersFor(projectId) {
+    try {
+      const assignments = AssignmentRepository.findByProject(projectId).filter(function (a) {
+        return a.assignmentStatus === ASSIGNMENT_STATUS.ACTIVE
+          && a.role === ASSIGNMENT_ROLE.OPERATION_MANAGER;
+      });
+      const employeeIds = assignments.map(function (a) { return a.employeeId; });
+      const users = UserRepository.findAll().filter(function (u) {
+        return u.employeeId && employeeIds.indexOf(u.employeeId) !== -1;
+      });
+      return users.map(function (u) { return u.id; });
+    } catch (e) {
+      console.warn('NotificationService: failed to resolve OM for project ' + projectId + ': ' + e.message);
+      return [];
+    }
   }
 
   function _usersWithRoleCode(roleCode) {
@@ -1219,6 +1244,73 @@ const NotificationService = (function () {
     return new Date(t).toISOString().substring(0, 10);
   }
 
+  /**
+   * Phase 3i — PM handover fan-out. Notifies both the outgoing and
+   * incoming PM (they lose / gain full inbox visibility of the
+   * project), plus every OM assigned to the project and any active
+   * Head of Operations user, so senior leadership sees the transition
+   * without having to poll the audit log. In-app only — no separate
+   * email/telegram category so we don't spam channels; consumers can
+   * still opt in to Project category later.
+   */
+  function emitProjectHandover(input) {
+    if (!input || !input.project) return;
+    _safe(function () {
+      const project = input.project;
+      const from = input.fromEmployee || {};
+      const to = input.toEmployee || {};
+      const fromLabel = [from.firstName, from.lastName].filter(Boolean).join(' ')
+        || from.email || 'Previous PM';
+      const toLabel = [to.firstName, to.lastName].filter(Boolean).join(' ')
+        || to.email || 'New PM';
+
+      // Resolve outgoing / incoming user ids from employee ids.
+      const fromUserIds = UserRepository.findAll()
+        .filter(function (u) { return u.employeeId === from.id; })
+        .map(function (u) { return u.id; });
+      const toUserIds = UserRepository.findAll()
+        .filter(function (u) { return u.employeeId === to.id; })
+        .map(function (u) { return u.id; });
+
+      // Operational leadership on this project + org-level HoO.
+      const projectOms = _operationManagersFor(project.id);
+      const hoo = _usersWithRoleCode(ROLE_CODES.DIRECTOR);
+
+      const shared = {
+        category: NOTIFICATION_CATEGORY.PROJECT,
+        type: NOTIFICATION_TYPE.PROJECT_HANDOVER,
+        link: '#/projects/' + project.id,
+        relatedType: 'project',
+        relatedId: project.id,
+      };
+      const effective = input.effectiveDate || DateUtil.todayIso();
+      const reasonPart = input.reason ? ' Reason: ' + input.reason + '.' : '';
+
+      _emitToMany(fromUserIds, Object.assign({}, shared, {
+        title: 'Project handover — you transferred a project',
+        body: 'You transferred ' + (project.projectCode || project.name) +
+          ' to ' + toLabel + ' effective ' + effective + '.' + reasonPart,
+      }), input.actor);
+
+      _emitToMany(toUserIds, Object.assign({}, shared, {
+        title: 'You are the new Manager On-site',
+        body: 'You were assigned as the incoming PM for ' +
+          (project.projectCode || project.name) +
+          ' (from ' + fromLabel + ') effective ' + effective +
+          '. Any pending approvals for this project are now in your inbox.' + reasonPart,
+      }), input.actor);
+
+      const oversight = projectOms.concat(hoo).filter(function (id) {
+        return fromUserIds.indexOf(id) === -1 && toUserIds.indexOf(id) === -1;
+      });
+      _emitToMany(oversight, Object.assign({}, shared, {
+        title: 'PM handover on ' + (project.projectCode || project.name),
+        body: fromLabel + ' handed over ' + (project.projectCode || project.name) +
+          ' to ' + toLabel + ' effective ' + effective + '.' + reasonPart,
+      }), input.actor);
+    });
+  }
+
   return {
     // Emit
     emitExpenseSubmitted: emitExpenseSubmitted,
@@ -1270,6 +1362,8 @@ const NotificationService = (function () {
     emitTimesheetRejected: emitTimesheetRejected,
     emitTimesheetLocked: emitTimesheetLocked,
     emitTimesheetReminder: emitTimesheetReminder,
+    // Project — Phase 3i
+    emitProjectHandover: emitProjectHandover,
 
     // Query
     list: list,
