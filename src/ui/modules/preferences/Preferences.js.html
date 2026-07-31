@@ -47,6 +47,11 @@
         renderTelegramCard();
         renderChatCard();
         renderColumnVisibility();
+        // The preferences table's toggle-disabled state depends on
+        // STATE.features. loadPrefs() may have rendered it before
+        // this RPC returned — re-render so the toggles reflect the
+        // real feature flags rather than the initial `false` fallback.
+        if (STATE.current && STATE.current.length) render();
       }).catch(function (err) {
         // Non-fatal — the page still works without channel status.
         var msg = (err && err.message) || 'unknown';

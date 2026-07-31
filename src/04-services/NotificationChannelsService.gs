@@ -154,3 +154,55 @@ const NotificationChannelsService = (function () {
     testChat: testChat,
   };
 })();
+
+// -----------------------------------------------------------------
+// Diagnostic top-level function — run from Apps Script editor
+// "Run" dropdown to inspect notification-channel wiring without
+// having to poke DevTools on the deployed Web App. Safe to keep
+// around; it reads state only and logs to the Execution log.
+// -----------------------------------------------------------------
+function diagnoseNotificationChannels() {
+  const featTelegram = !!(Config.FEATURES && Config.FEATURES.TELEGRAM);
+  const featChat = !!(Config.FEATURES && Config.FEATURES.GOOGLE_CHAT);
+  const token = PropertiesService.getScriptProperties()
+    .getProperty('TELEGRAM_BOT_TOKEN');
+  const tokenPresent = !!(token && token.length);
+  const tokenPreview = tokenPresent
+    ? (token.substring(0, 4) + '…' + token.substring(token.length - 4))
+    : '(not set)';
+  const tgEnabled = typeof TelegramService !== 'undefined'
+    ? TelegramService.isEnabled()
+    : '(TelegramService not loaded)';
+
+  console.log('=== Notification-channel diagnostic ===');
+  console.log('Config.FEATURES.TELEGRAM       : ' + featTelegram);
+  console.log('Config.FEATURES.GOOGLE_CHAT    : ' + featChat);
+  console.log('ScriptProperties bot token     : ' + tokenPreview);
+  console.log('TelegramService.isEnabled()    : ' + tgEnabled);
+  console.log('=======================================');
+
+  if (!featTelegram) {
+    console.log('DIAGNOSIS: Config.FEATURES.TELEGRAM=false — the deployed');
+    console.log('  Web App still runs old code. Redeploy a NEW VERSION');
+    console.log('  from Deploy → Manage deployments.');
+  } else if (!tokenPresent) {
+    console.log('DIAGNOSIS: Feature flag on, but bot token missing from');
+    console.log('  ScriptProperties. Re-run setupTelegramBot(\'<token>\').');
+  } else if (!tgEnabled) {
+    console.log('DIAGNOSIS: Both checks look OK individually but the');
+    console.log('  isEnabled() gate still returns false. Inspect');
+    console.log('  TelegramService._getToken().');
+  } else {
+    console.log('DIAGNOSIS: Backend is healthy. If the UI still hides');
+    console.log('  the Telegram column, the served HTML/JS bundle is');
+    console.log('  stale — hard-refresh (Cmd+Shift+R) the Web App.');
+  }
+
+  return {
+    featTelegram: featTelegram,
+    featChat: featChat,
+    tokenPresent: tokenPresent,
+    tokenPreview: tokenPreview,
+    telegramServiceEnabled: tgEnabled,
+  };
+}
