@@ -1604,7 +1604,7 @@ settlement, you'll get a daily reminder (in-app + email if you have
 approval emails on). Your PM and Finance also see it in their overdue
 list — close it out to avoid nagging.
 
-### 6.5 Reporting project issues (Phase 2c)
+### 6.5 Reporting project issues (Phase 2c + escalation ladder in 3h)
 
 Anything that blocks or threatens work — a bug in a deliverable, a
 supplier delay, a risk you've spotted, or a change request from the
@@ -1621,11 +1621,37 @@ client — belongs in **Issues**, not chat.
    Critical).
 6. Set **Risk level** (Low / Medium / High) if it's a risk item.
 7. Optional: attach screenshots or logs (PDF / image, up to 20).
-8. Save.
+8. **Assign to** — the dropdown is filtered to just the people you
+   can escalate to:
+   - As an EMPLOYEE, you see only the **Supervisor** (and PM) on
+     this project — the escalation ladder will walk it up if needed.
+   - Leave it unassigned only if the project has no supervisor —
+     the sweep will still promote it up the ladder.
+9. Save.
 
-The system notifies the PM(s) of the project. If your issue is
-**Critical**, expect a follow-up within 24 hours — the SLA sweep will
-auto-escalate it after 1 day of inactivity.
+**Auto-escalation ladder (Phase 3h).** Once the issue is assigned,
+the system tracks a business-hours deadline based on priority:
+
+| Priority | SLA (business hours) |
+|:---|:---|
+| Critical | 1h |
+| High | 4h |
+| Medium | 8h (1 business day) |
+| Low | 24h (3 business days) |
+
+Business hours = Monday–Friday 08:00–17:00 Asia/Jakarta; weekend and
+after-hours pause the clock. If the assignee doesn't move the issue
+out of **Open** before the deadline, the sweep worker (every 15 min)
+reassigns one rung up the ladder:
+
+```
+Supervisor  →  PM  →  OM  →  Director
+```
+
+Each hop clears the deadline again with the same priority-based SLA
+until the issue is picked up (**Start work** → `InProgress`) or
+reaches Director (terminal — no further auto-escalation, but the
+`escalated` flag stays true so it stands out in the Issues list).
 
 **After you filed it:**
 - If someone else resolves it, the issue shows up on your dashboard

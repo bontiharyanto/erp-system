@@ -178,6 +178,43 @@ const Config = Object.freeze({
     MAX_ATTACHMENT_BYTES: 25 * 1024 * 1024,
     MAX_UPLOAD_PAYLOAD_BYTES: 34 * 1024 * 1024,
     MAX_ATTACHMENTS_PER_ISSUE: 20,
+
+    // ---------------------------------------------------------------
+    // Auto-escalation ladder (Phase 3h).
+    //
+    // Every issue starts assigned at a level in the ladder. If the
+    // assignee doesn't move it out of `Open` before the deadline,
+    // the escalation worker (setupIssueEscalationTrigger, runs every
+    // ESCALATION_SWEEP_MINUTES) reassigns to the next level up.
+    //
+    // Times are in BUSINESS hours (Mon–Fri 08:00–17:00, TZ =
+    // Config.DEFAULT_TIMEZONE). An issue raised on Friday 16:30
+    // Critical (1h SLA) escalates Friday 17:00 → skip weekend →
+    // Monday 08:30.
+    //
+    // The trigger sweep interval SHOULD be smaller than the tightest
+    // SLA to keep drift bounded — with Critical=1h, a 15-min sweep
+    // means worst-case 75 min from missed SLA to escalation.
+    // ---------------------------------------------------------------
+    ESCALATION: {
+      ENABLED: true,
+      SWEEP_MINUTES: 15,
+      LADDER: ['Supervisor', 'PM', 'OM', 'Director'],
+      // SLA per priority, measured in BUSINESS hours from
+      // assignedAt (or from the previous escalation, whichever is
+      // later).
+      SLA_BUSINESS_HOURS_BY_PRIORITY: {
+        Critical: 1,
+        High: 4,
+        Medium: 8,   // 1 business day
+        Low: 24,     // 3 business days
+      },
+      BUSINESS_HOURS: {
+        START_HOUR: 8,           // 08:00
+        END_HOUR: 17,            // 17:00 (9 business hours per day)
+        WORKING_DAYS: [1, 2, 3, 4, 5],  // Mon=1, Sun=0 (JS Date.getDay)
+      },
+    },
   },
 
   /**

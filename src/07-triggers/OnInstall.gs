@@ -1452,6 +1452,61 @@ const OnInstall = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // Phase 3h — Issue escalation ladder trigger
+  //
+  // Schedules `runIssueEscalationSweep` every N minutes (default 15).
+  // The sweep worker looks at every Open issue whose SLA deadline has
+  // passed and promotes it one rung up the ladder
+  // (Supervisor → PM → OM → Director).
+  //
+  // Idempotent — checks for an existing trigger by handler name.
+  //
+  // Run after `clasp push` from the Apps Script editor:
+  //   installIssueEscalationTrigger()
+  //
+  // To pause the feature: either set
+  //   Config.ISSUE.ESCALATION.ENABLED = false (worker no-ops), or
+  //   uninstallIssueEscalationTrigger() to remove the schedule entirely.
+  // -------------------------------------------------------------------------
+
+  function installIssueEscalationTrigger() {
+    const installed = { created: [], skipped: [] };
+    const already = ScriptApp.getProjectTriggers().some(function (t) {
+      return t.getHandlerFunction() === 'runIssueEscalationSweep';
+    });
+    if (already) {
+      installed.skipped.push('runIssueEscalationSweep (already installed)');
+    } else {
+      const mins = (Config.ISSUE && Config.ISSUE.ESCALATION
+        && Config.ISSUE.ESCALATION.SWEEP_MINUTES) || 15;
+      // Apps Script only accepts specific interval buckets for
+      // .everyMinutes(): 1, 5, 10, 15, 30. Snap to nearest allowed.
+      const allowed = [1, 5, 10, 15, 30];
+      let snap = allowed[0];
+      allowed.forEach(function (v) { if (v <= mins) snap = v; });
+      ScriptApp.newTrigger('runIssueEscalationSweep')
+        .timeBased()
+        .everyMinutes(snap)
+        .create();
+      installed.created.push('runIssueEscalationSweep (every ' + snap + 'm)');
+    }
+    console.log('installIssueEscalationTrigger: ' + JSON.stringify(installed));
+    return installed;
+  }
+
+  function uninstallIssueEscalationTrigger() {
+    const removed = [];
+    ScriptApp.getProjectTriggers().forEach(function (t) {
+      if (t.getHandlerFunction() === 'runIssueEscalationSweep') {
+        ScriptApp.deleteTrigger(t);
+        removed.push('runIssueEscalationSweep');
+      }
+    });
+    console.log('uninstallIssueEscalationTrigger: ' + JSON.stringify(removed));
+    return { removed: removed };
+  }
+
+  // -------------------------------------------------------------------------
   // Phase 1f-β1 migration
   //
   // Ensures the Notifications sheet exists (older installs stubbed it with
@@ -1609,6 +1664,36 @@ const OnInstall = (function () {
 
     console.log('ProjectIssue migration:');
     console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // migrateIssueEscalation — Phase 3h retrofit
+  //
+  // Adds three columns to the ProjectIssues sheet used by the auto-
+  // escalation ladder:
+  //
+  //   escalationLevel     — current rung: Supervisor|PM|OM|Director|Terminal
+  //   escalationDeadline  — ISO timestamp; sweep worker escalates when past
+  //   escalationChain     — JSON string, per-hop history for audit
+  //
+  // Idempotent. Safe to run before or after `setupIssueEscalationTrigger()`
+  // — the worker no-ops on rows without a level (open issues raised before
+  // this migration remain manually-managed until they get re-assigned).
+  // -------------------------------------------------------------------------
+  function migrateIssueEscalation() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+    _ensureColumns(ss, SHEETS.ISSUES, [
+      'escalationLevel', 'escalationDeadline', 'escalationChain',
+    ], result);
+    console.log('IssueEscalation migration:');
     Object.keys(result.columnsAdded).forEach(function (name) {
       console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
     });
@@ -2012,6 +2097,7 @@ const OnInstall = (function () {
       ['migrateTimesheet',       migrateTimesheet],
       ['migrateClientPortal',    migrateClientPortal],
       ['migrateNotificationChannels', migrateNotificationChannels],
+      ['migrateIssueEscalation', migrateIssueEscalation],
     ];
     const summary = { ok: [], failed: [] };
     steps.forEach(function (pair) {
@@ -2119,6 +2205,7 @@ const OnInstall = (function () {
     migrateNotifications: migrateNotifications,
     migrateCashAdvance: migrateCashAdvance,
     migrateProjectIssues: migrateProjectIssues,
+    migrateIssueEscalation: migrateIssueEscalation,
     migratePettyCash: migratePettyCash,
     migrateBudgetRequests: migrateBudgetRequests,
     migrateSavedFilters: migrateSavedFilters,
@@ -2136,6 +2223,8 @@ const OnInstall = (function () {
     uninstallNotificationChannelTriggers: uninstallNotificationChannelTriggers,
     installBackupTrigger: installBackupTrigger,
     uninstallBackupTrigger: uninstallBackupTrigger,
+    installIssueEscalationTrigger: installIssueEscalationTrigger,
+    uninstallIssueEscalationTrigger: uninstallIssueEscalationTrigger,
     _SCHEMA: SCHEMA,
   };
 })();
@@ -2225,6 +2314,10 @@ function migrateProjectIssues() {
   return OnInstall.migrateProjectIssues();
 }
 
+function migrateIssueEscalation() {
+  return OnInstall.migrateIssueEscalation();
+}
+
 function migrateBudgetRequests() {
   return OnInstall.migrateBudgetRequests();
 }
@@ -2296,4 +2389,26 @@ function installBackupTrigger() {
 
 function uninstallBackupTrigger() {
   return OnInstall.uninstallBackupTrigger();
+}
+
+function installIssueEscalationTrigger() {
+  return OnInstall.installIssueEscalationTrigger();
+}
+
+function uninstallIssueEscalationTrigger() {
+  return OnInstall.uninstallIssueEscalationTrigger();
+}
+
+/**
+ * Time-driven trigger entry point. Do not call directly — call
+ * ProjectIssueService.runEscalationSweep() from the editor if you
+ * want to run the sweep on-demand.
+ */
+function runIssueEscalationSweep() {
+  try {
+    return ProjectIssueService.runEscalationSweep();
+  } catch (err) {
+    console.error('runIssueEscalationSweep failed: ' + (err && err.stack || err));
+    throw err;
+  }
 }
