@@ -117,9 +117,16 @@
         });
     }
 
+    var LADDER_DISPLAY = {
+      Supervisor: 'Supervisor',
+      PM: 'PM',
+      OM: 'OM',
+      Director: 'Head of Operations',
+    };
     function _mapAssigneeRows(rows) {
       return rows.map(function (u) {
-        var suffix = [u.roleCode, u.positionTitle, u.ladderLevel && ('rung: ' + u.ladderLevel)]
+        var rung = u.ladderLevel ? (LADDER_DISPLAY[u.ladderLevel] || u.ladderLevel) : null;
+        var suffix = [u.roleCode, u.positionTitle, rung && ('rung: ' + rung)]
           .filter(Boolean).join(' · ');
         return {
           id: u.userId,

@@ -1180,7 +1180,7 @@ const NotificationService = (function () {
     return {
       PM: 'Project Manager',
       FINANCE: 'Finance',
-      DIRECTOR: 'Director',
+      DIRECTOR: 'Head of Operations',
       OM: 'Operation Manager',
     }[role] || role;
   }

@@ -44,7 +44,7 @@
       Paid: 'primary',
     };
 
-    var STEP_LABEL = { PM: 'Project Manager', FINANCE: 'Finance', DIRECTOR: 'Director' };
+    var STEP_LABEL = { PM: 'Project Manager', FINANCE: 'Finance', DIRECTOR: 'Head of Operations' };
     var STEP_ICON = {
       approved: { icon: 'check_circle', cls: 'text-success' },
       rejected: { icon: 'cancel', cls: 'text-danger' },
@@ -667,7 +667,7 @@
       } else if (rec.status === 'PendingFinance') {
         statusNote = 'Waiting on Finance approval.';
       } else if (rec.status === 'PendingDirector') {
-        statusNote = 'Waiting on Director approval.';
+        statusNote = 'Waiting on Head of Operations approval.';
       } else if (rec.status === 'Submitted') {
         statusNote = 'Waiting on approver.';
       } else if (rec.status === 'Draft') {
@@ -708,7 +708,7 @@
 
       var n = Number(amount) || 0;
       var ruleLabel;
-      if (n >= 50000000) ruleLabel = 'PM → Finance → Director (≥ IDR 50M)';
+      if (n >= 50000000) ruleLabel = 'PM → Finance → Head of Operations (≥ IDR 50M)';
       else if (n >= 5000000) ruleLabel = 'PM → Finance (IDR 5M – 50M)';
       else ruleLabel = 'Finance only (< IDR 5M)';
       if (rule) rule.textContent = ruleLabel;

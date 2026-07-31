@@ -627,7 +627,7 @@ const OnInstall = (function () {
     const sheet = ss.getSheetByName(SHEETS.ROLES);
     const rolesDef = [
       { code: 'ADMIN', name: 'Administrator', description: 'Full system access' },
-      { code: 'DIRECTOR', name: 'Director', description: 'Executive read + high-value approvals' },
+      { code: 'DIRECTOR', name: 'Head of Operations', description: 'Executive read + high-value approvals (previously labelled "Director"; code kept for backward compatibility)' },
       { code: 'FINANCE', name: 'Finance', description: 'Budget, expense, payment operations' },
       { code: 'PM', name: 'Project Manager', description: 'Manage own projects and teams' },
       { code: 'OM', name: 'Operation Manager', description: 'Cross-project oversight' },
@@ -650,6 +650,68 @@ const OnInstall = (function () {
     });
     console.log('Roles seeded: ' + created.join(', ') || '(no new roles)');
     return { created: created.length };
+  }
+
+  /**
+   * Sync display `name` + `description` for existing Roles rows from the
+   * current seed definitions above. Existing role IDs, codes, and every
+   * downstream reference (Users.roleId, Permissions.roleId) are left
+   * untouched — this is a display-only refresh.
+   *
+   * Run this once after changing a role's `name` in seedRoles(). Idempotent.
+   * Example: renaming DIRECTOR → "Head of Operations" without disturbing
+   * the code the RBAC engine keys on.
+   */
+  function syncRoleDisplayLabels() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName(SHEETS.ROLES);
+    const lastRow = sheet.getLastRow();
+    if (lastRow < 2) return { updated: 0, skipped: [] };
+    const lastCol = sheet.getLastColumn();
+    const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+    const codeIdx = headers.indexOf('code');
+    const nameIdx = headers.indexOf('name');
+    const descIdx = headers.indexOf('description');
+    const updatedAtIdx = headers.indexOf('updatedAt');
+    const updatedByIdx = headers.indexOf('updatedBy');
+    if (codeIdx === -1 || nameIdx === -1) {
+      throw new Error('Roles sheet missing required columns.');
+    }
+    const rolesDef = {
+      ADMIN:      { name: 'Administrator',    description: 'Full system access' },
+      DIRECTOR:   { name: 'Head of Operations', description: 'Executive read + high-value approvals (previously labelled "Director"; code kept for backward compatibility)' },
+      FINANCE:    { name: 'Finance',          description: 'Budget, expense, payment operations' },
+      PM:         { name: 'Project Manager',  description: 'Manage own projects and teams' },
+      OM:         { name: 'Operation Manager', description: 'Cross-project oversight' },
+      SUPERVISOR: { name: 'Site Supervisor',  description: 'Field / on-site supervision' },
+      EMPLOYEE:   { name: 'Employee',         description: 'View own assignments' },
+      CLIENT:     { name: 'Client',           description: 'External client-portal user (read-only own tenant)' },
+    };
+    const values = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+    const now = DateUtil.nowIso();
+    const updated = [];
+    values.forEach(function (row, i) {
+      const code = row[codeIdx];
+      const def = rolesDef[code];
+      if (!def) return;
+      let changed = false;
+      if (row[nameIdx] !== def.name) {
+        sheet.getRange(2 + i, nameIdx + 1).setValue(def.name);
+        changed = true;
+      }
+      if (descIdx !== -1 && def.description && row[descIdx] !== def.description) {
+        sheet.getRange(2 + i, descIdx + 1).setValue(def.description);
+        changed = true;
+      }
+      if (changed) {
+        if (updatedAtIdx !== -1) sheet.getRange(2 + i, updatedAtIdx + 1).setValue(now);
+        if (updatedByIdx !== -1) sheet.getRange(2 + i, updatedByIdx + 1).setValue('system');
+        updated.push(code);
+      }
+    });
+    try { CacheHelper && CacheHelper.flush && CacheHelper.flush(); } catch (_e) { /* noop */ }
+    console.log('syncRoleDisplayLabels: ' + JSON.stringify({ updated: updated }));
+    return { updated: updated.length, codes: updated };
   }
 
   function seedPermissions() {
@@ -2192,6 +2254,7 @@ const OnInstall = (function () {
     setupDriveRoot: setupDriveRoot,
     setupScriptProperties: setupScriptProperties,
     seedRoles: seedRoles,
+    syncRoleDisplayLabels: syncRoleDisplayLabels,
     seedPermissions: seedPermissions,
     seedDepartments: seedDepartments,
     seedPositions: seedPositions,
@@ -2252,6 +2315,10 @@ function setupScriptProperties() {
 
 function seedRoles() {
   return OnInstall.seedRoles();
+}
+
+function syncRoleDisplayLabels() {
+  return OnInstall.syncRoleDisplayLabels();
 }
 
 function seedPermissions() {
