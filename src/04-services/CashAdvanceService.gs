@@ -158,18 +158,32 @@ const CashAdvanceService = (function () {
 
   function _expand(rec, opts) {
     if (!rec) return rec;
+    const o = opts || {};
+    // Perf: only the detail view needs decorated approval chains,
+    // RAB line items, Drive URLs, and the full audit-actor names.
+    // The list view uses a "light" expansion — 3 lookups instead of
+    // ~15-20 per row (project + category + requester name only).
+    const isLight = !(o.includeAttachments || o.includeLinkedExpense
+      || o.includeDetails || o.includeChain);
+
     const project = rec.projectId ? ProjectRepository.findById(rec.projectId) : null;
     const category = rec.categoryId ? BudgetCategoryRepository.findById(rec.categoryId) : null;
     const requester = _resolveUserDisplay(rec.requesterId);
-    const approver = _resolveUserDisplay(rec.approvedBy);
-    const rejecter = _resolveUserDisplay(rec.rejectedBy);
-    const disburser = _resolveUserDisplay(rec.disbursedBy);
-    const settler = _resolveUserDisplay(rec.settledBy);
+    // Skip approver/rejecter/disburser/settler lookups in list view
+    // (each is 2 sheet reads: User + Employee). The list template
+    // doesn't render these anyway.
+    const approver  = isLight ? { name: null, email: null } : _resolveUserDisplay(rec.approvedBy);
+    const rejecter  = isLight ? { name: null, email: null } : _resolveUserDisplay(rec.rejectedBy);
+    const disburser = isLight ? { name: null, email: null } : _resolveUserDisplay(rec.disbursedBy);
+    const settler   = isLight ? { name: null, email: null } : _resolveUserDisplay(rec.settledBy);
 
-    const chain = ApprovalService.parse(rec.approvalChain);
+    // Chain decoration resolves actor names for every step (2 reads
+    // per step). Skipped in list mode — the row-level "Status" cell
+    // uses only rec.status, not the chain.
+    const chain = isLight ? null : ApprovalService.parse(rec.approvalChain);
     const decoratedChain = chain ? ApprovalService.decorate(chain) : null;
     // Phase 3k — decorate settlement chain for the detail view.
-    const settlementChain = ApprovalService.parse(rec.settlementApprovalChain);
+    const settlementChain = isLight ? null : ApprovalService.parse(rec.settlementApprovalChain);
     const decoratedSettlementChain = settlementChain
       ? ApprovalService.decorate(settlementChain) : null;
 
@@ -209,8 +223,11 @@ const CashAdvanceService = (function () {
       isOverdue: isOverdue,
     });
 
-    // Phase 3j — attach RAB line items for FieldOps requests.
-    if (out.type === CASH_ADVANCE_TYPE.FIELD_OPS) {
+    // Phase 3j — attach RAB line items + Drive URLs for FieldOps
+    // requests. Both are expensive (extra sheet fetch + Drive API
+    // round-trip) so we only do them when the caller has asked for
+    // detail-level data. List view skips these.
+    if (out.type === CASH_ADVANCE_TYPE.FIELD_OPS && !isLight) {
       out.lineItems = CashAdvanceLineItemRepository.findByCashAdvance(rec.id).map(function (li) {
         return {
           id: li.id,
@@ -220,7 +237,6 @@ const CashAdvanceService = (function () {
           sortOrder: Number(li.sortOrder) || 0,
         };
       });
-      // Attach Drive URLs for the two field-ops attachment slots.
       if (rec.gmapScreenshotId) {
         try { out.gmapScreenshotUrl = DriveHelper.fileUrl(rec.gmapScreenshotId); } catch (_e) {}
       }
