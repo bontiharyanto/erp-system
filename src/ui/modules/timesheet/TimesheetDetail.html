@@ -1,0 +1,115 @@
+<!--
+  Timesheet weekly grid editor (Phase 3a).
+
+  The core UX is a 7-day-column × N-project-row grid. Every hour cell
+  is a 0.25-step number input. Cells with no project (internal/overhead)
+  are allowed when Config.TIMESHEET.ALLOW_INTERNAL_HOURS = true.
+
+  Buttons on the toolbar are enabled based on status:
+    Draft / Rejected  → Save, Submit, Delete
+    Submitted         → Approve, Reject (approvers only), Withdraw (owner)
+    Approved          → Lock (OM/Admin only)
+    Locked            → view only
+-->
+<div id="erp-ts-detail-view">
+  <div class="d-flex align-items-center gap-2 mb-3">
+    <button class="btn btn-outline-secondary btn-sm" id="erp-ts-back-btn">
+      <span class="material-icons align-middle" style="font-size:18px;">arrow_back</span>
+    </button>
+    <h4 class="mb-0 me-2" id="erp-ts-title">Weekly timesheet</h4>
+    <span class="badge bg-secondary" id="erp-ts-status-badge">Draft</span>
+    <span class="text-muted small ms-2" id="erp-ts-week-label"></span>
+    <div class="ms-auto d-flex gap-2 flex-wrap" id="erp-ts-actions">
+      <!-- populated by renderActions() -->
+    </div>
+  </div>
+
+  <div id="erp-ts-banner-container"></div>
+
+  <div class="card mb-3">
+    <div class="card-body">
+      <div class="row g-3 align-items-end">
+        <div class="col-md-3">
+          <label class="form-label small text-muted mb-1">Employee</label>
+          <div class="fw-semibold" id="erp-ts-employee-name">—</div>
+        </div>
+        <div class="col-md-3">
+          <label class="form-label small text-muted mb-1">Week</label>
+          <input type="date" class="form-control form-control-sm" id="erp-ts-input-week">
+        </div>
+        <div class="col-md-3">
+          <label class="form-label small text-muted mb-1">Total hours</label>
+          <div class="fs-5 fw-semibold" id="erp-ts-total">0</div>
+        </div>
+        <div class="col-md-3">
+          <label class="form-label small text-muted mb-1">Billable</label>
+          <div class="fs-5 fw-semibold text-success" id="erp-ts-total-billable">0</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card mb-3">
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0" id="erp-ts-grid">
+        <thead class="table-light">
+          <tr id="erp-ts-grid-head">
+            <th style="min-width:200px;">Project</th>
+            <th style="min-width:160px;">Milestone</th>
+            <!-- 7 day columns injected -->
+            <th class="text-end">Total</th>
+            <th class="text-center" style="width:88px;">Billable</th>
+            <th style="width:36px;"></th>
+          </tr>
+        </thead>
+        <tbody id="erp-ts-grid-body"></tbody>
+        <tfoot class="table-light">
+          <tr>
+            <td colspan="2" class="text-end fw-semibold">Day totals</td>
+            <!-- 7 day totals injected -->
+            <td class="text-end fw-semibold" id="erp-ts-foot-total">0</td>
+            <td></td>
+            <td></td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+    <div class="card-footer d-flex justify-content-between">
+      <button class="btn btn-outline-primary btn-sm" id="erp-ts-add-row-btn">
+        <span class="material-icons align-middle" style="font-size:18px;">add</span> Add project row
+      </button>
+      <div class="text-muted small">
+        Hours in 0.25 steps. Server caps <span id="erp-ts-cap">24</span>h/day.
+      </div>
+    </div>
+  </div>
+
+  <div class="card mb-3">
+    <div class="card-body">
+      <label class="form-label small text-muted mb-1">Weekly note</label>
+      <textarea class="form-control" rows="2" id="erp-ts-notes" maxlength="2000"
+        placeholder="Optional summary of this week's work."></textarea>
+    </div>
+  </div>
+
+  <!-- Reject modal -->
+  <div class="modal fade" id="erp-ts-reject-modal" tabindex="-1">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title">Reject timesheet</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <label class="form-label small text-muted mb-1">Reason</label>
+          <textarea class="form-control" rows="4" id="erp-ts-reject-reason" required minlength="3" maxlength="500"
+            placeholder="Explain what needs to change. The employee sees this verbatim."></textarea>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="button" class="btn btn-danger" id="erp-ts-reject-confirm-btn">Reject &amp; return</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

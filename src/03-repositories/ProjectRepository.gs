@@ -20,6 +20,7 @@ const ProjectRepository = (function () {
       'status', 'location', 'startDate', 'endDate',
       'contractValue', 'currency', 'progress', 'managerId',
       'driveFolderId', 'description', 'notes',
+      'syncCalendar', // Phase 2i — per-project Google Calendar opt-out (default = true)
     ],
   });
 

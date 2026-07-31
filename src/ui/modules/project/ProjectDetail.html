@@ -26,9 +26,80 @@
         <li><button class="dropdown-item text-danger" data-status="Cancelled">Cancel project</button></li>
       </ul>
     </div>
+    <button
+      class="btn btn-outline-warning btn-sm"
+      id="erp-prj-detail-handover"
+      data-role-any="ADMIN,OM"
+      title="Transfer PM ownership of this project"
+    >
+      <span class="material-icons align-middle me-1" style="font-size:16px;">swap_horiz</span>Handover PM
+    </button>
     <button class="btn btn-outline-primary btn-sm" id="erp-prj-detail-edit">
       <span class="material-icons align-middle me-1" style="font-size:16px;">edit</span>Edit
     </button>
+  </div>
+</div>
+
+<!-- Phase 3i — PM Handover modal. Atomically completes outgoing PM
+     assignment, creates the incoming one, and updates managerId in a
+     single lock. Visible to ADMIN + OM only (see data-role-any on the
+     trigger button). -->
+<div class="modal fade" tabindex="-1" id="erp-prj-handover-modal" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="erp-prj-handover-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title">Handover Project Management</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="alert alert-info small mb-3">
+          <strong>What happens:</strong>
+          <ul class="mb-0 mt-1 ps-3">
+            <li>Complete the outgoing PM's active ProjectManager assignment.</li>
+            <li>Create a fresh ProjectManager assignment for the incoming PM (copies allocation).</li>
+            <li>Update <code>Project.managerId</code>.</li>
+            <li>Any pending approvals for this project follow the new PM automatically.</li>
+          </ul>
+        </div>
+        <div class="mb-3">
+          <label class="form-label small text-muted">Project</label>
+          <div class="fw-semibold" id="erp-prj-handover-project">—</div>
+        </div>
+        <div class="mb-3">
+          <label class="form-label">Outgoing PM (current)</label>
+          <input type="text" class="form-control" id="erp-prj-handover-from" readonly />
+          <input type="hidden" id="erp-prj-handover-from-id" />
+        </div>
+        <div class="mb-3">
+          <label class="form-label">Incoming PM <span class="text-danger">*</span></label>
+          <select class="form-select" id="erp-prj-handover-to" required>
+            <option value="">— Select PM candidate —</option>
+          </select>
+          <div class="form-text">
+            Only employees whose linked user account has role <em>Manager On-site</em> are listed.
+          </div>
+        </div>
+        <div class="mb-3">
+          <label class="form-label">Effective date</label>
+          <input type="date" class="form-control" id="erp-prj-handover-effective" />
+          <div class="form-text">
+            Defaults to today. Outgoing assignment ends the day before this date.
+          </div>
+        </div>
+        <div class="mb-0">
+          <label class="form-label">Reason / notes</label>
+          <textarea class="form-control" id="erp-prj-handover-reason" rows="2" maxlength="500"
+            placeholder="e.g. Budi rotating to project X; Charlie takes over responsibility."></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-warning" id="erp-prj-handover-submit">
+          <span class="material-icons align-middle me-1" style="font-size:16px;">swap_horiz</span>
+          Confirm Handover
+        </button>
+      </div>
+    </form>
   </div>
 </div>
 
@@ -84,10 +155,10 @@
     </button>
   </li>
   <li class="nav-item" role="presentation">
-    <button class="nav-link disabled" type="button" title="Available in Phase 1e">Budget</button>
+    <button class="nav-link" data-tab="budget" type="button">Budget</button>
   </li>
   <li class="nav-item" role="presentation">
-    <button class="nav-link disabled" type="button" title="Available in Phase 1e">Expenses</button>
+    <button class="nav-link disabled" type="button" title="Available in Phase 1e-\u03b2">Expenses</button>
   </li>
 </ul>
 
@@ -156,6 +227,18 @@
       </div>
       <div id="erp-prj-detail-team-container">
         <div class="text-center text-muted py-4">Loading team…</div>
+      </div>
+    </div>
+
+    <div data-tab-panel="budget" hidden>
+      <div class="d-flex align-items-center justify-content-between mb-3">
+        <div class="text-muted small">Latest budgets for this project. Expense drawdown is coming in Phase 1e-&beta;.</div>
+        <button class="btn btn-outline-primary btn-sm" id="erp-prj-detail-budget-new">
+          <span class="material-icons align-middle me-1" style="font-size:16px;">savings</span>New budget
+        </button>
+      </div>
+      <div id="erp-prj-detail-budget-container">
+        <div class="text-center text-muted py-4">Loading budgets&hellip;</div>
       </div>
     </div>
   </div>

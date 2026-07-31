@@ -13,6 +13,8 @@
       departments: [],
       positions: [],
       filters: { query: '', departmentId: '', availabilityStatus: '', employmentStatus: '' },
+      advancedFilter: null,  // Phase 2g
+      afHandle: null,        // Phase 2g
       modal: null,
     };
 
@@ -58,13 +60,12 @@
       if (!tbody) return;
 
       if (!STATE.rows.length) {
-        var msg = hasActiveFilters()
-          ? 'No employees match the current filters.'
-          : 'No employees yet. Click <b>New employee</b> to add one.';
-        tbody.innerHTML =
-          '<tr><td colspan="7" class="text-center text-muted py-5">' +
-          '<span class="material-icons d-block mb-2" style="font-size:36px;">group_off</span>' +
-          msg + '</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(7, {
+          icon: hasActiveFilters() ? 'filter_alt_off' : 'people',
+          message: hasActiveFilters()
+            ? 'No employees match the current filters.'
+            : 'No employees yet. Click <b>New employee</b> to add one.',
+        });
         if (footer) footer.textContent = '0 employees';
         return;
       }
@@ -103,9 +104,7 @@
     function loadRows() {
       var tbody = document.getElementById('erp-emp-tbody');
       if (tbody) {
-        tbody.innerHTML =
-          '<tr><td colspan="7" class="text-center text-muted py-4">' +
-          '<div class="spinner-border spinner-border-sm me-2"></div>Loading…</td></tr>';
+        tbody.innerHTML = ERP.ui.rowLoading(7);
       }
       var payload = {
         query: STATE.filters.query || undefined,
@@ -113,6 +112,7 @@
         availabilityStatus: STATE.filters.availabilityStatus || undefined,
         employmentStatus: STATE.filters.employmentStatus || undefined,
       };
+      if (STATE.advancedFilter) payload.advancedFilter = STATE.advancedFilter;
       return ERP.api('employee.list', payload)
         .then(function (rows) {
           if (window.console) console.log('[Employee.list]', payload, '→', rows);
@@ -121,22 +121,12 @@
             renderTable();
           } catch (renderErr) {
             if (window.console) console.error('[Employee.renderTable] failed', renderErr, STATE.rows);
-            if (tbody) {
-              tbody.innerHTML =
-                '<tr><td colspan="7" class="text-danger text-center py-4">' +
-                'Render failed: ' + ERP.escapeHtml(String(renderErr && renderErr.message || renderErr)) +
-                '</td></tr>';
-            }
+            if (tbody) tbody.innerHTML = ERP.ui.rowError(7, renderErr);
           }
         })
         .catch(function (err) {
           if (window.console) console.error('[Employee.list] error', err);
-          if (tbody) {
-            tbody.innerHTML =
-              '<tr><td colspan="7" class="text-danger text-center py-4">' +
-              ERP.escapeHtml((err && err.message) || 'Failed to load.') +
-              '</td></tr>';
-          }
+          if (tbody) tbody.innerHTML = ERP.ui.rowError(7, err);
         });
     }
 
@@ -461,6 +451,21 @@
       document.getElementById('erp-emp-form').addEventListener('submit', submitForm);
       document.getElementById('erp-emp-tbody').addEventListener('click', handleRowAction);
       bindFilters();
+
+      // Phase 2g — mount Advanced Filter toolbar.
+      var afMount = document.getElementById('erp-emp-af-mount');
+      if (afMount && ERP.advancedFilter) {
+        afMount.innerHTML = '';
+        STATE.advancedFilter = null;
+        STATE.afHandle = ERP.advancedFilter.mount({
+          resource: 'employee',
+          container: afMount,
+          onChange: function (filter) {
+            STATE.advancedFilter = filter;
+            loadRows();
+          },
+        });
+      }
 
       loadRefData().then(loadRows).then(function () {
         if (pendingEditId) {

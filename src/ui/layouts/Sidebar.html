@@ -1,3 +1,31 @@
+<!--
+  Sidebar navigation.
+
+  Per-item RBAC gating uses `data-perm="resource:action:scope"` (scope
+  optional, defaults to 'own'). At render time app.js.html iterates
+  `[data-perm]` and hides the item when `ERP.can(resource, action, scope)`
+  returns false. Backend controllers ALSO enforce the same check via
+  PermissionService.require — this attribute is a UX affordance, not the
+  security boundary.
+
+  Convention:
+    - LIST modules (Employees, Clients, Projects, Budgets, …) →
+      gate at 'team' or 'all' scope so users who only have `own` scope
+      (Employee) don't see the org-wide list link.
+    - PERSONAL modules (Assignments, Expenses, Timesheets, …) → gate at
+      'own' so every role that has any read/create sees the link.
+    - Approvals, Reports, Bulk import → use `data-role-any="A,B,C"`
+      (role allowlist) because the "can meaningfully use this module"
+      concept doesn't cleanly map to a single permission tuple:
+        · Finance approves via `approve.finance`, OM approves timesheets,
+          PM via `approve.pm` → no shared perm string; use role list.
+        · Reports & Import: Employee's matrix carries `read:own` /
+          `history.read:own` for edge cases, but the module UI is not
+          designed for their role — allowlist keeps the sidebar honest.
+
+  `data-role="ADMIN"` remains for Settings — it has no granular perm
+  and is admin-only by construction.
+-->
 <nav class="erp-sidebar" id="erp-sidebar">
   <div class="brand">
     <span class="material-icons">business_center</span>
@@ -9,34 +37,81 @@
         <span class="material-icons">dashboard</span> Dashboard
       </a>
     </li>
-    <li class="nav-item" data-feature="EMPLOYEE">
+    <li class="nav-item" data-perm="employee:read:team">
       <a class="nav-link" href="#/employees" data-route="employees">
         <span class="material-icons">people</span> Employees
       </a>
     </li>
-    <li class="nav-item" data-feature="CLIENT">
+    <li class="nav-item" data-perm="client:read:all">
       <a class="nav-link" href="#/clients" data-route="clients">
         <span class="material-icons">apartment</span> Clients
       </a>
     </li>
-    <li class="nav-item" data-feature="PROJECT">
+    <li class="nav-item" data-perm="project:read:team">
       <a class="nav-link" href="#/projects" data-route="projects">
         <span class="material-icons">folder_special</span> Projects
       </a>
     </li>
-    <li class="nav-item" data-feature="ASSIGNMENT">
+    <li class="nav-item" data-perm="assignment:read:own">
       <a class="nav-link" href="#/assignments" data-route="assignments">
         <span class="material-icons">group_work</span> Assignments
       </a>
     </li>
-    <li class="nav-item" data-feature="BUDGET">
+    <li class="nav-item" data-perm="budget:read:own">
       <a class="nav-link" href="#/budgets" data-route="budgets">
         <span class="material-icons">savings</span> Budgets
       </a>
     </li>
-    <li class="nav-item" data-feature="EXPENSE">
+    <li class="nav-item" data-perm="expense:read:own">
       <a class="nav-link" href="#/expenses" data-route="expenses">
         <span class="material-icons">receipt_long</span> Expenses
+      </a>
+    </li>
+    <li class="nav-item" data-perm="cashAdvance:read:own">
+      <a class="nav-link" href="#/cash-advances" data-route="cash-advances">
+        <span class="material-icons">account_balance_wallet</span> Cash advances
+      </a>
+    </li>
+    <li class="nav-item" data-perm="issue:read:own">
+      <a class="nav-link" href="#/issues" data-route="issues">
+        <span class="material-icons">bug_report</span> Issues
+      </a>
+    </li>
+    <li class="nav-item" data-perm="pettyCash:read:own">
+      <a class="nav-link" href="#/petty-cash" data-route="petty-cash">
+        <span class="material-icons">payments</span> Petty cash
+      </a>
+    </li>
+    <li class="nav-item" data-perm="budgetRequest:read:own">
+      <a class="nav-link" href="#/budget-requests" data-route="budget-requests">
+        <span class="material-icons">edit_note</span> Budget requests
+      </a>
+    </li>
+    <li class="nav-item" data-perm="timesheet:read:own">
+      <a class="nav-link" href="#/timesheets" data-route="timesheets">
+        <span class="material-icons">schedule</span> Timesheets
+      </a>
+    </li>
+    <li class="nav-item" data-role-any="ADMIN,DIRECTOR,FINANCE,PM,OM">
+      <a class="nav-link" href="#/approvals" data-route="approvals">
+        <span class="material-icons">rule_folder</span>
+        Approvals
+        <span class="badge bg-danger rounded-pill ms-2 d-none" id="erp-inbox-badge">0</span>
+      </a>
+    </li>
+    <li class="nav-item" data-role-any="ADMIN,DIRECTOR,FINANCE,OM,PM">
+      <a class="nav-link" href="#/reports" data-route="reports">
+        <span class="material-icons">insights</span> Reports
+      </a>
+    </li>
+    <li class="nav-item" data-role-any="ADMIN,FINANCE,PM,OM">
+      <a class="nav-link" href="#/import" data-route="import">
+        <span class="material-icons">upload_file</span> Bulk import
+      </a>
+    </li>
+    <li class="nav-item" data-perm="calendar:sync:own">
+      <a class="nav-link" href="#/calendar" data-route="calendar">
+        <span class="material-icons">event</span> Calendar sync
       </a>
     </li>
     <li class="nav-item mt-3" data-role="ADMIN">

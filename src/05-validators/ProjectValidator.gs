@@ -34,6 +34,7 @@ const ProjectValidator = (function () {
       managerId: [R.string({ max: 60 })],
       description: [R.string({ max: 2000 })],
       notes: [R.string({ max: 2000 })],
+      syncCalendar: [R.boolean()],
     };
     if (partial) {
       Object.keys(r).forEach(function (k) {

@@ -9,17 +9,62 @@
 
   <div class="flex-grow-1"></div>
 
+  <!--
+    Phase 2j — theme toggle. One button that cycles
+    light → dark → auto. Icon + tooltip reflect the current preference,
+    not the effective theme, so 'auto' remains discoverable.
+  -->
   <button
-    class="btn btn-link position-relative p-0 me-3"
-    id="erp-notifications-btn"
-    aria-label="Notifications"
+    type="button"
+    class="erp-theme-toggle me-3"
+    id="erp-theme-toggle"
+    data-feature="DARK_MODE"
+    aria-label="Theme"
+    title="Theme"
   >
-    <span class="material-icons">notifications</span>
-    <span
-      class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger d-none"
-      id="erp-notifications-count"
-    >0</span>
+    <span class="material-icons">light_mode</span>
   </button>
+
+  <!--
+    Notification bell — Bootstrap dropdown. The dropdown menu contents
+    are rendered by Notification.js on open + on hashchange, and the
+    unread badge is refreshed every 60s via polling.
+  -->
+  <div class="dropdown me-3">
+    <button
+      class="btn btn-link position-relative p-0"
+      id="erp-notifications-btn"
+      data-bs-toggle="dropdown"
+      data-bs-auto-close="outside"
+      aria-expanded="false"
+      aria-label="Notifications"
+    >
+      <span class="material-icons">notifications</span>
+      <span
+        class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger d-none"
+        id="erp-notifications-count"
+      >0</span>
+    </button>
+    <div
+      class="dropdown-menu dropdown-menu-end p-0 shadow"
+      id="erp-notifications-menu"
+      style="width: 380px; max-height: 480px; overflow: hidden;"
+      aria-labelledby="erp-notifications-btn"
+    >
+      <div class="d-flex align-items-center justify-content-between px-3 py-2 border-bottom">
+        <strong class="small text-uppercase text-muted">Notifications</strong>
+        <button type="button" class="btn btn-link btn-sm p-0" id="erp-notifications-mark-all">
+          Mark all read
+        </button>
+      </div>
+      <div id="erp-notifications-list" style="max-height: 380px; overflow-y: auto;">
+        <div class="text-muted text-center py-4 small">Loading…</div>
+      </div>
+      <div class="border-top text-center py-2">
+        <a href="#/approvals" class="small text-decoration-none">Open Approval Inbox</a>
+      </div>
+    </div>
+  </div>
 
   <div class="dropdown">
     <button
@@ -28,12 +73,22 @@
       aria-expanded="false"
     >
       <span class="material-icons">account_circle</span>
-      <span id="erp-user-email" class="d-none d-sm-inline text-muted small">…</span>
+      <span id="erp-user-chip" class="d-none d-sm-inline-flex align-items-center gap-2">
+        <span id="erp-user-name" class="small fw-semibold text-body">…</span>
+        <span id="erp-user-role-badge" class="badge rounded-pill text-bg-secondary" style="font-size:0.68rem;">…</span>
+      </span>
+      <!-- Kept for backward compatibility with older Preferences code paths. -->
+      <span id="erp-user-email" class="d-none"></span>
     </button>
     <ul class="dropdown-menu dropdown-menu-end">
       <li>
         <a class="dropdown-item" href="#/profile">
           <span class="material-icons align-middle me-2">person</span>Profile
+        </a>
+      </li>
+      <li>
+        <a class="dropdown-item" href="#/preferences">
+          <span class="material-icons align-middle me-2">tune</span>Preferences
         </a>
       </li>
       <li>

@@ -1,0 +1,272 @@
+<script>
+  /**
+   * Approval module — the multi-module inbox for Phase 1e-β2.
+   *
+   * Route: #/approvals
+   *
+   * Fetches items via `approval.inbox` (a merged view over Expense +
+   * Budget), lets the user approve or reject the current chain step
+   * inline, and shows chain progress as a compact dot indicator.
+   *
+   * Also owns the sidebar badge: any time the module loads (or the user
+   * acts on an item) we refresh a lightweight count so the badge shows
+   * "you have N items waiting".
+   */
+  (function () {
+    'use strict';
+    if (!window.ERP) return;
+
+    var STATE = {
+      rows: [],
+      kind: 'all',
+      rejectModal: null,
+    };
+
+    var CURRENCY = 'IDR';
+
+    function fmt(v, fallback) { return v == null || v === '' ? (fallback || '—') : ERP.escapeHtml(v); }
+    function fmtCurrency(v) {
+      var n = Number(v);
+      if (!isFinite(n)) return '—';
+      return ERP.escapeHtml(CURRENCY + ' ' + n.toLocaleString());
+    }
+    /**
+     * Row's "amount" column formatter. Timesheets pass `currency: 'h'`
+     * as a hint from the server (see ApprovalController._rowFromTimesheet)
+     * so the inbox can render "12.5 h" without a currency prefix. Other
+     * kinds (expense/budget/cashAdvance) use the shared IDR formatter.
+     */
+    function fmtAmount(row) {
+      if (row.kind === 'timesheet') {
+        var n = Number(row.amount);
+        return isFinite(n) ? ERP.escapeHtml(n.toFixed(2) + ' h') : '—';
+      }
+      return fmtCurrency(row.amount);
+    }
+    function typeBadge(kind) {
+      if (kind === 'expense') return '<span class="badge bg-info-subtle text-info-emphasis"><span class="material-icons small align-middle">receipt_long</span> Expense</span>';
+      if (kind === 'cashAdvance') return '<span class="badge bg-warning-subtle text-warning-emphasis"><span class="material-icons small align-middle">account_balance_wallet</span> Advance</span>';
+      if (kind === 'timesheet') return '<span class="badge bg-primary-subtle text-primary-emphasis"><span class="material-icons small align-middle">schedule</span> Timesheet</span>';
+      return '<span class="badge bg-warning-subtle text-warning-emphasis"><span class="material-icons small align-middle">savings</span> Budget</span>';
+    }
+    function stepLabel(role) {
+      if (role === 'SUPERVISOR') return 'Supervisor';
+      if (role === 'PM') return 'Manager On-site';
+      if (role === 'FINANCE') return 'Finance';
+      if (role === 'DIRECTOR') return 'Head of Operations';
+      if (role === 'OM') return 'Lead Operation Manager';
+      return role || '—';
+    }
+    function progressDots(current, total) {
+      if (!total) return '<span class="text-muted small">—</span>';
+      var out = ['<div class="d-flex gap-1 align-items-center">'];
+      for (var i = 0; i < total; i++) {
+        var cls = i < current ? 'bg-success' : (i === current ? 'bg-primary' : 'bg-secondary opacity-25');
+        out.push('<span class="d-inline-block rounded-circle" style="width:9px;height:9px;" title="Step ' + (i + 1) + '"><span class="d-block w-100 h-100 rounded-circle ' + cls + '"></span></span>');
+      }
+      out.push('<span class="small text-muted ms-1">' + (current + 1) + '/' + total + '</span>');
+      out.push('</div>');
+      return out.join('');
+    }
+    function detailLink(row) {
+      if (row.kind === 'expense') return '#/expenses/' + encodeURIComponent(row.id);
+      if (row.kind === 'cashAdvance') return '#/cash-advances/' + encodeURIComponent(row.id);
+      if (row.kind === 'timesheet') return '#/timesheets/' + encodeURIComponent(row.id);
+      return '#/budgets/' + encodeURIComponent(row.id);
+    }
+
+    // -----------------------------------------------------------------
+    // Data
+    // -----------------------------------------------------------------
+
+    function loadRows() {
+      var tbody = document.getElementById('erp-approval-rows');
+      if (!tbody) return Promise.resolve();
+      tbody.innerHTML = ERP.ui.rowLoading(7);
+
+      return ERP.api('approval.inbox', { kinds: STATE.kind }).then(function (rows) {
+        STATE.rows = rows || [];
+        renderRows();
+        updateBadge(STATE.rows.length);
+      }).catch(function (err) {
+        tbody.innerHTML = ERP.ui.rowError(7, err);
+      });
+    }
+
+    function updateBadge(n) {
+      var badge = document.getElementById('erp-inbox-badge');
+      if (!badge) return;
+      if (n > 0) {
+        badge.textContent = String(n);
+        badge.classList.remove('d-none');
+      } else {
+        badge.classList.add('d-none');
+      }
+    }
+
+    // -----------------------------------------------------------------
+    // Render
+    // -----------------------------------------------------------------
+
+    function renderRows() {
+      var tbody = document.getElementById('erp-approval-rows');
+      if (!tbody) return;
+      if (!STATE.rows.length) {
+        tbody.innerHTML = ERP.ui.rowEmpty(7, {
+          icon: 'inbox',
+          message: 'Your inbox is empty — nothing waiting on you.',
+        });
+        return;
+      }
+      var html = STATE.rows.map(function (r) {
+        return '' +
+          '<tr>' +
+            '<td>' + typeBadge(r.kind) + '</td>' +
+            '<td>' +
+              '<div><a href="' + detailLink(r) + '" class="fw-semibold text-decoration-none">' + fmt(r.number) + '</a></div>' +
+              '<div class="text-muted small">' + fmt(r.projectName) + '</div>' +
+            '</td>' +
+            '<td>' +
+              '<div>' + fmt(r.description) + '</div>' +
+              (r.maCode ? '<div class="text-muted small">' + fmt(r.maCode) + '</div>' : '') +
+            '</td>' +
+            '<td class="text-end">' + fmtAmount(r) + '</td>' +
+            '<td>' +
+              '<span class="badge bg-primary-subtle text-primary-emphasis">' + fmt(stepLabel(r.currentStepRole)) + '</span>' +
+            '</td>' +
+            '<td>' + progressDots(r.currentStepIndex || 0, r.totalSteps || 1) + '</td>' +
+            '<td class="text-end">' +
+              '<button class="btn btn-sm btn-success me-1" data-action="approve" data-kind="' + ERP.escapeHtml(r.kind) + '" data-id="' + ERP.escapeHtml(r.id) + '">' +
+                '<span class="material-icons align-middle">check</span> Approve' +
+              '</button>' +
+              '<button class="btn btn-sm btn-outline-danger" data-action="reject" data-kind="' + ERP.escapeHtml(r.kind) + '" data-id="' + ERP.escapeHtml(r.id) + '">' +
+                '<span class="material-icons align-middle">close</span>' +
+              '</button>' +
+            '</td>' +
+          '</tr>';
+      }).join('');
+      tbody.innerHTML = html;
+    }
+
+    // -----------------------------------------------------------------
+    // Actions
+    // -----------------------------------------------------------------
+
+    function bindTable() {
+      var tbody = document.getElementById('erp-approval-rows');
+      if (!tbody || tbody.dataset.wired === '1') return;
+      tbody.dataset.wired = '1';
+      tbody.addEventListener('click', function (evt) {
+        var btn = evt.target.closest('button[data-action]');
+        if (!btn) return;
+        var action = btn.dataset.action;
+        var kind = btn.dataset.kind;
+        var id = btn.dataset.id;
+        if (!id || !kind) return;
+        if (action === 'approve') return approveItem(kind, id);
+        if (action === 'reject') return openRejectModal(kind, id);
+      });
+    }
+
+    function _routeForKind(kind, action) {
+      // action ∈ 'approve' | 'reject'.
+      if (kind === 'expense') return 'expense.' + action;
+      if (kind === 'budget') return 'budget.' + action;
+      if (kind === 'cashAdvance') return 'cashAdvance.' + action;
+      if (kind === 'timesheet') return 'timesheet.' + action;
+      return kind + '.' + action;
+    }
+
+    function approveItem(kind, id) {
+      return ERP.api(_routeForKind(kind, 'approve'), { id: id }).then(function () {
+        ERP.toast('Approved.', 'success');
+        loadRows();
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Approve failed.', 'danger');
+      });
+    }
+
+    function openRejectModal(kind, id) {
+      var row = STATE.rows.find(function (r) { return r.kind === kind && r.id === id; });
+      document.getElementById('erp-approval-reject-id').value = id;
+      document.getElementById('erp-approval-reject-target-kind').value = kind;
+      document.getElementById('erp-approval-reject-kind').textContent = kind;
+      document.getElementById('erp-approval-reject-reason').value = '';
+      if (!STATE.rejectModal) {
+        STATE.rejectModal = new bootstrap.Modal(document.getElementById('erp-approval-reject-modal'));
+      }
+      STATE.rejectModal.show();
+    }
+
+    function bindRejectFormOnce() {
+      var form = document.getElementById('erp-approval-reject-form');
+      if (!form || form.dataset.wired === '1') return;
+      form.dataset.wired = '1';
+      form.addEventListener('submit', function (evt) {
+        evt.preventDefault();
+        var id = document.getElementById('erp-approval-reject-id').value;
+        var kind = document.getElementById('erp-approval-reject-target-kind').value;
+        var reason = document.getElementById('erp-approval-reject-reason').value.trim();
+        if (!reason) return;
+        return ERP.api(_routeForKind(kind, 'reject'), { id: id, reason: reason }).then(function () {
+          ERP.toast('Rejected.', 'warning');
+          if (STATE.rejectModal) STATE.rejectModal.hide();
+          loadRows();
+        }).catch(function (err) {
+          ERP.toast((err && err.message) || 'Reject failed.', 'danger');
+        });
+      });
+    }
+
+    function bindKindFilter() {
+      document.querySelectorAll('input[name="erp-approval-kind"]').forEach(function (input) {
+        input.addEventListener('change', function () {
+          if (!input.checked) return;
+          STATE.kind = input.value;
+          loadRows();
+        });
+      });
+    }
+
+    function bindRefresh() {
+      var btn = document.getElementById('erp-approval-refresh');
+      if (!btn) return;
+      btn.addEventListener('click', loadRows);
+    }
+
+    // -----------------------------------------------------------------
+    // Sidebar badge — refresh whenever the app loads or an approval
+    // action fires. The initial count comes from a light background
+    // request when the shell mounts.
+    // -----------------------------------------------------------------
+
+    function refreshBadgeCount() {
+      if (!ERP.session || !ERP.session.get || !ERP.session.get()) return;
+      ERP.api('approval.inbox', { limit: 200 }).then(function (rows) {
+        updateBadge((rows || []).length);
+      }).catch(function () { /* silent */ });
+    }
+    // Refresh the badge count on shell mount and on every hash change.
+    window.addEventListener('load', function () { setTimeout(refreshBadgeCount, 500); });
+    window.addEventListener('hashchange', refreshBadgeCount);
+
+    // -----------------------------------------------------------------
+    // Route
+    // -----------------------------------------------------------------
+
+    ERP.registerRoute('approvals', function (content /*, route */) {
+      content.innerHTML = document.getElementById('erp-tpl-approvals').innerHTML;
+      STATE.rejectModal = null;
+      var me = ERP.session && ERP.session.getUser ? ERP.session.getUser() : null;
+      if (me) {
+        var userSpan = document.getElementById('erp-approval-user');
+        if (userSpan) userSpan.textContent = me.displayName || me.name || me.email || 'you';
+      }
+      bindTable();
+      bindRejectFormOnce();
+      bindKindFilter();
+      bindRefresh();
+      loadRows();
+    });
+  })();
+</script>

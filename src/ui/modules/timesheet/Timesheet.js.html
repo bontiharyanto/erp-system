@@ -1,0 +1,730 @@
+<script>
+  /**
+   * Timesheet module client controller (Phase 3a).
+   *
+   * Route surface:
+   *   #/timesheets            → list view (my weeks + team)
+   *   #/timesheets/<id>       → weekly grid editor (existing header)
+   *   #/timesheets/new        → weekly grid editor (current week, virtual draft)
+   *
+   * The grid is a 7-day-column x N-project-row table. Each cell is a
+   * 0.25-step number input; blur triggers a re-tally. Save persists
+   * both the header + entries in one `timesheet.upsertWeek` call.
+   */
+  (function () {
+    'use strict';
+    if (!window.ERP) return;
+
+    var STATE = {
+      rows: [],
+      projects: [],
+      milestonesByProject: {},
+      current: null,               // full timesheet with entries[]
+      gridRows: [],                // in-memory row model for the editor
+      rejectModal: null,
+    };
+
+    var STATUS_BADGES = {
+      Draft: 'secondary',
+      Submitted: 'info',
+      Approved: 'success',
+      Rejected: 'danger',
+      Locked: 'primary',
+    };
+
+    var DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    // Client mirror of Config.TIMESHEET (server enforces).
+    var HOURS_STEP = 0.25;
+    var MAX_HOURS_PER_DAY = 24;
+
+    // ---- helpers ----
+    function fmt(v, fb) { return v == null || v === '' ? (fb || '—') : ERP.escapeHtml(String(v)); }
+    function num(v) { var n = Number(v); return isNaN(n) ? 0 : n; }
+    function round2(n) { return Math.round(n * 100) / 100; }
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
+
+    /**
+     * Given an ISO date string, returns the Monday-of-that-week ISO
+     * date. Client mirror of the server's `DateUtil.startOfWeek`; the
+     * server re-normalises so this is only used for display.
+     */
+    function toMondayIso(iso) {
+      var d = iso ? new Date(iso) : new Date();
+      if (isNaN(d.getTime())) d = new Date();
+      var dow = d.getDay(); // 0=Sun..6=Sat
+      var delta = (dow === 0) ? 6 : (dow - 1);
+      d.setDate(d.getDate() - delta);
+      return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+    }
+    function addDaysIso(iso, days) {
+      var d = new Date(iso);
+      d.setDate(d.getDate() + days);
+      return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+    }
+    function dayNameShort(iso) {
+      var d = new Date(iso);
+      return DAY_LABELS[(d.getDay() + 6) % 7] + ' ' + pad(d.getDate());
+    }
+
+    // ---- shared master-data ----
+    function loadRefData() {
+      var jobs = [];
+      if (!STATE.projects.length) {
+        jobs.push(ERP.api('project.list', {}).then(function (rows) {
+          STATE.projects = Array.isArray(rows) ? rows : [];
+        }));
+      }
+      return Promise.all(jobs);
+    }
+
+    function projectName(id) {
+      if (!id) return 'Internal';
+      var p = STATE.projects.find(function (x) { return x.id === id; });
+      return p ? (p.name || p.projectNumber || id) : id;
+    }
+
+    // -------------------------------------------------------------
+    // LIST VIEW
+    // -------------------------------------------------------------
+
+    function renderList() {
+      var tbody = document.getElementById('erp-ts-rows');
+      if (!tbody) return;
+      if (!STATE.rows.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4">' +
+          'No timesheets match. Click "My current week" to start one.</td></tr>';
+        return;
+      }
+      var html = STATE.rows.map(function (r) {
+        var badge = STATUS_BADGES[r.status] || 'secondary';
+        var weekLabel = fmt(r.weekLabel) + ' <span class="text-muted small ms-1">' +
+          fmt(r.weekStartDate) + ' … ' + fmt(r.weekEndDate) + '</span>';
+        var showSubmit = r.status === 'Draft' || r.status === 'Rejected';
+        return '<tr data-id="' + ERP.escapeHtml(r.id) + '" style="cursor:pointer;">' +
+          '<td>' + weekLabel + '</td>' +
+          '<td>' + fmt(r.employeeName) + ' <span class="text-muted small ms-1">' + fmt(r.employeeNumber) + '</span></td>' +
+          '<td class="text-end">' + fmt(num(r.totalHours).toFixed(2)) + '</td>' +
+          '<td class="text-end">' + fmt(num(r.totalBillableHours).toFixed(2)) + '</td>' +
+          '<td><span class="badge bg-' + badge + '">' + fmt(r.status) + '</span></td>' +
+          '<td class="text-end">' +
+            (showSubmit ? '<button class="btn btn-sm btn-outline-primary me-1" data-action="submit" data-id="' +
+              ERP.escapeHtml(r.id) + '">Submit</button>' : '') +
+            '<button class="btn btn-sm btn-outline-secondary" data-action="open" data-id="' +
+              ERP.escapeHtml(r.id) + '">Open</button>' +
+          '</td>' +
+        '</tr>';
+      }).join('');
+      tbody.innerHTML = html;
+
+      // Row-click → open
+      tbody.querySelectorAll('tr[data-id]').forEach(function (tr) {
+        tr.addEventListener('click', function (ev) {
+          if (ev.target.closest('button')) return;
+          window.location.hash = '#/timesheets/' + tr.getAttribute('data-id');
+        });
+      });
+      // Action buttons
+      tbody.querySelectorAll('button[data-action]').forEach(function (btn) {
+        btn.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          var id = btn.getAttribute('data-id');
+          var action = btn.getAttribute('data-action');
+          if (action === 'open') window.location.hash = '#/timesheets/' + id;
+          if (action === 'submit') doInlineSubmit(id);
+        });
+      });
+    }
+
+    function readListFilters() {
+      return {
+        status: (document.getElementById('erp-ts-filter-status') || {}).value || '',
+        weekStartDate: (document.getElementById('erp-ts-filter-week') || {}).value || '',
+        mine: !!(document.getElementById('erp-ts-filter-mine') || {}).checked,
+        awaitingMe: !!(document.getElementById('erp-ts-filter-awaiting') || {}).checked,
+      };
+    }
+
+    function loadRows() {
+      var f = readListFilters();
+      var payload = {};
+      if (f.status) payload.status = f.status;
+      if (f.weekStartDate) payload.weekStartDate = toMondayIso(f.weekStartDate);
+      if (f.mine) payload.mine = true;
+      if (f.awaitingMe) payload.awaitingMe = true;
+      return ERP.api('timesheet.list', payload).then(function (res) {
+        STATE.rows = (res && res.rows) || [];
+        renderList();
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Failed to load timesheets.', 'danger');
+      });
+    }
+
+    function loadMetrics() {
+      return ERP.api('timesheet.stats', {}).then(function (res) {
+        var d = res || {};
+        var $ = function (id) { return document.getElementById(id); };
+        if ($('erp-ts-metric-draft')) $('erp-ts-metric-draft').textContent = d.currentDraftCount || 0;
+        if ($('erp-ts-metric-submitted')) $('erp-ts-metric-submitted').textContent = d.currentSubmittedCount || 0;
+        if ($('erp-ts-metric-approved')) $('erp-ts-metric-approved').textContent = d.currentApprovedCount || 0;
+        if ($('erp-ts-metric-pending')) $('erp-ts-metric-pending').textContent = d.pendingForMe || 0;
+      }).catch(function () { /* stats are best-effort */ });
+    }
+
+    function doInlineSubmit(id) {
+      if (!confirm('Submit this timesheet for approval?')) return;
+      ERP.api('timesheet.submit', { id: id }).then(function () {
+        ERP.toast('Timesheet submitted.', 'success');
+        return Promise.all([loadRows(), loadMetrics()]);
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Submit failed.', 'danger');
+      });
+    }
+
+    // -------------------------------------------------------------
+    // GRID EDITOR
+    // -------------------------------------------------------------
+
+    /**
+     * Rebuilds the day columns in the grid header + tfoot for a given
+     * week start. Idempotent — clears any existing dynamic columns.
+     */
+    function rebuildGridColumns(weekStartIso) {
+      var head = document.getElementById('erp-ts-grid-head');
+      var foot = document.querySelector('#erp-ts-grid tfoot tr');
+      if (!head || !foot) return;
+      // Remove existing dynamic <th class="ts-day">/<td class="ts-day-total">.
+      Array.prototype.slice.call(head.querySelectorAll('th.ts-day')).forEach(function (n) { n.remove(); });
+      Array.prototype.slice.call(foot.querySelectorAll('td.ts-day-total')).forEach(function (n) { n.remove(); });
+      var totalTh = head.querySelector('th:nth-last-child(3)'); // Total column
+      var footTotal = foot.querySelector('#erp-ts-foot-total');
+      for (var i = 0; i < 7; i++) {
+        var iso = addDaysIso(weekStartIso, i);
+        var th = document.createElement('th');
+        th.className = 'ts-day text-center';
+        th.setAttribute('data-day-iso', iso);
+        th.innerHTML = '<div class="small text-muted">' + dayNameShort(iso) + '</div>';
+        head.insertBefore(th, totalTh);
+        var td = document.createElement('td');
+        td.className = 'ts-day-total text-end';
+        td.setAttribute('data-day-iso', iso);
+        td.textContent = '0';
+        foot.insertBefore(td, footTotal);
+      }
+    }
+
+    function collectGridRowsFromEntries(entries, weekStartIso) {
+      // Group entries by (projectId||''), (milestoneId||''), billable.
+      // Each grid row represents one project-milestone-billable trio,
+      // with 7 hour cells keyed by ISO date.
+      var byKey = {};
+      (entries || []).forEach(function (e) {
+        var key = (e.projectId || '') + '|' + (e.milestoneId || '') + '|' + (e.billable ? '1' : '0');
+        if (!byKey[key]) {
+          byKey[key] = {
+            projectId: e.projectId || '',
+            milestoneId: e.milestoneId || '',
+            billable: !!e.billable,
+            description: e.description || '',
+            hoursByDay: {},
+          };
+        }
+        byKey[key].hoursByDay[e.date] = num(byKey[key].hoursByDay[e.date]) + num(e.hours);
+      });
+      var rows = Object.keys(byKey).map(function (k) { return byKey[k]; });
+      if (!rows.length) {
+        // Add one blank row so the grid isn't empty.
+        rows.push({ projectId: '', milestoneId: '', billable: true, description: '', hoursByDay: {} });
+      }
+      return rows;
+    }
+
+    function renderGridBody(weekStartIso) {
+      var tbody = document.getElementById('erp-ts-grid-body');
+      if (!tbody) return;
+      tbody.innerHTML = '';
+      STATE.gridRows.forEach(function (row, idx) {
+        var tr = document.createElement('tr');
+        tr.setAttribute('data-row-idx', String(idx));
+
+        // Project select
+        var tdProj = document.createElement('td');
+        var projSel = document.createElement('select');
+        projSel.className = 'form-select form-select-sm';
+        projSel.setAttribute('data-field', 'projectId');
+        projSel.innerHTML = '<option value="">Internal</option>' + STATE.projects.map(function (p) {
+          return '<option value="' + ERP.escapeHtml(p.id) + '"' +
+            (p.id === row.projectId ? ' selected' : '') + '>' +
+            ERP.escapeHtml(p.name || p.projectNumber || p.id) + '</option>';
+        }).join('');
+        tdProj.appendChild(projSel);
+        tr.appendChild(tdProj);
+
+        // Milestone (free-text id for now — could be dropdown per-project)
+        var tdMil = document.createElement('td');
+        var milInput = document.createElement('input');
+        milInput.type = 'text';
+        milInput.className = 'form-control form-control-sm';
+        milInput.setAttribute('data-field', 'milestoneId');
+        milInput.value = row.milestoneId || '';
+        milInput.placeholder = 'Optional';
+        tdMil.appendChild(milInput);
+        tr.appendChild(tdMil);
+
+        // 7 day cells
+        for (var i = 0; i < 7; i++) {
+          var iso = addDaysIso(weekStartIso, i);
+          var tdDay = document.createElement('td');
+          tdDay.className = 'ts-day-cell';
+          tdDay.setAttribute('data-day-iso', iso);
+          var input = document.createElement('input');
+          input.type = 'number';
+          input.step = String(HOURS_STEP);
+          input.min = '0';
+          input.max = String(MAX_HOURS_PER_DAY);
+          input.className = 'form-control form-control-sm text-end';
+          input.setAttribute('data-day-iso', iso);
+          input.style.minWidth = '64px';
+          var h = num(row.hoursByDay[iso]);
+          input.value = h > 0 ? String(h) : '';
+          tdDay.appendChild(input);
+          tr.appendChild(tdDay);
+        }
+
+        // Row total
+        var tdRowTotal = document.createElement('td');
+        tdRowTotal.className = 'ts-row-total text-end';
+        tdRowTotal.textContent = '0';
+        tr.appendChild(tdRowTotal);
+
+        // Billable toggle
+        var tdBill = document.createElement('td');
+        tdBill.className = 'text-center';
+        var bill = document.createElement('input');
+        bill.type = 'checkbox';
+        bill.className = 'form-check-input';
+        bill.setAttribute('data-field', 'billable');
+        bill.checked = !!row.billable;
+        tdBill.appendChild(bill);
+        tr.appendChild(tdBill);
+
+        // Remove
+        var tdDel = document.createElement('td');
+        var delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-sm btn-outline-danger';
+        delBtn.innerHTML = '<span class="material-icons" style="font-size:16px;">delete</span>';
+        delBtn.setAttribute('data-action', 'remove-row');
+        tdDel.appendChild(delBtn);
+        tr.appendChild(tdDel);
+
+        tbody.appendChild(tr);
+      });
+      recomputeTotals();
+    }
+
+    function readGridStateFromDOM(weekStartIso) {
+      var rows = [];
+      Array.prototype.slice.call(document.querySelectorAll('#erp-ts-grid-body tr')).forEach(function (tr) {
+        var projSel = tr.querySelector('select[data-field="projectId"]');
+        var milInput = tr.querySelector('input[data-field="milestoneId"]');
+        var billInput = tr.querySelector('input[data-field="billable"]');
+        var hoursByDay = {};
+        for (var i = 0; i < 7; i++) {
+          var iso = addDaysIso(weekStartIso, i);
+          var el = tr.querySelector('input[data-day-iso="' + iso + '"]');
+          var h = el ? num(el.value) : 0;
+          if (h > 0) hoursByDay[iso] = h;
+        }
+        rows.push({
+          projectId: projSel ? projSel.value : '',
+          milestoneId: milInput ? milInput.value.trim() : '',
+          billable: billInput ? billInput.checked : false,
+          hoursByDay: hoursByDay,
+        });
+      });
+      return rows;
+    }
+
+    function recomputeTotals() {
+      var total = 0;
+      var billableTotal = 0;
+      var dayTotals = {}; // isoDate → hours
+      Array.prototype.slice.call(document.querySelectorAll('#erp-ts-grid-body tr')).forEach(function (tr) {
+        var rowTotal = 0;
+        var billInput = tr.querySelector('input[data-field="billable"]');
+        var isBillable = billInput && billInput.checked;
+        Array.prototype.slice.call(tr.querySelectorAll('input[data-day-iso]')).forEach(function (el) {
+          var iso = el.getAttribute('data-day-iso');
+          var v = num(el.value);
+          rowTotal += v;
+          dayTotals[iso] = num(dayTotals[iso]) + v;
+        });
+        var rowTotalCell = tr.querySelector('.ts-row-total');
+        if (rowTotalCell) rowTotalCell.textContent = rowTotal ? round2(rowTotal).toString() : '0';
+        total += rowTotal;
+        if (isBillable) billableTotal += rowTotal;
+      });
+      Array.prototype.slice.call(document.querySelectorAll('#erp-ts-grid tfoot td.ts-day-total')).forEach(function (td) {
+        var iso = td.getAttribute('data-day-iso');
+        var v = dayTotals[iso] || 0;
+        td.textContent = v ? round2(v).toString() : '0';
+        td.classList.toggle('text-danger', v > MAX_HOURS_PER_DAY);
+      });
+      var totalCell = document.getElementById('erp-ts-total');
+      if (totalCell) totalCell.textContent = round2(total).toString();
+      var totalBillCell = document.getElementById('erp-ts-total-billable');
+      if (totalBillCell) totalBillCell.textContent = round2(billableTotal).toString();
+      var footTotal = document.getElementById('erp-ts-foot-total');
+      if (footTotal) footTotal.textContent = round2(total).toString();
+    }
+
+    function buildEntriesFromGrid(weekStartIso) {
+      var entries = [];
+      Array.prototype.slice.call(document.querySelectorAll('#erp-ts-grid-body tr')).forEach(function (tr) {
+        var projSel = tr.querySelector('select[data-field="projectId"]');
+        var milInput = tr.querySelector('input[data-field="milestoneId"]');
+        var billInput = tr.querySelector('input[data-field="billable"]');
+        for (var i = 0; i < 7; i++) {
+          var iso = addDaysIso(weekStartIso, i);
+          var el = tr.querySelector('input[data-day-iso="' + iso + '"]');
+          var h = el ? num(el.value) : 0;
+          if (h <= 0) continue;
+          entries.push({
+            date: iso,
+            projectId: projSel ? projSel.value : '',
+            milestoneId: milInput ? milInput.value.trim() : '',
+            hours: h,
+            billable: billInput ? billInput.checked : false,
+            description: '',
+          });
+        }
+      });
+      return entries;
+    }
+
+    function renderActions(record) {
+      var host = document.getElementById('erp-ts-actions');
+      if (!host) return;
+      host.innerHTML = '';
+      var status = record && record.status;
+      var isDraft = status === 'Draft' || status === 'Rejected';
+      var isSubmitted = status === 'Submitted';
+      var isApproved = status === 'Approved';
+      var isLocked = status === 'Locked';
+
+      if (!isLocked) {
+        var save = document.createElement('button');
+        save.type = 'button';
+        save.className = 'btn btn-outline-primary btn-sm';
+        save.textContent = isDraft ? 'Save draft' : 'Save';
+        save.disabled = !isDraft;
+        save.addEventListener('click', doSave);
+        host.appendChild(save);
+      }
+
+      if (isDraft) {
+        var submit = document.createElement('button');
+        submit.type = 'button';
+        submit.className = 'btn btn-primary btn-sm';
+        submit.textContent = 'Submit for approval';
+        submit.addEventListener('click', doSubmit);
+        host.appendChild(submit);
+      }
+
+      if (isSubmitted && ERP.can && (ERP.can('timesheet', 'approve', 'all') || ERP.can('timesheet', 'approve', 'team'))) {
+        var approve = document.createElement('button');
+        approve.type = 'button';
+        approve.className = 'btn btn-success btn-sm';
+        approve.textContent = 'Approve';
+        approve.addEventListener('click', doApprove);
+        host.appendChild(approve);
+
+        var reject = document.createElement('button');
+        reject.type = 'button';
+        reject.className = 'btn btn-outline-danger btn-sm';
+        reject.textContent = 'Reject';
+        reject.addEventListener('click', openRejectModal);
+        host.appendChild(reject);
+      }
+
+      if (isApproved && ERP.can && ERP.can('timesheet', 'lock', 'all')) {
+        var lockBtn = document.createElement('button');
+        lockBtn.type = 'button';
+        lockBtn.className = 'btn btn-outline-primary btn-sm';
+        lockBtn.textContent = 'Lock';
+        lockBtn.addEventListener('click', doLock);
+        host.appendChild(lockBtn);
+      }
+
+      if (isLocked && ERP.can && ERP.can('timesheet', 'unlock', 'all')) {
+        var unlockBtn = document.createElement('button');
+        unlockBtn.type = 'button';
+        unlockBtn.className = 'btn btn-outline-warning btn-sm';
+        unlockBtn.textContent = 'Unlock';
+        unlockBtn.addEventListener('click', doUnlock);
+        host.appendChild(unlockBtn);
+      }
+    }
+
+    function bindGridEditor() {
+      var body = document.getElementById('erp-ts-grid-body');
+      if (!body) return;
+      // Delegate change events.
+      body.addEventListener('input', function (ev) {
+        if (ev.target.matches('input[data-day-iso]')) recomputeTotals();
+      });
+      body.addEventListener('change', function (ev) {
+        if (ev.target.matches('input[data-field="billable"]')) recomputeTotals();
+      });
+      body.addEventListener('click', function (ev) {
+        var btn = ev.target.closest('[data-action="remove-row"]');
+        if (btn) {
+          var tr = btn.closest('tr');
+          if (tr) tr.remove();
+          recomputeTotals();
+        }
+      });
+      var addBtn = document.getElementById('erp-ts-add-row-btn');
+      if (addBtn) {
+        addBtn.addEventListener('click', function () {
+          STATE.gridRows.push({ projectId: '', milestoneId: '', billable: true, description: '', hoursByDay: {} });
+          renderGridBody(STATE.current.weekStartDate);
+        });
+      }
+      var backBtn = document.getElementById('erp-ts-back-btn');
+      if (backBtn) backBtn.addEventListener('click', function () {
+        window.location.hash = '#/timesheets';
+      });
+      var weekInput = document.getElementById('erp-ts-input-week');
+      if (weekInput) weekInput.addEventListener('change', function () {
+        var iso = toMondayIso(weekInput.value);
+        weekInput.value = iso;
+        // If we're editing a virtual draft (no id yet), reload the week
+        // via myCurrentWeek so we get an existing header if any.
+        if (!STATE.current || !STATE.current.id) {
+          loadWeek(iso).then(renderEditor);
+        } else {
+          ERP.toast('Save this week first before switching.', 'warning');
+          weekInput.value = STATE.current.weekStartDate;
+        }
+      });
+      // Reject modal wiring
+      var rejectHost = document.getElementById('erp-ts-reject-modal');
+      if (rejectHost) STATE.rejectModal = new bootstrap.Modal(rejectHost);
+      var rejectConfirm = document.getElementById('erp-ts-reject-confirm-btn');
+      if (rejectConfirm) rejectConfirm.addEventListener('click', doReject);
+    }
+
+    function openRejectModal() {
+      if (STATE.rejectModal) {
+        var ta = document.getElementById('erp-ts-reject-reason');
+        if (ta) ta.value = '';
+        STATE.rejectModal.show();
+      }
+    }
+
+    function doSave() {
+      if (!STATE.current) return;
+      var iso = STATE.current.weekStartDate;
+      var payload = {
+        id: STATE.current.id || undefined,
+        employeeId: STATE.current.employeeId,
+        weekStartDate: iso,
+        notes: (document.getElementById('erp-ts-notes') || {}).value || '',
+        entries: buildEntriesFromGrid(iso),
+      };
+      return ERP.api('timesheet.upsertWeek', payload).then(function (res) {
+        ERP.toast('Saved.', 'success');
+        STATE.current = res || STATE.current;
+        window.location.hash = '#/timesheets/' + STATE.current.id;
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Save failed.', 'danger');
+      });
+    }
+
+    function doSubmit() {
+      // Save first if there are unsaved changes; then submit.
+      var save = doSave() || Promise.resolve();
+      save.then(function () {
+        if (!STATE.current || !STATE.current.id) return;
+        return ERP.api('timesheet.submit', { id: STATE.current.id });
+      }).then(function (res) {
+        if (res) {
+          STATE.current = res;
+          ERP.toast('Submitted for approval.', 'success');
+          renderEditor();
+        }
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Submit failed.', 'danger');
+      });
+    }
+
+    function doApprove() {
+      if (!STATE.current) return;
+      if (!confirm('Approve this timesheet?')) return;
+      ERP.api('timesheet.approve', { id: STATE.current.id }).then(function (res) {
+        ERP.toast('Approved.', 'success');
+        STATE.current = res || STATE.current;
+        renderEditor();
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Approve failed.', 'danger');
+      });
+    }
+
+    function doReject() {
+      if (!STATE.current) return;
+      var ta = document.getElementById('erp-ts-reject-reason');
+      var reason = ta ? ta.value.trim() : '';
+      if (reason.length < 3) {
+        ERP.toast('Reason must be at least 3 characters.', 'warning');
+        return;
+      }
+      ERP.api('timesheet.reject', { id: STATE.current.id, reason: reason }).then(function (res) {
+        if (STATE.rejectModal) STATE.rejectModal.hide();
+        ERP.toast('Rejected. Employee has been notified.', 'success');
+        STATE.current = res || STATE.current;
+        renderEditor();
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Reject failed.', 'danger');
+      });
+    }
+
+    function doLock() {
+      if (!STATE.current) return;
+      if (!confirm('Lock this timesheet? The employee will not be able to edit any more.')) return;
+      ERP.api('timesheet.lock', { ids: [STATE.current.id] }).then(function () {
+        ERP.toast('Locked.', 'success');
+        return ERP.api('timesheet.get', { id: STATE.current.id });
+      }).then(function (res) {
+        STATE.current = res || STATE.current;
+        renderEditor();
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Lock failed.', 'danger');
+      });
+    }
+
+    function doUnlock() {
+      if (!STATE.current) return;
+      if (!confirm('Unlock this timesheet? Status returns to Approved and edits are still blocked, but a re-lock is possible.')) return;
+      ERP.api('timesheet.unlock', { ids: [STATE.current.id] }).then(function () {
+        ERP.toast('Unlocked.', 'success');
+        return ERP.api('timesheet.get', { id: STATE.current.id });
+      }).then(function (res) {
+        STATE.current = res || STATE.current;
+        renderEditor();
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Unlock failed.', 'danger');
+      });
+    }
+
+    function renderEditor() {
+      var rec = STATE.current;
+      if (!rec) return;
+      var iso = rec.weekStartDate;
+      // Header
+      var title = document.getElementById('erp-ts-title');
+      if (title) title.textContent = rec.number ? ('Timesheet · ' + rec.number) : 'New timesheet';
+      var badge = document.getElementById('erp-ts-status-badge');
+      if (badge) {
+        badge.textContent = rec.status || 'Draft';
+        badge.className = 'badge bg-' + (STATUS_BADGES[rec.status] || 'secondary');
+      }
+      var lbl = document.getElementById('erp-ts-week-label');
+      if (lbl) lbl.textContent = (rec.weekLabel || '') + ' — ' + iso + ' … ' + (rec.weekEndDate || '');
+      var empName = document.getElementById('erp-ts-employee-name');
+      if (empName) empName.textContent = (rec.employeeName || '') + (rec.employeeNumber ? ' (' + rec.employeeNumber + ')' : '');
+      var weekInput = document.getElementById('erp-ts-input-week');
+      if (weekInput) {
+        weekInput.value = iso;
+        weekInput.disabled = !!rec.id;
+      }
+      var notes = document.getElementById('erp-ts-notes');
+      if (notes) {
+        notes.value = rec.notes || '';
+        notes.disabled = !(rec.status === 'Draft' || rec.status === 'Rejected' || !rec.id);
+      }
+
+      // Banner for rejection reason.
+      var bannerHost = document.getElementById('erp-ts-banner-container');
+      if (bannerHost) {
+        bannerHost.innerHTML = '';
+        if (rec.status === 'Rejected' && rec.rejectionReason) {
+          var alert = document.createElement('div');
+          alert.className = 'alert alert-danger';
+          alert.innerHTML = '<strong>Rejected — please revise:</strong> ' + ERP.escapeHtml(rec.rejectionReason);
+          bannerHost.appendChild(alert);
+        }
+      }
+
+      // Grid
+      STATE.gridRows = collectGridRowsFromEntries(rec.entries || [], iso);
+      rebuildGridColumns(iso);
+      renderGridBody(iso);
+
+      // Read-only lock for non-editable states
+      var readOnly = !(rec.status === 'Draft' || rec.status === 'Rejected' || !rec.id);
+      Array.prototype.slice.call(document.querySelectorAll('#erp-ts-grid-body input, #erp-ts-grid-body select, #erp-ts-add-row-btn'))
+        .forEach(function (el) { el.disabled = readOnly; });
+
+      renderActions(rec);
+    }
+
+    function loadWeek(iso) {
+      return ERP.api('timesheet.myCurrentWeek', iso ? { weekStartDate: iso } : {}).then(function (res) {
+        STATE.current = res || null;
+      });
+    }
+
+    function loadById(id) {
+      return ERP.api('timesheet.get', { id: id }).then(function (res) {
+        STATE.current = res || null;
+      });
+    }
+
+    // -------------------------------------------------------------
+    // ROUTE REGISTRATION
+    // -------------------------------------------------------------
+
+    ERP.registerRoute('timesheets', function (content, route) {
+      var params = (route && route.params) || [];
+      var isDetail = params.length && params[0];
+      if (isDetail) {
+        content.innerHTML = document.getElementById('erp-tpl-timesheet-detail').innerHTML;
+        var cap = document.getElementById('erp-ts-cap');
+        if (cap) cap.textContent = String(MAX_HOURS_PER_DAY);
+        var promise;
+        if (params[0] === 'new') {
+          promise = loadRefData().then(function () { return loadWeek(''); });
+        } else {
+          promise = loadRefData().then(function () { return loadById(params[0]); });
+        }
+        promise.then(function () {
+          bindGridEditor();
+          renderEditor();
+        }).catch(function (err) {
+          content.innerHTML = '<div class="alert alert-danger">' +
+            ERP.escapeHtml((err && err.message) || 'Failed to load timesheet.') + '</div>';
+        });
+        return;
+      }
+
+      // List
+      content.innerHTML = document.getElementById('erp-tpl-timesheets').innerHTML;
+      document.getElementById('erp-ts-open-current-btn').addEventListener('click', function () {
+        window.location.hash = '#/timesheets/new';
+      });
+      ['erp-ts-filter-status', 'erp-ts-filter-week', 'erp-ts-filter-mine', 'erp-ts-filter-awaiting'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) el.addEventListener('change', loadRows);
+      });
+      document.getElementById('erp-ts-filter-clear').addEventListener('click', function () {
+        document.getElementById('erp-ts-filter-status').value = '';
+        document.getElementById('erp-ts-filter-week').value = '';
+        document.getElementById('erp-ts-filter-mine').checked = false;
+        document.getElementById('erp-ts-filter-awaiting').checked = false;
+        loadRows();
+      });
+      Promise.all([loadRefData(), loadRows(), loadMetrics()]);
+    });
+  })();
+</script>
