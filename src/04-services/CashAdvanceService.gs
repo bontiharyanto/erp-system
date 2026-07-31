@@ -37,7 +37,20 @@ const CashAdvanceService = (function () {
 
   // ---- state machine buckets ----
   const SUBMITTABLE = { Draft: true };
-  const IN_CHAIN = { PendingPM: true, PendingFinance: true, PendingDirector: true };
+  // IN_CHAIN gates approve() + reject(). Must include every "Pending*"
+  // status the chain can land on:
+  //   PendingSupervisor  — Phase 3j Field Ops opening step.
+  //   PendingPM          — General CA opening step.
+  //   PendingOM          — Phase 3i co-PM substitution (co-PM projects
+  //                        route the PM approval to OM instead).
+  //   PendingFinance / PendingDirector — Finance & HoO tiers.
+  const IN_CHAIN = {
+    PendingSupervisor: true,
+    PendingPM: true,
+    PendingOM: true,
+    PendingFinance: true,
+    PendingDirector: true,
+  };
   const DISBURSABLE = { Approved: true };
   const EDITABLE = { Draft: true };
   const SETTLEMENT_SUBMITTABLE = { Disbursed: true };
@@ -342,10 +355,16 @@ const CashAdvanceService = (function () {
 
     // Sort: chain-active first, then Disbursed/PendingSettlement, then
     // Draft, then terminal (Approved/Rejected/Settled). Newest first.
+    // Phase 3i adds PendingOM (co-PM substitution), Phase 3j adds
+    // PendingSupervisor (Field Ops opening step), Phase 3k adds the
+    // two-step settlement review.
     const bucket = {
-      PendingPM: 0, PendingFinance: 1, PendingDirector: 2,
-      Disbursed: 3, PendingSettlement: 4,
-      Draft: 5, Approved: 6, Rejected: 7, Settled: 8,
+      PendingSupervisor: 0, PendingPM: 1, PendingOM: 2,
+      PendingFinance: 3, PendingDirector: 4,
+      Disbursed: 5,
+      PendingSettlementSupervisor: 6, PendingSettlementOM: 7,
+      PendingSettlement: 8,
+      Draft: 9, Approved: 10, Rejected: 11, Settled: 12,
     };
     rows.sort(function (a, b) {
       const ba = bucket[a.status] != null ? bucket[a.status] : 9;
