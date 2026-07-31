@@ -34,6 +34,10 @@
 
 const UserManagementService = (function () {
   const RESET_TOKEN_TTL_MS = 30 * 60 * 1000; // 30 minutes — matches AuthService
+  // Local alias for the validator rule bag; matches the convention used by
+  // every file in src/05-validators. Without this, _validateCreate throws
+  // "R is not defined" the moment the New User modal is submitted.
+  const R = ValidatorUtil.R;
 
   // -----------------------------------------------------------------
   // Public — list
