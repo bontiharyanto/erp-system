@@ -19,9 +19,11 @@
     id: null,
     record: null,
     departments: [],
-    costCenters: [],
     projects: [],
-    lineItems: [], // {category, detail, amount}
+    budgets: [],                // all budgets (used to enumerate per project)
+    budgetDetailsByBudget: {},  // budgetId → detail[]
+    maByProject: {},            // projectId → aggregated detail[] (with maCode etc.)
+    lineItems: [],              // {category, detail, amount}
   };
 
   var RAB_CATEGORIES = [
@@ -132,6 +134,7 @@
     var total = STATE.lineItems.reduce(function (s, it) { return s + (Number(it.amount) || 0); }, 0);
     var el = document.getElementById('erp-fo-total');
     if (el) el.textContent = idr(total);
+    updateMaRemainingHint();
   }
 
   // -----------------------------------------------------------
@@ -140,27 +143,24 @@
   function loadRefData() {
     return Promise.all([
       ERP.api('department.list', {}).catch(function () { return []; }),
-      ERP.api('budgetCategory.list', {}).catch(function () { return []; }),
       ERP.api('project.list', { pageSize: 200 }).catch(function () { return { rows: [] }; }),
+      ERP.api('budget.list', {}).catch(function () { return []; }),
     ]).then(function (results) {
       var deps = Array.isArray(results[0]) ? results[0] : (results[0] && results[0].rows) || [];
-      var ccs  = Array.isArray(results[1]) ? results[1] : (results[1] && results[1].rows) || [];
-      var pjs  = Array.isArray(results[2]) ? results[2] : (results[2] && results[2].rows) || [];
+      var pjs  = Array.isArray(results[1]) ? results[1] : (results[1] && results[1].rows) || [];
+      var bgs  = Array.isArray(results[2]) ? results[2] : (results[2] && results[2].rows) || [];
       STATE.departments = deps;
-      STATE.costCenters = ccs;
       STATE.projects = pjs;
+      STATE.budgets = bgs;
 
       populateSelect('unitPengajuId', deps.map(function (d) {
         return { value: d.id, label: (d.code ? '[' + d.code + '] ' : '') + d.name };
       }), 'Pilih Unit');
-      populateSelect('costCenterId', ccs.map(function (c) {
-        return { value: c.id, label: (c.code ? '[' + c.code + '] ' : '') + c.name };
-      }), 'Pilih CC');
       populateSelect('projectId', pjs.filter(function (p) {
         return p.status !== 'Cancelled';
       }).map(function (p) {
         return { value: p.id, label: (p.projectNumber ? '[' + p.projectNumber + '] ' : '') + p.name };
-      }), '— tanpa project (ticket-based) —');
+      }), 'Pilih Project...');
     });
   }
 
@@ -172,6 +172,87 @@
       html += '<option value="' + ERP.escapeHtml(o.value) + '">' + ERP.escapeHtml(o.label) + '</option>';
     });
     el.innerHTML = html;
+  }
+
+  // -----------------------------------------------------------
+  // Budget details per project (MA / Cost Center picker)
+  // -----------------------------------------------------------
+  function loadBudgetDetailsForProject(projectId) {
+    if (!projectId) return Promise.resolve([]);
+    if (STATE.maByProject[projectId]) return Promise.resolve(STATE.maByProject[projectId]);
+    var projectBudgets = (STATE.budgets || []).filter(function (b) {
+      return b.projectId === projectId && b.status !== 'Rejected';
+    });
+    var fetches = projectBudgets.map(function (b) {
+      if (STATE.budgetDetailsByBudget[b.id]) return Promise.resolve();
+      return ERP.api('budget.get', { id: b.id }).then(function (data) {
+        STATE.budgetDetailsByBudget[b.id] = (data && data.details) || [];
+      }).catch(function () { STATE.budgetDetailsByBudget[b.id] = []; });
+    });
+    return Promise.all(fetches).then(function () {
+      var out = [];
+      projectBudgets.forEach(function (b) {
+        (STATE.budgetDetailsByBudget[b.id] || []).forEach(function (d) {
+          out.push(Object.assign({}, d, {
+            _budgetStatus: b.status,
+            _fiscalYear: b.fiscalYear,
+          }));
+        });
+      });
+      out.sort(function (a, b) {
+        return String(a.maCode || '').localeCompare(String(b.maCode || ''));
+      });
+      STATE.maByProject[projectId] = out;
+      return out;
+    });
+  }
+
+  function renderMaOptions(details, preselectId) {
+    var el = document.querySelector('[name="budgetDetailId"]');
+    var hint = document.getElementById('erp-fo-ma-hint');
+    if (!el) return;
+    if (!details || details.length === 0) {
+      el.innerHTML = '<option value="">Belum ada Budget Line di project ini</option>';
+      el.disabled = true;
+      if (hint) hint.innerHTML = '<span class="text-danger">Project ini belum punya Budget aktif. Hubungi PM.</span>';
+      return;
+    }
+    el.disabled = false;
+    var html = '<option value="">Pilih MA...</option>';
+    details.forEach(function (d) {
+      var remaining = (Number(d.plannedAmount) || 0)
+        - (Number(d.realizedAmount) || 0)
+        - (Number(d.outstandingAdvanceAmount) || 0);
+      var label = (d.maCode || '(no code)') +
+        ' — ' + (d.categoryName || d.categoryCode || 'Uncategorised') +
+        ' (sisa: ' + idr(remaining) + ')';
+      var selAttr = preselectId && preselectId === d.id ? ' selected' : '';
+      html += '<option value="' + ERP.escapeHtml(d.id) + '"' + selAttr + '>' + ERP.escapeHtml(label) + '</option>';
+    });
+    el.innerHTML = html;
+    if (hint) {
+      hint.innerHTML = 'Pengajuan akan di-charge ke MA ini &mdash; masuk ke realisasi anggaran project.';
+    }
+    updateMaRemainingHint();
+  }
+
+  function updateMaRemainingHint() {
+    var proj = document.querySelector('[name="projectId"]');
+    var ma = document.querySelector('[name="budgetDetailId"]');
+    var hint = document.getElementById('erp-fo-ma-hint');
+    if (!hint || !proj || !ma || !ma.value) return;
+    var details = STATE.maByProject[proj.value] || [];
+    var chosen = details.filter(function (d) { return d.id === ma.value; })[0];
+    if (!chosen) return;
+    var remaining = (Number(chosen.plannedAmount) || 0)
+      - (Number(chosen.realizedAmount) || 0)
+      - (Number(chosen.outstandingAdvanceAmount) || 0);
+    var total = STATE.lineItems.reduce(function (s, it) { return s + (Number(it.amount) || 0); }, 0);
+    var overrun = total > remaining;
+    hint.innerHTML =
+      'MA ' + ERP.escapeHtml(chosen.maCode || '') + ' &middot; sisa ' + idr(remaining) +
+      ' &middot; pengajuan ' + idr(total) +
+      (overrun ? ' <span class="text-danger fw-semibold">(melebihi sisa &mdash; perlu Budget Request lebih dulu)</span>' : ' <span class="text-success">(cukup)</span>');
   }
 
   // -----------------------------------------------------------
@@ -188,9 +269,6 @@
       STATE.lineItems = (rec.lineItems || []).map(function (li) {
         return { category: li.category, detail: li.detail, amount: Number(li.amount) || 0 };
       });
-      hydrateFormFrom(rec);
-      renderRab();
-
       // Show existing attachment references (read-only preview).
       if (rec.gmapScreenshotUrl) {
         document.getElementById('erp-fo-gmap-existing').innerHTML =
@@ -202,11 +280,14 @@
         var docInput = document.querySelector('[name="supportingDoc"]');
         if (docInput) docInput.removeAttribute('required');
       }
+      return hydrateFormFrom(rec).then(function () {
+        renderRab();
+      });
     });
   }
 
   function hydrateFormFrom(rec) {
-    var fields = ['unitPengajuId','costCenterId','ticketRef','justification','clientCid',
+    var fields = ['unitPengajuId','ticketRef','justification','clientCid',
       'areaRegional','destination','picName','picPhone','vehicleType','distanceKm',
       'gmapDuration','driverPhone','bankAccountName','bankName','bankAccountNumber',
       'projectId'];
@@ -216,6 +297,12 @@
     });
     var bts = document.querySelector('[name="btsKeyPickup"]');
     if (bts) bts.value = rec.btsKeyPickup ? 'true' : 'false';
+    // MA dropdown must be populated by loadBudgetDetailsForProject; do
+    // that after setting projectId (returns a Promise which the caller
+    // chains on).
+    return loadBudgetDetailsForProject(rec.projectId).then(function (details) {
+      renderMaOptions(details, rec.budgetDetailId);
+    });
   }
 
   // -----------------------------------------------------------
@@ -306,6 +393,21 @@
       STATE.lineItems.push({ category: '', detail: '', amount: 0 });
       renderRab();
     });
+
+    // When project changes, reload the MA (Budget Line) dropdown so
+    // engineers can only pick a MA that belongs to the chosen project.
+    var projectEl = document.querySelector('[name="projectId"]');
+    if (projectEl) {
+      projectEl.addEventListener('change', function () {
+        loadBudgetDetailsForProject(projectEl.value).then(function (details) {
+          renderMaOptions(details, null);
+        });
+      });
+    }
+    var maEl = document.querySelector('[name="budgetDetailId"]');
+    if (maEl) {
+      maEl.addEventListener('change', updateMaRemainingHint);
+    }
 
     document.getElementById('erp-fo-save-draft').addEventListener('click', function (e) {
       e.preventDefault();

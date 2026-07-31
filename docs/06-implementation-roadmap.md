@@ -1262,6 +1262,10 @@ approval ladder that starts at the requester's Supervisor.
   a paper trail, enables SLA metrics, and lets Finance settle the
   advance through the same disburse/settle plumbing the rest of the
   CA module already uses.
+- Every field visit **must** be tied to (a) a ticket / SR reference
+  and (b) a specific project + MA line so the amount lands in the
+  project's realization ledger. There is no "orphan" ticket-only
+  cash advance — that would defeat the purpose of the Budget module.
 - Approval must start at the Supervisor (org hierarchy) rather than
   the PM, because a supervisor often has direct visibility on the
   ticket and their team, whereas the PM only handles the escalations

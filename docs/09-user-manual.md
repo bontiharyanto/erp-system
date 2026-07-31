@@ -1177,12 +1177,25 @@ Operasional Lapangan" — instead of the plain Cash Advance.
 - **Access**: Cash Advances list → **Pengajuan Operasional** button
   (visible to anyone with `cashAdvance:create:own`, including the
   Employee role).
+- **Ticket-based & project-charged** — the form enforces:
+  - `No Tiket / SR` is mandatory (every visit is traceable to a
+    ticket).
+  - `Project` is mandatory (Supervisor + Manager On-site are resolved
+    from that project's active assignments).
+  - `Budget Line (MA / Cost Center)` is mandatory — pick the MA the
+    request will be charged against. The dropdown filters to MAs of
+    the selected project only, showing remaining balance inline. The
+    total flows through the same MA outstanding-advance /
+    realized-amount pipeline as a General cash advance, so the
+    project's Budget page always reflects committed field-ops spend.
 - **Form sections**: Pekerjaan & Site, Transportasi & Lokasi,
   Rekening Pencairan, and Rincian Anggaran (RAB, multi-row).
 - **Attachments**: Screenshot Gmap + Memo/Proposal (both uploaded to
   the same Drive CA folder used by other CA attachments).
 - **Total amount**: computed as sum of RAB line-item nominals; the
-  `amount` field on the CashAdvance row is set to this sum.
+  `amount` field on the CashAdvance row is set to this sum. A soft
+  warning fires on save if `total > MA remaining`, prompting the
+  requester to file a Budget Request first.
 - **Approval chain** — threshold-gated:
   - Supervisor (always) — active Site Supervisor on the linked
     project, or the requester's Department manager, or any system
@@ -1193,7 +1206,9 @@ Operasional Lapangan" — instead of the plain Cash Advance.
   - Head of Operations — added when total ≥ IDR 50,000,000.
 - **Draft & edit**: request stays Draft until submitted. Owner (or an
   admin) can edit; each save replaces all RAB rows. Once submitted,
-  the record follows the standard CA lifecycle (Disburse → Settle).
+  the record follows the standard CA lifecycle (Disburse → Settle),
+  and the MA line's realized amount is updated at settlement time
+  exactly like a General cash advance.
 
 Thresholds live in `Config.APPROVAL.FIELD_OPS_*`; adjust and re-deploy
 if the ladder needs tuning.

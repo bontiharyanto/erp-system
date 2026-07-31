@@ -488,8 +488,15 @@ const CashAdvanceService = (function () {
 
       // Mandatory field-ops fields — enforce here rather than push all
       // rules through the generic CashAdvanceValidator (this sub-type
-      // has a different required-field footprint).
+      // has a different required-field footprint.)
+      //
+      // projectId + budgetDetailId are BOTH required because a field
+      // visit must charge against a specific MA line so it flows into
+      // the project's realization + outstanding-advance ledger, same
+      // as a General cash advance.
       const requiredFields = {
+        projectId:      payload.projectId,
+        budgetDetailId: payload.budgetDetailId,
         ticketRef:      payload.ticketRef,
         justification:  payload.justification,
         destination:    payload.destination,
@@ -507,14 +514,19 @@ const CashAdvanceService = (function () {
         throw ValidationError('Missing required Field Ops fields.', missing);
       }
 
+      // Resolve the MA line and validate it belongs to the selected
+      // project. Sets budgetId + categoryId + maCode so disburse /
+      // settle updates outstandingAdvanceAmount + realizedAmount for
+      // this MA — no code paths outside upsertFieldOps needed.
+      const resolved = _resolveBudgetDetail(payload.projectId, payload.budgetDetailId);
+
       const patchCore = {
         type: CASH_ADVANCE_TYPE.FIELD_OPS,
-        projectId: payload.projectId || '',
-        // Field Ops requests are not tied to an MA line — kept blank.
-        budgetId: '',
-        budgetDetailId: '',
-        categoryId: payload.costCenterId || '',
-        maCode: '',
+        projectId: payload.projectId,
+        budgetId: resolved.budget.id,
+        budgetDetailId: resolved.detail.id,
+        categoryId: resolved.detail.categoryId,
+        maCode: resolved.detail.maCode || '',
         amount: totalAmount,
         currency: payload.currency || Config.DEFAULT_CURRENCY || 'IDR',
         purpose: String(payload.purpose || payload.justification || '').substring(0, 500),
@@ -522,7 +534,10 @@ const CashAdvanceService = (function () {
         notes: payload.notes || '',
         // Extended metadata
         unitPengajuId: payload.unitPengajuId || '',
-        costCenterId: payload.costCenterId || '',
+        // Cost Center on the intake form always maps to the MA's
+        // owning budget category — auto-derived so the two never
+        // diverge. Payload override is ignored on purpose.
+        costCenterId: resolved.detail.categoryId || '',
         ticketRef: String(payload.ticketRef || '').trim().substring(0, 100),
         justification: payload.justification || '',
         clientCid: String(payload.clientCid || '').trim().substring(0, 200),
@@ -603,7 +618,9 @@ const CashAdvanceService = (function () {
       // simpler than diffing; child rows are Draft-only anyway).
       CashAdvanceLineItemRepository.replaceAll(record.id, cleanItems, ctx);
 
-      return Response.ok(_expand(record, { includeAttachments: true }));
+      // Surface MA balance / overrun warnings the way General CAs do.
+      const warnings = _softWarnings(record, resolved.detail, resolved.budget, ctx);
+      return Response.ok(_expand(record, { includeAttachments: true }), { warnings: warnings });
     });
   }
 

@@ -20,9 +20,11 @@
     <div>
       <h4 class="mb-1">Form Pengajuan Dana Operasional Lapangan</h4>
       <p class="text-muted small mb-0">
-        Ajukan biaya kunjungan lapangan (site / BTS / customer). Alur persetujuan otomatis:
-        Supervisor &rarr; Manager On-site (&ge; IDR 5 jt) &rarr; Lead Operation Manager (&ge; IDR 20 jt)
-        &rarr; Finance &rarr; Head of Operations (&ge; IDR 50 jt).
+        Ajukan biaya kunjungan lapangan (site / BTS / customer) — <strong>wajib ticket-based</strong>
+        dan di-charge ke Budget Line (MA) project supaya masuk realisasi anggaran.
+        Alur persetujuan otomatis: Supervisor &rarr; Manager On-site (&ge; IDR 5 jt)
+        &rarr; Lead Operation Manager (&ge; IDR 20 jt) &rarr; Finance
+        &rarr; Head of Operations (&ge; IDR 50 jt).
       </p>
     </div>
     <a class="btn btn-outline-secondary" href="#/cash-advances">
@@ -39,21 +41,35 @@
       </div>
       <div class="card-body">
         <div class="row g-3">
+          <div class="col-md-4">
+            <label class="form-label small text-muted">Project <span class="text-danger">*</span></label>
+            <select class="form-select form-select-sm" name="projectId" required>
+              <option value="">Pilih Project...</option>
+            </select>
+            <div class="form-text small">
+              Supervisor &amp; Manager On-site diambil dari assignment aktif project tsb.
+            </div>
+          </div>
+          <div class="col-md-5">
+            <label class="form-label small text-muted">Budget Line / Cost Center (MA) <span class="text-danger">*</span></label>
+            <select class="form-select form-select-sm" name="budgetDetailId" required disabled>
+              <option value="">Pilih project dulu...</option>
+            </select>
+            <div class="form-text small" id="erp-fo-ma-hint">
+              Pengajuan akan di-charge ke MA ini &mdash; masuk ke realisasi anggaran project.
+            </div>
+          </div>
           <div class="col-md-3">
             <label class="form-label small text-muted">Unit Pengaju <span class="text-danger">*</span></label>
             <select class="form-select form-select-sm" name="unitPengajuId" required>
               <option value="">Pilih Unit</option>
             </select>
           </div>
-          <div class="col-md-3">
-            <label class="form-label small text-muted">Cost Center <span class="text-danger">*</span></label>
-            <select class="form-select form-select-sm" name="costCenterId" required>
-              <option value="">Pilih CC</option>
-            </select>
-          </div>
+
           <div class="col-md-3">
             <label class="form-label small text-muted">No Tiket / SR <span class="text-danger">*</span></label>
-            <input type="text" class="form-control form-control-sm" name="ticketRef" maxlength="100" required>
+            <input type="text" class="form-control form-control-sm" name="ticketRef" maxlength="100" required
+                   placeholder="Msl: INC-2026-01234">
           </div>
           <div class="col-md-3">
             <label class="form-label small text-muted">Justifikasi Pekerjaan <span class="text-danger">*</span></label>
@@ -68,16 +84,16 @@
               <option value="Other">Lainnya</option>
             </select>
           </div>
-
-          <div class="col-md-4">
+          <div class="col-md-6">
             <label class="form-label small text-muted">CID &amp; Nama Perusahaan <span class="text-danger">*</span></label>
             <input type="text" class="form-control form-control-sm" name="clientCid" maxlength="200" required>
           </div>
+
           <div class="col-md-4">
             <label class="form-label small text-muted">Area / Regional <span class="text-danger">*</span></label>
             <input type="text" class="form-control form-control-sm" name="areaRegional" maxlength="100" required>
           </div>
-          <div class="col-md-4">
+          <div class="col-md-8">
             <label class="form-label small text-muted">Tujuan (Site / BTS / Customer) <span class="text-danger">*</span></label>
             <input type="text" class="form-control form-control-sm" name="destination" maxlength="300" required>
           </div>
@@ -96,16 +112,6 @@
               <option value="false" selected>Tidak</option>
               <option value="true">Ya</option>
             </select>
-          </div>
-
-          <div class="col-md-4">
-            <label class="form-label small text-muted">Project (opsional)</label>
-            <select class="form-select form-select-sm" name="projectId">
-              <option value="">— tanpa project (ticket-based) —</option>
-            </select>
-            <div class="form-text small">
-              Bila project dipilih, Supervisor &amp; Manager On-site diambil dari assignment aktif project tsb.
-            </div>
           </div>
         </div>
       </div>
