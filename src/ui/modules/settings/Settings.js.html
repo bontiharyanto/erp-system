@@ -14,7 +14,20 @@
 
     if (!window.ERP) return;
 
-    var STATE = { departments: [], positions: [], budgetCategories: [], modal: null };
+    var STATE = {
+      departments: [],
+      positions: [],
+      budgetCategories: [],
+      modal: null,
+      // Users tab
+      users: [],
+      roles: [],
+      employees: [],
+      userSearch: '',
+      userStatus: '',
+      userModal: null,
+      tempModal: null,
+    };
 
     function rowHtml(kind, r) {
       var actions =
@@ -246,9 +259,340 @@
       }
     }
 
+    // -----------------------------------------------------------------
+    // Users tab
+    // -----------------------------------------------------------------
+
+    function statusBadge(status) {
+      if (status === 'Active')   return '<span class="badge text-bg-success">Active</span>';
+      if (status === 'Locked')   return '<span class="badge text-bg-warning text-dark">Locked</span>';
+      if (status === 'Inactive') return '<span class="badge text-bg-secondary">Inactive</span>';
+      return '<span class="badge text-bg-light border">' + ERP.escapeHtml(status || '—') + '</span>';
+    }
+
+    function fmtWhen(iso) {
+      if (!iso) return '<span class="text-muted small">Never</span>';
+      var d = new Date(iso);
+      if (isNaN(d)) return '<span class="text-muted small">' + ERP.escapeHtml(iso) + '</span>';
+      return '<span class="small">' + d.toLocaleString() + '</span>';
+    }
+
+    function isSelfRow(userId) {
+      var me = ERP.session && ERP.session.getUser && ERP.session.getUser();
+      return !!(me && me.id === userId);
+    }
+
+    function userRowHtml(u) {
+      var selfBadge = isSelfRow(u.id)
+        ? '<span class="badge text-bg-info ms-2">You</span>'
+        : '';
+      var linked = u.employeeName
+        ? ERP.escapeHtml(u.employeeName)
+        : '<span class="text-muted small">— none —</span>';
+
+      var roleOptions = STATE.roles.map(function (r) {
+        var sel = r.code === u.roleCode ? ' selected' : '';
+        return '<option value="' + ERP.escapeHtml(r.code) + '"' + sel + '>' +
+               ERP.escapeHtml(r.name || r.code) + '</option>';
+      }).join('');
+
+      // Disable role dropdown for self (self-demote guard on backend) —
+      // saves a round-trip when the admin misclicks.
+      var roleDisabled = isSelfRow(u.id) ? ' disabled' : '';
+
+      var isActive   = u.status === 'Active';
+      var isLocked   = u.status === 'Locked';
+      var isInactive = u.status === 'Inactive';
+
+      var actions = [];
+      actions.push(
+        '<button class="btn btn-sm btn-outline-secondary" data-action="reset" title="Send password reset email">' +
+          '<span class="material-icons" style="font-size:16px;">lock_reset</span></button>'
+      );
+      if (isLocked || (Number(u.failedLoginCount) || 0) > 0) {
+        actions.push(
+          '<button class="btn btn-sm btn-outline-warning" data-action="unlock" title="Unlock (reset failed-login counter)">' +
+            '<span class="material-icons" style="font-size:16px;">lock_open</span></button>'
+        );
+      }
+      if (isActive || isLocked) {
+        // Deactivate — hide for self.
+        if (!isSelfRow(u.id)) {
+          actions.push(
+            '<button class="btn btn-sm btn-outline-danger" data-action="deactivate" title="Deactivate this user">' +
+              '<span class="material-icons" style="font-size:16px;">person_off</span></button>'
+          );
+        }
+      } else if (isInactive) {
+        actions.push(
+          '<button class="btn btn-sm btn-outline-success" data-action="reactivate" title="Reactivate this user">' +
+            '<span class="material-icons" style="font-size:16px;">person</span></button>'
+        );
+      }
+
+      return (
+        '<tr data-id="' + ERP.escapeHtml(u.id) + '">' +
+          '<td><div class="fw-semibold small">' + ERP.escapeHtml(u.email) + selfBadge + '</div></td>' +
+          '<td>' + linked + '</td>' +
+          '<td>' +
+            '<select class="form-select form-select-sm" data-action="role-change"' + roleDisabled + '>' +
+              roleOptions +
+            '</select>' +
+          '</td>' +
+          '<td>' + statusBadge(u.status) + '</td>' +
+          '<td>' + fmtWhen(u.lastLoginAt) + '</td>' +
+          '<td>' +
+            (Number(u.failedLoginCount) || 0) +
+          '</td>' +
+          '<td class="text-end"><div class="btn-group btn-group-sm">' +
+            actions.join('') +
+          '</div></td>' +
+        '</tr>'
+      );
+    }
+
+    function renderUserTable() {
+      var tbody = document.getElementById('erp-user-tbody');
+      if (!tbody) return;
+      var q = String(STATE.userSearch || '').trim().toLowerCase();
+      var s = String(STATE.userStatus || '').trim();
+      var filtered = STATE.users.filter(function (u) {
+        if (s && u.status !== s) return false;
+        if (!q) return true;
+        return (String(u.email || '').toLowerCase().indexOf(q) !== -1) ||
+               (String(u.employeeName || '').toLowerCase().indexOf(q) !== -1);
+      });
+      if (!filtered.length) {
+        tbody.innerHTML = ERP.ui.rowEmpty(7, {
+          icon: 'person_search',
+          message: STATE.users.length ? 'No users match your filter.' : 'No users yet.',
+        });
+        return;
+      }
+      tbody.innerHTML = filtered.map(userRowHtml).join('');
+    }
+
+    function loadUsers() {
+      var tbody = document.getElementById('erp-user-tbody');
+      if (tbody) {
+        tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-4">Loading…</td></tr>';
+      }
+      return ERP.api('users.list', {}).then(function (res) {
+        STATE.users = (res && res.users) || [];
+        STATE.roles = (res && res.roles) || [];
+        renderUserTable();
+      }).catch(function (err) {
+        if (tbody) {
+          tbody.innerHTML = '<tr><td colspan="7" class="text-center text-danger py-4">' +
+            ERP.escapeHtml((err && err.message) || 'Failed to load users.') + '</td></tr>';
+        }
+      });
+    }
+
+    // Employees load lazily — only when the New-user modal first opens.
+    function ensureEmployeesLoaded() {
+      if (STATE.employees.length) return Promise.resolve();
+      return ERP.api('employee.list', {}).then(function (rows) {
+        STATE.employees = (rows || []).filter(function (e) { return !e.isDeleted; });
+      }).catch(function () {
+        STATE.employees = [];
+      });
+    }
+
+    function openUserModal() {
+      var form = document.getElementById('erp-user-form');
+      var alertEl = document.getElementById('erp-user-alert');
+      form.reset();
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      alertEl.classList.add('d-none');
+      alertEl.textContent = '';
+
+      var roleSel = document.getElementById('erp-user-role-select');
+      roleSel.innerHTML = '<option value="">Choose a role…</option>' +
+        STATE.roles.map(function (r) {
+          return '<option value="' + ERP.escapeHtml(r.code) + '">' +
+                 ERP.escapeHtml(r.name || r.code) + '</option>';
+        }).join('');
+
+      ensureEmployeesLoaded().then(function () {
+        var empSel = document.getElementById('erp-user-employee-select');
+        // Only show employees that aren't already linked to a user.
+        var takenIds = {};
+        STATE.users.forEach(function (u) {
+          if (u.employeeId) takenIds[u.employeeId] = true;
+        });
+        var available = STATE.employees.filter(function (e) { return !takenIds[e.id]; });
+        empSel.innerHTML = '<option value="">— none (create standalone user) —</option>' +
+          available.map(function (e) {
+            return '<option value="' + ERP.escapeHtml(e.id) + '">' +
+                   ERP.escapeHtml(e.fullName || e.email || e.id) + '</option>';
+          }).join('');
+      });
+
+      if (!STATE.userModal) {
+        STATE.userModal = new bootstrap.Modal(document.getElementById('erp-user-modal'));
+      }
+      STATE.userModal.show();
+    }
+
+    function submitUserForm(e) {
+      e.preventDefault();
+      var form = e.currentTarget;
+      var alertEl = document.getElementById('erp-user-alert');
+      var btn = document.getElementById('erp-user-save');
+
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      alertEl.classList.add('d-none');
+      alertEl.textContent = '';
+
+      var payload = {
+        email: String(form.email.value || '').trim(),
+        roleCode: String(form.roleCode.value || '').trim(),
+        employeeId: String(form.employeeId.value || '').trim() || null,
+      };
+
+      btn.disabled = true;
+      btn.textContent = 'Creating…';
+
+      ERP.api('users.create', payload)
+        .then(function (res) {
+          STATE.userModal.hide();
+          showTempPassword({
+            title: 'User created · ' + (res && res.user && res.user.email),
+            help: 'Share this temporary password securely. The user will be prompted to change it on first login.',
+            value: (res && res.tempPassword) || '',
+          });
+          ERP.toast('User created.', 'success');
+          return loadUsers();
+        })
+        .catch(function (err) {
+          if (err && err.details && err.details.fields) {
+            Object.keys(err.details.fields).forEach(function (name) {
+              var slot = form.querySelector('[data-field-error="' + name + '"]');
+              if (slot) slot.textContent = err.details.fields[name];
+            });
+          } else {
+            alertEl.textContent = (err && err.message) || 'Create failed.';
+            alertEl.classList.remove('d-none');
+          }
+        })
+        .then(function () {
+          btn.disabled = false;
+          btn.textContent = 'Create user';
+        });
+    }
+
+    function showTempPassword(opts) {
+      var titleEl = document.getElementById('erp-user-temp-title');
+      var helpEl = document.getElementById('erp-user-temp-help');
+      var valueEl = document.getElementById('erp-user-temp-value');
+      titleEl.textContent = opts.title || 'Temporary password';
+      helpEl.textContent = opts.help || 'Copy and share via a secure channel. This value will NOT be shown again.';
+      valueEl.value = opts.value || '';
+      if (!STATE.tempModal) {
+        STATE.tempModal = new bootstrap.Modal(document.getElementById('erp-user-temp-modal'));
+      }
+      STATE.tempModal.show();
+    }
+
+    function handleUserRowClick(e) {
+      var btn = e.target.closest('button[data-action]');
+      var sel = e.target.closest('select[data-action]');
+      if (!btn && !sel) return;
+      var tr = (btn || sel).closest('tr[data-id]');
+      if (!tr) return;
+      var id = tr.getAttribute('data-id');
+      var user = STATE.users.find(function (u) { return u.id === id; });
+      if (!user) return;
+
+      if (sel) {
+        var newRoleCode = sel.value;
+        if (newRoleCode === user.roleCode) return;
+        if (!confirm(
+          'Change role for ' + user.email + ' from ' + user.roleCode +
+          ' to ' + newRoleCode + '? Their active sessions will be invalidated.'
+        )) {
+          sel.value = user.roleCode; // revert visual
+          return;
+        }
+        sel.disabled = true;
+        ERP.api('users.updateRole', { userId: id, roleCode: newRoleCode })
+          .then(function () {
+            ERP.toast('Role updated. Their sessions were invalidated.', 'success');
+            return loadUsers();
+          })
+          .catch(function (err) {
+            sel.value = user.roleCode;
+            ERP.toast((err && err.message) || 'Role change failed.', 'danger');
+          })
+          .then(function () { sel.disabled = false; });
+        return;
+      }
+
+      var action = btn.getAttribute('data-action');
+      if (action === 'reset') {
+        if (!confirm('Send password reset link to ' + user.email + '?')) return;
+        btn.disabled = true;
+        ERP.api('users.sendPasswordReset', { userId: id })
+          .then(function (res) {
+            if (res && res.emailSent) {
+              ERP.toast('Reset link emailed to ' + (res.email || user.email) + '.', 'success');
+            } else {
+              ERP.toast('Reset link generated but email delivery failed — check Audit log.', 'warning');
+            }
+            return loadUsers();
+          })
+          .catch(function (err) {
+            ERP.toast((err && err.message) || 'Send-reset failed.', 'danger');
+          })
+          .then(function () { btn.disabled = false; });
+      } else if (action === 'unlock') {
+        if (!confirm('Reset failed-login counter and unlock ' + user.email + '?')) return;
+        btn.disabled = true;
+        ERP.api('users.unlock', { userId: id })
+          .then(function () {
+            ERP.toast('User unlocked.', 'success');
+            return loadUsers();
+          })
+          .catch(function (err) {
+            ERP.toast((err && err.message) || 'Unlock failed.', 'danger');
+          })
+          .then(function () { btn.disabled = false; });
+      } else if (action === 'deactivate') {
+        if (!confirm(
+          'Deactivate ' + user.email + '? They will be signed out immediately ' +
+          'and unable to sign in until reactivated.'
+        )) return;
+        btn.disabled = true;
+        ERP.api('users.setActive', { userId: id, active: false })
+          .then(function () {
+            ERP.toast('User deactivated.', 'success');
+            return loadUsers();
+          })
+          .catch(function (err) {
+            ERP.toast((err && err.message) || 'Deactivate failed.', 'danger');
+          })
+          .then(function () { btn.disabled = false; });
+      } else if (action === 'reactivate') {
+        if (!confirm('Reactivate ' + user.email + '?')) return;
+        btn.disabled = true;
+        ERP.api('users.setActive', { userId: id, active: true })
+          .then(function () {
+            ERP.toast('User reactivated.', 'success');
+            return loadUsers();
+          })
+          .catch(function (err) {
+            ERP.toast((err && err.message) || 'Reactivate failed.', 'danger');
+          })
+          .then(function () { btn.disabled = false; });
+      }
+    }
+
     ERP.registerRoute('settings', function (content) {
       content.innerHTML = document.getElementById('erp-tpl-settings').innerHTML;
       STATE.modal = null; // template re-injected → any prior modal instance is stale
+      STATE.userModal = null;
+      STATE.tempModal = null;
 
       document.getElementById('erp-dept-new-btn').addEventListener('click', function () { openModal('department', null); });
       document.getElementById('erp-pos-new-btn').addEventListener('click', function () { openModal('position', null); });
@@ -258,6 +602,30 @@
       document.getElementById('erp-pos-tbody').addEventListener('click', function (e) { handleAction('position', e); });
       document.getElementById('erp-bcat-tbody').addEventListener('click', function (e) { handleAction('budgetCategory', e); });
 
+      document.getElementById('erp-user-new-btn').addEventListener('click', openUserModal);
+      document.getElementById('erp-user-form').addEventListener('submit', submitUserForm);
+      document.getElementById('erp-user-tbody').addEventListener('click', handleUserRowClick);
+      document.getElementById('erp-user-tbody').addEventListener('change', handleUserRowClick);
+      document.getElementById('erp-user-search').addEventListener('input', function (e) {
+        STATE.userSearch = e.target.value;
+        renderUserTable();
+      });
+      document.getElementById('erp-user-filter-status').addEventListener('change', function (e) {
+        STATE.userStatus = e.target.value;
+        renderUserTable();
+      });
+      document.getElementById('erp-user-temp-copy').addEventListener('click', function () {
+        var input = document.getElementById('erp-user-temp-value');
+        input.select();
+        try {
+          document.execCommand('copy');
+          ERP.toast('Copied to clipboard.', 'success');
+        } catch (_e) {
+          // Fall back silently — the value is still visible and selectable.
+        }
+      });
+
+      loadUsers();
       loadDepts();
       loadPositions();
       loadBudgetCategories();

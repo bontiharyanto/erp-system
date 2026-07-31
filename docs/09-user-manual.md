@@ -82,10 +82,66 @@ system healthy.
    link it to the employee, assign a **role**, and set a **temporary
    password** — the user changes it on first login.
 
-### 2.2 Master data (Settings)
+### 2.2 Users (Settings → Users)
 
-Under **Settings** you'll find three lists you should curate before
-onboarding real projects:
+Sidebar → **Settings → Users** (Admin-only tab). All day-to-day login
+account management happens here — no more editing the `Users` sheet by
+hand.
+
+**What you can do from the row:**
+
+| Action | Icon | What it does |
+|---|:---:|---|
+| Change role | `▾ dropdown` | Swap role code. Auto-invalidates the target's live sessions so the new permission surface takes effect on their next request. |
+| Send password reset | 🔒↻ | Emails them a fresh 30-min reset link. If the mail queue fails, the token is still generated — check Audit log for `PASSWORD_RESET`. |
+| Unlock | 🔓 | Resets `failedLoginCount` to 0 and flips `Locked → Active`. Shown only for locked accounts or accounts with a non-zero counter. |
+| Deactivate | 🚫 | Flips to `Inactive`. Signs the target out immediately and blocks all future logins until you reactivate. |
+| Reactivate | 👤 | The reverse. Also clears any stale lockout counter. |
+
+**Safe-guards** (backend-enforced, not just UI):
+- You cannot **demote your own ADMIN role** — you'd lock the system out
+  of its own admin surface until another admin (or the sheet itself)
+  intervenes.
+- You cannot **deactivate your own account** for the same reason.
+- **Role change and deactivate** both auto-purge the target's server
+  sessions via `SessionStore.destroyForUser` — you don't need to ask
+  them to sign out; they simply can't make another request.
+
+**Creating a new user:**
+
+Click **New user** (top-right). Provide:
+
+- **Email** — must be unique (case-insensitive). Not editable after
+  creation.
+- **Role** — pick from the seeded matrix (`Permissions.gs`).
+- **Link to employee record** *(optional)* — required only if the user
+  should be assignable to projects, submit timesheets, or receive
+  employee-scoped notifications. The dropdown only shows employees that
+  aren't already linked.
+
+On save, the system generates a **temporary password** and shows it
+once in a modal. Copy it, send it to the user through a secure channel
+(NOT email — the temp password shouldn't share the channel it grants
+access to). The user will be prompted to change it on first login.
+
+**Role summary** (see [`Permissions.gs`](../src/00-config/Permissions.gs)
+for the full matrix):
+
+| Role | Sidebar surface | Typical fit |
+|---|---|---|
+| ADMIN | Everything + Settings | You, the IT/ops person |
+| DIRECTOR | Everything read-only + org-wide dashboards | C-level |
+| FINANCE | Approvals (finance line), Expenses/CA/PettyCash, Reports, Import | Finance manager/staff |
+| OM | Everything project-related, all-project scope | Operations manager |
+| PM | Their projects, their team, submit their own expense/CA | Project manager |
+| SUPERVISOR | Their team members + their own expense/CA/petty cash | Site supervisor |
+| EMPLOYEE | Dashboard, Assignments, Issues, Timesheets (all `own` scope) | Assigned resource |
+| CLIENT | Client portal (separate app) | External stakeholder |
+
+### 2.3 Master data (Departments / Positions / Budget categories)
+
+Same Settings page has three other tabs — curate them before onboarding
+real projects:
 
 - **Departments** — org units employees belong to.
 - **Positions** — job titles with min/max salary bands.
@@ -98,13 +154,25 @@ Rules:
 - Soft-delete is blocked if the category is still referenced by a budget
   line or by an employee.
 
-### 2.3 Unlocking a locked account
+### 2.3a Changing the permission matrix itself
 
-If a user gets locked out after 5 failed logins:
-1. Open the underlying Google Sheet → `Users` sheet.
-2. Find their row, change `status` from `Locked` to `Active`, and reset
-   `failedLoginCount` to 0.
-3. Ask the user to try again.
+The **Users** tab lets you change *who is what role*. Changing what a
+role *can do* (add / remove a permission tuple) is still a code change —
+by design. To do it:
+
+1. Edit [`src/00-config/Permissions.gs`](../src/00-config/Permissions.gs).
+2. `clasp push`; deploy a **new version** of the Web App.
+3. In the Apps Script editor, run `seedPermissions()` — this is a
+   full-replace, idempotent op that rewrites the entire Permissions
+   sheet from the matrix.
+4. Ask any currently-signed-in users to sign out + sign back in so
+   their cached permission list refreshes.
+
+Why not a UI editor? See
+[`docs/05-validation-security-risks.md`](05-validation-security-risks.md) —
+runtime-editable permissions widen the blast radius of a compromised
+admin credential without a compensating audit control. The matrix
+lives in version control on purpose.
 
 ### 2.4 Reseeding demo data
 
