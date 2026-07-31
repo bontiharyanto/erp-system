@@ -578,6 +578,20 @@
       var content = document.getElementById('erp-content-root');
       if (!content) return;
 
+      // Route guard — reject any hash route the current user's role has
+      // no permission for. Sidebar already hides the link, but users can
+      // still paste a URL or follow a bookmarked deep-link from a former
+      // role. Bounces to dashboard with a toast instead of rendering a
+      // module that will just error out at the API layer.
+      if (!ERP.canRoute(route.name)) {
+        ERP.toast(
+          'You do not have access to that module.',
+          'warning'
+        );
+        window.location.hash = '#/dashboard';
+        return;
+      }
+
       document.querySelectorAll('#erp-nav .nav-link').forEach(function (link) {
         var name = link.getAttribute('data-route');
         link.classList.toggle('active', name === route.name);
@@ -602,16 +616,75 @@
       }
     }
 
+    /*
+     * Route → required permission map. Used both by the sidebar visual
+     * gate below and by the router guard in `render()` — the latter
+     * bounces users who paste an unauthorized URL into their address bar
+     * so we never render a module they can't call. Must stay in sync
+     * with the `data-perm` attributes in Sidebar.html.
+     *
+     * Modules that anyone signed-in can hit (dashboard, notification
+     * bell, preferences, password change, sign-out) are intentionally
+     * absent — they're always allowed.
+     */
+    var ROUTE_PERMS = {
+      employees:         { resource: 'employee',      action: 'read',        scope: 'team' },
+      clients:           { resource: 'client',        action: 'read',        scope: 'all'  },
+      projects:          { resource: 'project',       action: 'read',        scope: 'team' },
+      assignments:       { resource: 'assignment',    action: 'read',        scope: 'own'  },
+      budgets:           { resource: 'budget',        action: 'read',        scope: 'own'  },
+      expenses:          { resource: 'expense',       action: 'read',        scope: 'own'  },
+      'cash-advances':   { resource: 'cashAdvance',   action: 'read',        scope: 'own'  },
+      issues:            { resource: 'issue',         action: 'read',        scope: 'own'  },
+      'petty-cash':      { resource: 'pettyCash',     action: 'read',        scope: 'own'  },
+      'budget-requests': { resource: 'budgetRequest', action: 'read',        scope: 'own'  },
+      timesheets:        { resource: 'timesheet',     action: 'read',        scope: 'own'  },
+      approvals:         { resource: 'expense',       action: 'approve.pm',  scope: 'own'  },
+      reports:           { resource: 'report',        action: 'read',        scope: 'team' },
+      import:            { resource: 'import',        action: 'history.read', scope: 'team' },
+      calendar:          { resource: 'calendar',      action: 'sync',        scope: 'own'  },
+    };
+
+    ERP.routePerms = ROUTE_PERMS;
+
+    /*
+     * Returns true if the signed-in user is allowed to render the given
+     * hash route. Falls back to `true` for routes that aren't in the map
+     * (public + always-allowed modules).
+     */
+    ERP.canRoute = function (routeName) {
+      var user = ERP.session.getUser();
+      if (!user) return false;
+      if (routeName === 'settings') return user.roleCode === 'ADMIN';
+      var need = ROUTE_PERMS[routeName];
+      if (!need) return true;
+      return ERP.can(need.resource, need.action, need.scope);
+    };
+
     function applyRoleAffordances() {
       var user = ERP.session.getUser();
-      // Hide nav items the user's role can't touch.
+
+      // Role-only gate — kept for Settings and any other item that
+      // doesn't map cleanly to a single permission tuple.
       document.querySelectorAll('[data-role]').forEach(function (el) {
         var required = el.getAttribute('data-role');
         el.style.display = user && user.roleCode === required ? '' : 'none';
       });
-      // Hide feature-flagged nav items when the client can't access them.
-      // For MVP we keep them visible; individual views enforce authz at the
-      // API layer. This block is here so per-role hiding is easy to layer on.
+
+      // Permission gate — the primary sidebar hide/show mechanism.
+      // `data-perm` value is "resource:action" or "resource:action:scope";
+      // scope defaults to 'own' when omitted.
+      document.querySelectorAll('[data-perm]').forEach(function (el) {
+        var raw = el.getAttribute('data-perm') || '';
+        var parts = raw.split(':');
+        var resource = parts[0];
+        var action = parts[1];
+        var scope = parts[2] || 'own';
+        var allowed = !!(user && resource && action &&
+                         ERP.can(resource, action, scope));
+        el.style.display = allowed ? '' : 'none';
+      });
+
       var email = document.getElementById('erp-user-email');
       if (email && user && user.email) email.textContent = user.email;
     }
