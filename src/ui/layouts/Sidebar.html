@@ -9,13 +9,19 @@
   security boundary.
 
   Convention:
-    - LIST modules (Employees, Clients, Projects, Budgets, Reports, …) →
+    - LIST modules (Employees, Clients, Projects, Budgets, …) →
       gate at 'team' or 'all' scope so users who only have `own` scope
       (Employee) don't see the org-wide list link.
     - PERSONAL modules (Assignments, Expenses, Timesheets, …) → gate at
       'own' so every role that has any read/create sees the link.
-    - Approvals → gate on the presence of an `approve.pm` grant, which
-      Employee/Client/Supervisor intentionally lack.
+    - Approvals, Reports, Bulk import → use `data-role-any="A,B,C"`
+      (role allowlist) because the "can meaningfully use this module"
+      concept doesn't cleanly map to a single permission tuple:
+        · Finance approves via `approve.finance`, OM approves timesheets,
+          PM via `approve.pm` → no shared perm string; use role list.
+        · Reports & Import: Employee's matrix carries `read:own` /
+          `history.read:own` for edge cases, but the module UI is not
+          designed for their role — allowlist keeps the sidebar honest.
 
   `data-role="ADMIN"` remains for Settings — it has no granular perm
   and is admin-only by construction.
@@ -86,19 +92,19 @@
         <span class="material-icons">schedule</span> Timesheets
       </a>
     </li>
-    <li class="nav-item" data-perm="expense:approve.pm:own">
+    <li class="nav-item" data-role-any="ADMIN,DIRECTOR,FINANCE,PM,OM">
       <a class="nav-link" href="#/approvals" data-route="approvals">
         <span class="material-icons">rule_folder</span>
         Approvals
         <span class="badge bg-danger rounded-pill ms-2 d-none" id="erp-inbox-badge">0</span>
       </a>
     </li>
-    <li class="nav-item" data-perm="report:read:team">
+    <li class="nav-item" data-role-any="ADMIN,DIRECTOR,FINANCE,OM,PM">
       <a class="nav-link" href="#/reports" data-route="reports">
         <span class="material-icons">insights</span> Reports
       </a>
     </li>
-    <li class="nav-item" data-perm="import:history.read:team">
+    <li class="nav-item" data-role-any="ADMIN,FINANCE,PM,OM">
       <a class="nav-link" href="#/import" data-route="import">
         <span class="material-icons">upload_file</span> Bulk import
       </a>

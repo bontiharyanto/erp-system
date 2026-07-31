@@ -617,35 +617,40 @@
     }
 
     /*
-     * Route → required permission map. Used both by the sidebar visual
-     * gate below and by the router guard in `render()` — the latter
-     * bounces users who paste an unauthorized URL into their address bar
-     * so we never render a module they can't call. Must stay in sync
-     * with the `data-perm` attributes in Sidebar.html.
+     * Route access rules. Two shapes are supported:
+     *   { perm: { resource, action, scope } }
+     *     → gated by ERP.can() (single tuple)
+     *   { roles: ['A', 'B', ...] }
+     *     → gated by exact role allowlist (used for Approvals, Reports,
+     *       Bulk import — see Sidebar.html for the rationale)
      *
-     * Modules that anyone signed-in can hit (dashboard, notification
+     * Must stay in sync with the `data-perm` / `data-role-any` /
+     * `data-role` attributes in Sidebar.html.
+     *
+     * Modules that any signed-in user can hit (dashboard, notification
      * bell, preferences, password change, sign-out) are intentionally
      * absent — they're always allowed.
      */
-    var ROUTE_PERMS = {
-      employees:         { resource: 'employee',      action: 'read',        scope: 'team' },
-      clients:           { resource: 'client',        action: 'read',        scope: 'all'  },
-      projects:          { resource: 'project',       action: 'read',        scope: 'team' },
-      assignments:       { resource: 'assignment',    action: 'read',        scope: 'own'  },
-      budgets:           { resource: 'budget',        action: 'read',        scope: 'own'  },
-      expenses:          { resource: 'expense',       action: 'read',        scope: 'own'  },
-      'cash-advances':   { resource: 'cashAdvance',   action: 'read',        scope: 'own'  },
-      issues:            { resource: 'issue',         action: 'read',        scope: 'own'  },
-      'petty-cash':      { resource: 'pettyCash',     action: 'read',        scope: 'own'  },
-      'budget-requests': { resource: 'budgetRequest', action: 'read',        scope: 'own'  },
-      timesheets:        { resource: 'timesheet',     action: 'read',        scope: 'own'  },
-      approvals:         { resource: 'expense',       action: 'approve.pm',  scope: 'own'  },
-      reports:           { resource: 'report',        action: 'read',        scope: 'team' },
-      import:            { resource: 'import',        action: 'history.read', scope: 'team' },
-      calendar:          { resource: 'calendar',      action: 'sync',        scope: 'own'  },
+    var ROUTE_ACCESS = {
+      employees:         { perm: { resource: 'employee',      action: 'read',         scope: 'team' } },
+      clients:           { perm: { resource: 'client',        action: 'read',         scope: 'all'  } },
+      projects:          { perm: { resource: 'project',       action: 'read',         scope: 'team' } },
+      assignments:       { perm: { resource: 'assignment',    action: 'read',         scope: 'own'  } },
+      budgets:           { perm: { resource: 'budget',        action: 'read',         scope: 'own'  } },
+      expenses:          { perm: { resource: 'expense',       action: 'read',         scope: 'own'  } },
+      'cash-advances':   { perm: { resource: 'cashAdvance',   action: 'read',         scope: 'own'  } },
+      issues:            { perm: { resource: 'issue',         action: 'read',         scope: 'own'  } },
+      'petty-cash':      { perm: { resource: 'pettyCash',     action: 'read',         scope: 'own'  } },
+      'budget-requests': { perm: { resource: 'budgetRequest', action: 'read',         scope: 'own'  } },
+      timesheets:        { perm: { resource: 'timesheet',     action: 'read',         scope: 'own'  } },
+      approvals:         { roles: ['ADMIN', 'DIRECTOR', 'FINANCE', 'PM', 'OM'] },
+      reports:           { roles: ['ADMIN', 'DIRECTOR', 'FINANCE', 'OM', 'PM'] },
+      import:            { roles: ['ADMIN', 'FINANCE', 'PM', 'OM'] },
+      calendar:          { perm: { resource: 'calendar',      action: 'sync',         scope: 'own'  } },
+      settings:          { roles: ['ADMIN'] },
     };
 
-    ERP.routePerms = ROUTE_PERMS;
+    ERP.routeAccess = ROUTE_ACCESS;
 
     /*
      * Returns true if the signed-in user is allowed to render the given
@@ -655,20 +660,31 @@
     ERP.canRoute = function (routeName) {
       var user = ERP.session.getUser();
       if (!user) return false;
-      if (routeName === 'settings') return user.roleCode === 'ADMIN';
-      var need = ROUTE_PERMS[routeName];
-      if (!need) return true;
-      return ERP.can(need.resource, need.action, need.scope);
+      var rule = ROUTE_ACCESS[routeName];
+      if (!rule) return true;
+      if (rule.roles) return rule.roles.indexOf(user.roleCode) !== -1;
+      if (rule.perm) return ERP.can(rule.perm.resource, rule.perm.action, rule.perm.scope);
+      return true;
     };
 
     function applyRoleAffordances() {
       var user = ERP.session.getUser();
 
-      // Role-only gate — kept for Settings and any other item that
-      // doesn't map cleanly to a single permission tuple.
+      // Single-role exact match — kept for Settings which has no
+      // granular permission tuple.
       document.querySelectorAll('[data-role]').forEach(function (el) {
         var required = el.getAttribute('data-role');
         el.style.display = user && user.roleCode === required ? '' : 'none';
+      });
+
+      // Role allowlist — for items whose "can meaningfully use" doesn't
+      // map to a single perm (Approvals, Reports, Bulk import).
+      document.querySelectorAll('[data-role-any]').forEach(function (el) {
+        var allowed = (el.getAttribute('data-role-any') || '').split(',')
+          .map(function (s) { return s.trim(); })
+          .filter(Boolean);
+        el.style.display = user && allowed.indexOf(user.roleCode) !== -1
+          ? '' : 'none';
       });
 
       // Permission gate — the primary sidebar hide/show mechanism.
