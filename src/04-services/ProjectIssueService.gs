@@ -203,6 +203,180 @@ const ProjectIssueService = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // Phase 3h — Auto-escalation ladder helpers
+  //
+  // Ladder rungs (top → bottom): Director → OM → PM → Supervisor.
+  // An Employee-raised issue starts at rung=Supervisor. If the assignee
+  // doesn't move it out of Open before the SLA deadline, the sweep
+  // worker escalates one rung up (Supervisor→PM→OM→Director). Director
+  // is terminal — no further escalation.
+  //
+  // "Assignee at rung X" = a user with the corresponding role in the
+  // project team (Supervisor/PM/OM = Assignments sheet rows) or the
+  // system-wide role (Director = users with roleCode='DIRECTOR').
+  // -------------------------------------------------------------------------
+
+  const LADDER_LEVELS = { Supervisor: 0, PM: 1, OM: 2, Director: 3, Terminal: 4 };
+
+  // Map ladder level → the ASSIGNMENT_ROLE value the project uses.
+  const LADDER_TO_ASSIGNMENT_ROLE = {
+    Supervisor: ASSIGNMENT_ROLE.SITE_SUPERVISOR,
+    PM:         ASSIGNMENT_ROLE.PROJECT_MANAGER,
+    OM:         ASSIGNMENT_ROLE.OPERATION_MANAGER,
+  };
+
+  // System-role fallback for rungs where the project team may be empty
+  // (e.g. Director isn't a project role at all; OM may not be assigned
+  // to every project).
+  const LADDER_TO_SYSTEM_ROLE = {
+    OM:       'OM',
+    Director: 'DIRECTOR',
+  };
+
+  function _issueRoleCodeOfUser(userId) {
+    const user = UserRepository.findById(userId);
+    if (!user) return null;
+    const role = RoleRepository.findById(user.roleId);
+    return role ? role.code : null;
+  }
+
+  /**
+   * All active users at the given ladder level for a project.
+   * Returns [{userId, employeeId, name, email, roleCode, positionTitle,
+   *   assignmentRole, ladderLevel}].
+   *
+   * Resolution:
+   *   Supervisor / PM → active project Assignments with the matching role
+   *   OM             → active project Assignments; fallback to system role users
+   *   Director       → system role users
+   */
+  function _usersAtLadderLevel(projectId, level) {
+    const out = [];
+    const seen = {};
+    const assignmentRole = LADDER_TO_ASSIGNMENT_ROLE[level];
+    // 1. Project-assignment members with that role.
+    if (assignmentRole && projectId) {
+      const assigns = AssignmentRepository.findByProject(projectId)
+        .filter(function (a) {
+          return a.assignmentStatus === ASSIGNMENT_STATUS.ACTIVE
+            && a.role === assignmentRole
+            && !a.isDeleted;
+        });
+      assigns.forEach(function (a) {
+        const emp = EmployeeRepository.findById(a.employeeId);
+        if (!emp) return;
+        // Find the User row for this employee.
+        const users = UserRepository.findAll().filter(function (u) {
+          return u.employeeId === emp.id
+            && u.status === USER_STATUS.ACTIVE
+            && !u.isDeleted;
+        });
+        users.forEach(function (u) {
+          if (seen[u.id]) return;
+          seen[u.id] = true;
+          out.push(_directoryRow(u, emp, level));
+        });
+      });
+    }
+    // 2. System-role fallback (OM / Director without a project assignment).
+    const sysRole = LADDER_TO_SYSTEM_ROLE[level];
+    if (sysRole) {
+      const roleRow = RoleRepository.findByCode(sysRole);
+      if (roleRow) {
+        UserRepository.findAll().forEach(function (u) {
+          if (u.roleId !== roleRow.id) return;
+          if (u.status !== USER_STATUS.ACTIVE || u.isDeleted) return;
+          if (seen[u.id]) return;
+          seen[u.id] = true;
+          const emp = u.employeeId ? EmployeeRepository.findById(u.employeeId) : null;
+          out.push(_directoryRow(u, emp, level));
+        });
+      }
+    }
+    return out;
+  }
+
+  function _directoryRow(u, emp, ladderLevel) {
+    const positions = (typeof PositionRepository !== 'undefined') ? PositionRepository.findAll() : [];
+    const pos = emp && emp.positionId
+      ? positions.filter(function (p) { return p.id === emp.positionId; })[0]
+      : null;
+    const role = u.roleId ? RoleRepository.findById(u.roleId) : null;
+    const name = emp
+      ? [emp.firstName, emp.lastName].filter(Boolean).join(' ') || u.email
+      : u.email;
+    return {
+      userId: u.id,
+      employeeId: u.employeeId || '',
+      name: name,
+      email: u.email,
+      roleCode: role ? role.code : '',
+      positionTitle: pos ? pos.name : '',
+      ladderLevel: ladderLevel || null,
+    };
+  }
+
+  /** Escalation level of a user for a given project. Returns 'Supervisor'|'PM'|'OM'|'Director'|null. */
+  function _ladderLevelForUser(userId, projectId) {
+    if (!userId) return null;
+    // Check system role first (Director short-circuits).
+    const roleCode = _issueRoleCodeOfUser(userId);
+    if (roleCode === 'DIRECTOR' || roleCode === 'ADMIN') return 'Director';
+    if (roleCode === 'OM') return 'OM';
+    // Otherwise resolve via the project's Assignments.
+    if (projectId) {
+      const user = UserRepository.findById(userId);
+      const empId = user ? user.employeeId : null;
+      if (empId) {
+        const assigns = AssignmentRepository.findByProject(projectId)
+          .filter(function (a) {
+            return a.employeeId === empId
+              && a.assignmentStatus === ASSIGNMENT_STATUS.ACTIVE
+              && !a.isDeleted;
+          });
+        if (assigns.length) {
+          const a = assigns[0];
+          if (a.role === ASSIGNMENT_ROLE.PROJECT_MANAGER)   return 'PM';
+          if (a.role === ASSIGNMENT_ROLE.OPERATION_MANAGER) return 'OM';
+          if (a.role === ASSIGNMENT_ROLE.SITE_SUPERVISOR)   return 'Supervisor';
+        }
+      }
+    }
+    return null;
+  }
+
+  function _slaHoursForPriority(priority) {
+    const cfg = (Config.ISSUE && Config.ISSUE.ESCALATION) || {};
+    const map = cfg.SLA_BUSINESS_HOURS_BY_PRIORITY || {};
+    return map[priority || 'Medium'] || map.Medium || 8;
+  }
+
+  function _computeDeadline(fromDate, priority) {
+    const hours = _slaHoursForPriority(priority);
+    return DateUtil.addBusinessHours(fromDate, hours).toISOString();
+  }
+
+  function _pushChainHop(chainJson, hop) {
+    let arr = [];
+    try {
+      if (chainJson) arr = JSON.parse(chainJson);
+      if (!Array.isArray(arr)) arr = [];
+    } catch (_e) { arr = []; }
+    arr.push(hop);
+    return JSON.stringify(arr);
+  }
+
+  /** Next rung up in the ladder, or null if already at Director. */
+  function _nextLadderLevel(currentLevel) {
+    switch (currentLevel) {
+      case 'Supervisor': return 'PM';
+      case 'PM':         return 'OM';
+      case 'OM':         return 'Director';
+      default:           return null;
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Public API — read
   // -------------------------------------------------------------------------
 
@@ -277,13 +451,64 @@ const ProjectIssueService = (function () {
   }
 
   /**
-   * Return a light directory of active users that can be picked as an
-   * assignee / escalation target. Client uses this to populate the
-   * assignee dropdown — employee.list doesn't include userId, and we
-   * need the user id (not the employee id) for `assignedTo`.
+   * Directory of users the CALLER may pick as an assignee for a new /
+   * existing issue on `payload.projectId`.
+   *
+   * Filtering follows the escalation ladder — you can only assign to
+   * ONE rung above your own so the ladder does the routing work:
+   *
+   *   EMPLOYEE   → Supervisor + PM on this project
+   *   SUPERVISOR → PM on this project
+   *   PM         → OM on this project (fallback: system OM users)
+   *   OM         → Director (system role users)
+   *   DIRECTOR / ADMIN / FINANCE → every active user (unchanged)
+   *
+   * If `payload.projectId` is omitted, the wide-scope roles still get
+   * the full directory; narrow-scope roles get an empty list (we don't
+   * know which project's team to look at).
    */
-  function listAssignableUsers(_payload, ctx) {
+  function listAssignableUsers(payload, ctx) {
     PermissionService.require(ctx, 'issue', 'read', 'own');
+
+    const roleCode = ctx && ctx.roleCode ? String(ctx.roleCode).toUpperCase() : '';
+    const projectId = (payload && payload.projectId) || '';
+
+    const WIDE_SCOPE = { ADMIN: true, DIRECTOR: true, FINANCE: true };
+    if (WIDE_SCOPE[roleCode]) {
+      return Response.ok(_fullActiveDirectory());
+    }
+
+    // Narrow-scope roles: assemble from the ladder rung(s) above.
+    let rungs = [];
+    switch (roleCode) {
+      case 'EMPLOYEE':   rungs = ['Supervisor', 'PM']; break;
+      case 'SUPERVISOR': rungs = ['PM'];               break;
+      case 'PM':         rungs = ['OM'];               break;
+      case 'OM':         rungs = ['Director'];         break;
+      default:           rungs = [];                   break;
+    }
+
+    const seen = {};
+    const out = [];
+    rungs.forEach(function (level) {
+      _usersAtLadderLevel(projectId, level).forEach(function (row) {
+        if (seen[row.userId]) return;
+        seen[row.userId] = true;
+        out.push(row);
+      });
+    });
+
+    out.sort(function (a, b) {
+      // Lower rung (Supervisor=0) first, then alphabetical.
+      const la = LADDER_LEVELS[a.ladderLevel] || 0;
+      const lb = LADDER_LEVELS[b.ladderLevel] || 0;
+      if (la !== lb) return la - lb;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+    return Response.ok(out);
+  }
+
+  function _fullActiveDirectory() {
     const employees = EmployeeRepository.findAll();
     const empById = {};
     employees.forEach(function (e) { empById[e.id] = e; });
@@ -292,11 +517,10 @@ const ProjectIssueService = (function () {
     positions.forEach(function (p) { posById[p.id] = p; });
     const rolesById = {};
     (RoleRepository.findAll() || []).forEach(function (r) { rolesById[r.id] = r; });
-
     const users = UserRepository.findAll().filter(function (u) {
       return u.status === USER_STATUS.ACTIVE && !u.isDeleted;
     });
-    const rows = users.map(function (u) {
+    return users.map(function (u) {
       const emp = u.employeeId ? empById[u.employeeId] : null;
       const pos = emp && emp.positionId ? posById[emp.positionId] : null;
       const role = u.roleId ? rolesById[u.roleId] : null;
@@ -310,12 +534,11 @@ const ProjectIssueService = (function () {
         email: u.email,
         roleCode: role ? role.code : '',
         positionTitle: pos ? pos.name : '',
+        ladderLevel: null,
       };
     }).sort(function (a, b) {
       return String(a.name || '').localeCompare(String(b.name || ''));
     });
-
-    return Response.ok(rows);
   }
 
   // -------------------------------------------------------------------------
@@ -369,6 +592,27 @@ const ProjectIssueService = (function () {
 
       const issueNumber = IdGenerator.nextSequential('ISSUE', 'ISS-{year}-{seq:4}');
       const now = DateUtil.nowIso();
+
+      // Phase 3h — seed the escalation ladder if an assignee was picked.
+      // Level = the ladder rung of the initial assignee for this project.
+      // Deadline = now + SLA_BUSINESS_HOURS[priority].
+      let escLevel = '';
+      let escDeadline = '';
+      let escChain = '';
+      const escEnabled = Config.ISSUE && Config.ISSUE.ESCALATION && Config.ISSUE.ESCALATION.ENABLED;
+      if (escEnabled && payload.assignedTo) {
+        escLevel = _ladderLevelForUser(payload.assignedTo, payload.projectId) || 'Supervisor';
+        if (escLevel !== 'Director') {
+          escDeadline = _computeDeadline(now, payload.priority);
+        }
+        escChain = _pushChainHop('', {
+          level: escLevel,
+          userId: payload.assignedTo,
+          assignedAt: now,
+          reason: 'initial-assignment',
+        });
+      }
+
       const record = ProjectIssueRepository.insert({
         issueNumber: issueNumber,
         projectId: payload.projectId,
@@ -388,6 +632,9 @@ const ProjectIssueService = (function () {
         tags: payload.tags || '',
         notes: payload.notes || '',
         escalated: false,
+        escalationLevel: escLevel,
+        escalationDeadline: escDeadline,
+        escalationChain: escChain,
       }, ctx);
 
       AuditService.log({
@@ -418,11 +665,35 @@ const ProjectIssueService = (function () {
         return Response.ok(_expand(rec, { includeAttachments: true }));
       }
 
-      const result = ProjectIssueRepository.update(rec.id, {
+      const now = DateUtil.nowIso();
+      const patch = {
         assignedTo: payload.assignedTo,
-        assignedAt: DateUtil.nowIso(),
+        assignedAt: now,
         assignedBy: ctx.userId,
-      }, ctx);
+      };
+
+      // Phase 3h — manual reassignment resets the ladder timer for the
+      // new assignee's rung. If the new assignee is at 'Director' the
+      // ladder has reached the top; clear the deadline.
+      const escEnabled = Config.ISSUE && Config.ISSUE.ESCALATION && Config.ISSUE.ESCALATION.ENABLED;
+      if (escEnabled) {
+        const newLevel = payload.assignedTo
+          ? (_ladderLevelForUser(payload.assignedTo, rec.projectId) || 'Supervisor')
+          : '';
+        patch.escalationLevel = newLevel;
+        patch.escalationDeadline = (newLevel && newLevel !== 'Director')
+          ? _computeDeadline(now, rec.priority)
+          : '';
+        patch.escalationChain = _pushChainHop(rec.escalationChain, {
+          level: newLevel,
+          userId: payload.assignedTo,
+          assignedAt: now,
+          reason: 'manual-reassign',
+          by: ctx.userId,
+        });
+      }
+
+      const result = ProjectIssueRepository.update(rec.id, patch, ctx);
 
       AuditService.log({
         action: AUDIT_ACTION.ASSIGN,
@@ -451,9 +722,12 @@ const ProjectIssueService = (function () {
         throw ValidationError('Assign the issue before starting work on it.');
       }
 
+      // Phase 3h — starting work freezes the ladder timer. Deadline
+      // clears so the sweep worker skips this row.
       const result = ProjectIssueRepository.update(rec.id, {
         status: ISSUE_STATUS.IN_PROGRESS,
         startedAt: DateUtil.nowIso(),
+        escalationDeadline: '',
       }, ctx);
 
       AuditService.log({
@@ -597,6 +871,133 @@ const ProjectIssueService = (function () {
     });
   }
 
+  // -------------------------------------------------------------------------
+  // Phase 3h — Auto-escalation sweep worker
+  //
+  // Invoked by a time-driven trigger every ESCALATION.SWEEP_MINUTES.
+  // For every Open issue where the deadline has passed, promote the
+  // ladder one rung and reassign to a user at that rung. On Director,
+  // stop (Terminal) but leave the row Open + flag `escalated=true`.
+  //
+  // Runs with a synthetic system ctx so PermissionService.require calls
+  // pass — this is a background job, not a user action.
+  // -------------------------------------------------------------------------
+
+  function runEscalationSweep() {
+    const cfg = Config.ISSUE && Config.ISSUE.ESCALATION;
+    if (!cfg || !cfg.ENABLED) {
+      return { skipped: 'feature-disabled', escalated: 0 };
+    }
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const summary = { scanned: 0, escalated: 0, terminal: 0, errors: [] };
+
+    // Fetch all issues once; filter locally to keep the loop tight.
+    const candidates = ProjectIssueRepository.findAll().filter(function (rec) {
+      if (rec.isDeleted) return false;
+      if (rec.status !== ISSUE_STATUS.OPEN) return false;
+      if (!rec.escalationLevel) return false;
+      if (rec.escalationLevel === 'Director') return false;
+      if (!rec.escalationDeadline) return false;
+      const dl = Date.parse(rec.escalationDeadline);
+      return !isNaN(dl) && dl <= now.getTime();
+    });
+
+    candidates.forEach(function (rec) {
+      summary.scanned++;
+      try {
+        LockHelper.withLock(function () {
+          // Re-read inside the lock to avoid racing with a concurrent
+          // manual reassignment.
+          const fresh = ProjectIssueRepository.findById(rec.id);
+          if (!fresh || fresh.status !== ISSUE_STATUS.OPEN) return;
+          if (!fresh.escalationDeadline
+              || Date.parse(fresh.escalationDeadline) > now.getTime()) return;
+
+          const nextLevel = _nextLadderLevel(fresh.escalationLevel);
+          if (!nextLevel) return;
+
+          const candidates2 = _usersAtLadderLevel(fresh.projectId, nextLevel);
+          const newAssignee = candidates2[0] || null;
+
+          const patch = {
+            escalated: true,
+            escalatedAt: nowIso,
+            escalatedBy: 'system',
+            escalationLevel: nextLevel,
+            escalationReason: 'SLA breach — auto-escalated from ' + fresh.escalationLevel,
+          };
+
+          if (newAssignee) {
+            patch.assignedTo = newAssignee.userId;
+            patch.assignedAt = nowIso;
+            patch.assignedBy = 'system';
+            patch.escalatedTo = newAssignee.userId;
+          } else {
+            // Ladder exists but no user found (rare — e.g. no OM assigned
+            // to project and no system OM). Mark escalated but leave
+            // assignee alone; humans need to intervene.
+            patch.escalatedTo = '';
+          }
+
+          if (nextLevel === 'Director') {
+            patch.escalationDeadline = '';   // terminal
+            summary.terminal++;
+          } else {
+            patch.escalationDeadline = _computeDeadline(nowIso, fresh.priority);
+          }
+
+          patch.escalationChain = _pushChainHop(fresh.escalationChain, {
+            level: nextLevel,
+            userId: newAssignee ? newAssignee.userId : null,
+            assignedAt: nowIso,
+            reason: 'sla-breach',
+            previousLevel: fresh.escalationLevel,
+          });
+
+          const result = ProjectIssueRepository.update(fresh.id, patch, {
+            userId: 'system',
+            roleCode: 'ADMIN',
+          });
+
+          AuditService.log({
+            action: AUDIT_ACTION.ESCALATE,
+            module: AUDIT_MODULE.ISSUE,
+            entityId: fresh.id,
+            oldValue: {
+              escalationLevel: fresh.escalationLevel,
+              assignedTo: fresh.assignedTo,
+            },
+            newValue: {
+              escalationLevel: nextLevel,
+              assignedTo: patch.assignedTo || fresh.assignedTo,
+              reason: patch.escalationReason,
+            },
+          }, { userId: 'system', roleCode: 'ADMIN' });
+
+          try {
+            NotificationService.emitIssueEscalated(
+              result.newRecord,
+              newAssignee ? newAssignee.userId : null,
+              { userId: 'system', roleCode: 'ADMIN' }
+            );
+          } catch (nerr) {
+            // Notification failure shouldn't roll back the escalation.
+            try { Log.warn('issue.sweep.notify_failed', { id: fresh.id, err: String(nerr) }); }
+            catch (_e2) { /* noop */ }
+          }
+
+          summary.escalated++;
+        });
+      } catch (err) {
+        summary.errors.push({ id: rec.id, error: String(err && err.message || err) });
+      }
+    });
+
+    try { Log.info('issue.sweep.done', summary); } catch (_e) { /* noop */ }
+    return summary;
+  }
+
   function remove(payload, ctx) {
     if (!payload || !payload.id) throw ValidationError('id is required.');
 
@@ -723,5 +1124,7 @@ const ProjectIssueService = (function () {
     remove: remove,
     attach: attach,
     removeAttachment: removeAttachment,
+    // Phase 3h — auto-escalation ladder
+    runEscalationSweep: runEscalationSweep,
   };
 })();

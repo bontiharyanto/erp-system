@@ -19,4 +19,5 @@
   registerRoute('employee.setAvailability', function (p, ctx) { return EmployeeService.setAvailability(p, ctx); });
   registerRoute('employee.delete', function (p, ctx) { return EmployeeService.remove(p, ctx); });
   registerRoute('employee.restore', function (p, ctx) { return EmployeeService.restore(p, ctx); });
+  registerRoute('employee.listPmCandidates', function (p, ctx) { return EmployeeService.listPmCandidates(p, ctx); });
 })();

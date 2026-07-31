@@ -102,6 +102,10 @@ const EXPENSE_STATUS = Object.freeze({
   DRAFT: 'Draft',
   SUBMITTED: 'Submitted',
   PENDING_PM: 'PendingPM',
+  // Phase 3i — auto-substituted for PendingPM when the project has ≥ 2
+  // active ProjectManager assignments (co-PM). The step is owned by the
+  // Lead Operation Manager to resolve the "who approves?" ambiguity.
+  PENDING_OM: 'PendingOM',
   PENDING_FINANCE: 'PendingFinance',
   PENDING_DIRECTOR: 'PendingDirector',
   APPROVED: 'Approved',
@@ -135,14 +139,80 @@ const PAYMENT_METHOD = Object.freeze({
  */
 const CASH_ADVANCE_STATUS = Object.freeze({
   DRAFT: 'Draft',
+  // Phase 3j — Field Ops request. Supervisor is the first approver in
+  // the field-ops chain (site visits raised by engineers/juniors). For
+  // General cash advances this status is never used.
+  PENDING_SUPERVISOR: 'PendingSupervisor',
   PENDING_PM: 'PendingPM',
+  // Phase 3i — auto-substituted for PendingPM when the project has ≥ 2
+  // active ProjectManager assignments (co-PM).
+  PENDING_OM: 'PendingOM',
   PENDING_FINANCE: 'PendingFinance',
   PENDING_DIRECTOR: 'PendingDirector',
   APPROVED: 'Approved',
   REJECTED: 'Rejected',
   DISBURSED: 'Disbursed',
+  // Phase 3k — Field Ops settlement multi-step review.
+  //   PendingSettlementSupervisor → Supervisor cek foto/nota kerja
+  //   PendingSettlementOM         → OM cek kepatuhan biaya vs RAB
+  //   PendingSettlement           → Finance audit final + realisasi MA
+  // For a General CA the settlement lands directly in PendingSettlement.
+  PENDING_SETTLEMENT_SUPERVISOR: 'PendingSettlementSupervisor',
+  PENDING_SETTLEMENT_OM: 'PendingSettlementOM',
   PENDING_SETTLEMENT: 'PendingSettlement',
   SETTLED: 'Settled',
+});
+
+/**
+ * Phase 3j — Cash Advance sub-type discriminator.
+ *
+ *   General  — plain request, existing chain (PM → Finance → HoO).
+ *   FieldOps — engineer/junior on-site visit request with extended
+ *              metadata (ticket ref, site, transport, RAB) and a
+ *              dedicated chain (Supervisor → PM → OM → Finance → HoO).
+ */
+const CASH_ADVANCE_TYPE = Object.freeze({
+  GENERAL: 'General',
+  FIELD_OPS: 'FieldOps',
+});
+
+/** Phase 3j — reason a field-ops visit is being requested. */
+const FIELD_OPS_JUSTIFICATION = Object.freeze({
+  MAINTENANCE: 'Maintenance',
+  INCIDENT: 'IncidentResponse',
+  PREVENTIVE: 'PreventiveMaintenance',
+  NEW_INSTALL: 'NewInstallation',
+  INVESTIGATION: 'Investigation',
+  SURVEY: 'SiteSurvey',
+  OTHER: 'Other',
+});
+
+/** Phase 3j — transport mode for the field visit. */
+const FIELD_OPS_VEHICLE_TYPE = Object.freeze({
+  MOBIL_RENTCAR: 'MobilRentcar',
+  MOBIL_KANTOR: 'MobilKantor',
+  MOTOR: 'Motor',
+  OJEK: 'Ojek',
+  TAKSI: 'Taksi',
+  PUBLIC: 'PublicTransport',
+  KAPAL: 'Kapal',
+  PESAWAT: 'Pesawat',
+  OTHER: 'Other',
+});
+
+/** Phase 3j — RAB line item category (kolom Kategori di rincian). */
+const RAB_CATEGORY = Object.freeze({
+  MOBIL: 'Mobil',
+  MOTOR: 'Motor',
+  TOLL: 'Toll',
+  PARKIR: 'Parkir',
+  BENSIN: 'Bensin',
+  MAKAN: 'Makan',
+  MENGINAP: 'Menginap',
+  KUNCI: 'Kunci',
+  KOMUNIKASI: 'Komunikasi',
+  MATERIAL: 'Material',
+  LAIN: 'LainLain',
 });
 
 /**
@@ -243,6 +313,8 @@ const PETTY_CASH_RECON_STATUS = Object.freeze({
 const BUDGET_REQUEST_STATUS = Object.freeze({
   DRAFT: 'Draft',
   PENDING_PM: 'PendingPM',
+  // Phase 3i — auto-substituted for PendingPM on co-PM projects.
+  PENDING_OM: 'PendingOM',
   PENDING_FINANCE: 'PendingFinance',
   PENDING_DIRECTOR: 'PendingDirector',
   APPROVED: 'Approved',
@@ -271,6 +343,7 @@ const NOTIFICATION_CATEGORY = Object.freeze({
   ISSUE: 'Issue',
   PETTY_CASH: 'PettyCash',
   TIMESHEET: 'Timesheet',
+  PROJECT: 'Project',
   SYSTEM: 'System',
 });
 
@@ -299,6 +372,10 @@ const NOTIFICATION_TYPE = Object.freeze({
   CASH_ADVANCE_DISBURSED: 'CashAdvanceDisbursed',
   CASH_ADVANCE_SETTLEMENT_SUBMITTED: 'CashAdvanceSettlementSubmitted',
   CASH_ADVANCE_SETTLED: 'CashAdvanceSettled',
+  // Phase 3k — settlement review + SLA reminders (Field Ops).
+  CASH_ADVANCE_SETTLEMENT_APPROVED: 'CashAdvanceSettlementApproved',
+  CASH_ADVANCE_SETTLEMENT_REJECTED: 'CashAdvanceSettlementRejected',
+  CASH_ADVANCE_SETTLEMENT_REMINDER: 'CashAdvanceSettlementReminder',
   CASH_ADVANCE_OVERDUE: 'CashAdvanceOverdue',
   // Issue lifecycle — Phase 2c (core lifecycle events only per scope)
   ISSUE_REPORTED: 'IssueReported',
@@ -334,6 +411,10 @@ const NOTIFICATION_TYPE = Object.freeze({
   TIMESHEET_REJECTED: 'TimesheetRejected',          // → employee (with reason)
   TIMESHEET_WEEKLY_REMINDER: 'TimesheetWeeklyReminder', // → employee, Fri EOD
   TIMESHEET_LOCKED: 'TimesheetLocked',              // → employee (period locked, no more edits)
+  // Project — Phase 3i (PM handover). Emitted to both parties (outgoing
+  // and incoming PM) plus OM + Head of Operations so the org has full
+  // visibility of who owns which project at any point in time.
+  PROJECT_HANDOVER: 'ProjectHandover',
 });
 
 /** Delivery status for the email side-channel (β2). */
@@ -342,6 +423,50 @@ const NOTIFICATION_EMAIL_STATUS = Object.freeze({
   PENDING: 'pending',  // queued; waiting for the hourly worker
   SENT: 'sent',
   FAILED: 'failed',    // final failure after retries exhausted
+});
+
+/**
+ * Phase 3g — Notification channel enumerations.
+ *
+ * Each row in `Notifications` carries a delivery status column per
+ * channel (`emailStatus`, `telegramStatus`, `chatStatus`). The status
+ * enum is shared across channels — the semantics are identical:
+ *
+ *   ''         → user opted out OR the channel isn't bound → skip
+ *   'pending'  → queued for the per-channel worker
+ *   'sent'     → delivered successfully at least once
+ *   'failed'   → delivery exhausted its retry budget
+ */
+const NOTIFICATION_CHANNEL = Object.freeze({
+  EMAIL: 'email',
+  TELEGRAM: 'telegram',
+  CHAT: 'chat', // Google Chat (Incoming Webhook)
+});
+
+/** Same enum shape as NOTIFICATION_EMAIL_STATUS but channel-agnostic. */
+const NOTIFICATION_CHANNEL_STATUS = Object.freeze({
+  DISABLED: '',
+  PENDING: 'pending',
+  SENT: 'sent',
+  FAILED: 'failed',
+});
+
+/**
+ * Per-user channel binding lifecycle.
+ *
+ *   PENDING   → user requested a link code (Telegram) or is about to
+ *               paste a webhook URL (Chat). No verified identifier
+ *               stored yet — the row exists only to hold the code +
+ *               expiry so the worker or the click-to-verify flow can
+ *               reconcile the identifier later.
+ *   ACTIVE    → identifier verified. Ready to receive notifications.
+ *   DISABLED  → user unlinked or the identifier was disabled by admin.
+ *               Row is retained for audit but no delivery is attempted.
+ */
+const NOTIFICATION_CHANNEL_LINK_STATUS = Object.freeze({
+  PENDING: 'Pending',
+  ACTIVE: 'Active',
+  DISABLED: 'Disabled',
 });
 
 const AUDIT_ACTION = Object.freeze({
@@ -371,6 +496,27 @@ const AUDIT_ACTION = Object.freeze({
   PASSWORD_CHANGE: 'PASSWORD_CHANGE',
   PASSWORD_RESET: 'PASSWORD_RESET',
   PERMISSION_DENIED: 'PERMISSION_DENIED',
+  // Phase 3g — Notification multi-channel. LINK/UNLINK trace channel
+  // binding lifecycle (Telegram /link, Chat webhook paste, admin
+  // unlink). SEND is emitted per outbound channel delivery — one
+  // audit row per (notification × channel).
+  LINK: 'LINK',
+  UNLINK: 'UNLINK',
+  SEND: 'SEND',
+  // Phase 3i — PM handover. Atomically transfers project management
+  // (complete outgoing assignment, create incoming, update managerId)
+  // as a single audit event so both sides of the transition can be
+  // traced from a single row.
+  HANDOVER: 'HANDOVER',
+  // Phase 3k — Field Ops settlement review actions.
+  //   APPROVE_SETTLEMENT / REJECT_SETTLEMENT — supervisor+OM decisions
+  //     on the evidence packet before Finance closes the CA.
+  //   RECORD_REFUND — Finance logs bukti transfer balik for excess.
+  //   REMIND — worker sends an SLA reminder (T-3/T0/T+1/T+3/T+7).
+  APPROVE_SETTLEMENT: 'APPROVE_SETTLEMENT',
+  REJECT_SETTLEMENT: 'REJECT_SETTLEMENT',
+  RECORD_REFUND: 'RECORD_REFUND',
+  REMIND: 'REMIND',
 });
 
 const AUDIT_MODULE = Object.freeze({
@@ -399,6 +545,9 @@ const AUDIT_MODULE = Object.freeze({
   // portal.* RPC handlers.
   CLIENT_AUTH: 'clientAuth',
   PORTAL: 'portal',
+  // Phase 3g — Notification multi-channel. Scopes LINK/UNLINK/SEND
+  // audit events for Telegram + Google Chat delivery.
+  NOTIFICATION_CHANNEL: 'notificationChannel',
   SETTING: 'setting',
 });
 
@@ -607,6 +756,10 @@ const ENUMS = Object.freeze({
   EXPENSE_STATUS,
   PAYMENT_METHOD,
   CASH_ADVANCE_STATUS,
+  CASH_ADVANCE_TYPE,
+  FIELD_OPS_JUSTIFICATION,
+  FIELD_OPS_VEHICLE_TYPE,
+  RAB_CATEGORY,
   ISSUE_STATUS,
   ISSUE_PRIORITY,
   ISSUE_RISK_LEVEL,
@@ -632,6 +785,9 @@ const ENUMS = Object.freeze({
   NOTIFICATION_CATEGORY,
   NOTIFICATION_TYPE,
   NOTIFICATION_EMAIL_STATUS,
+  NOTIFICATION_CHANNEL,
+  NOTIFICATION_CHANNEL_STATUS,
+  NOTIFICATION_CHANNEL_LINK_STATUS,
   AUDIT_ACTION,
   AUDIT_MODULE,
 });

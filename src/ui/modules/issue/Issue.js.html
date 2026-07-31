@@ -106,21 +106,76 @@
 
     // ---------------- reference data ----------------
     function loadRefData() {
-      return Promise.all([
-        rpc('project.list', {}).catch(function () { return { data: [] }; }),
-        rpc('issue.assignableUsers', {}).catch(function () { return { data: [] }; }),
-      ]).then(function (res) {
-        STATE.projects = (res[0] && res[0].data) || [];
-        var users = (res[1] && res[1].data) || [];
-        STATE.users = users.map(function (u) {
-          var suffix = [u.roleCode, u.positionTitle].filter(Boolean).join(' · ');
-          return {
-            id: u.userId,
-            employeeId: u.employeeId,
-            label: u.name + (suffix ? ' — ' + suffix : ''),
-          };
-        }).filter(function (u) { return !!u.id; });
-      });
+      // Assignee dropdown is scoped per project (Phase 3h escalation
+      // ladder — EMPLOYEE can only assign to Supervisor+PM of THIS
+      // project, etc.) so we fetch it lazily via loadAssignees().
+      return rpc('project.list', {}).catch(function () { return { data: [] }; })
+        .then(function (res) {
+          STATE.projects = (res && res.data) || [];
+          STATE.users = [];                 // populated per-project on demand
+          STATE.usersByProject = {};        // cache
+        });
+    }
+
+    var LADDER_DISPLAY = {
+      Supervisor: 'Supervisor',
+      PM: 'Manager On-site',
+      OM: 'Lead Operation Manager',
+      Director: 'Head of Operations',
+    };
+    function _mapAssigneeRows(rows) {
+      return rows.map(function (u) {
+        var rung = u.ladderLevel ? (LADDER_DISPLAY[u.ladderLevel] || u.ladderLevel) : null;
+        var suffix = [u.roleCode, u.positionTitle, rung && ('rung: ' + rung)]
+          .filter(Boolean).join(' · ');
+        return {
+          id: u.userId,
+          employeeId: u.employeeId,
+          label: u.name + (suffix ? ' — ' + suffix : ''),
+          ladderLevel: u.ladderLevel || null,
+        };
+      }).filter(function (u) { return !!u.id; });
+    }
+
+    /**
+     * Fetch (and cache) the assignee directory for a project. Called
+     * whenever a modal that needs an assignee dropdown opens; makes
+     * the ladder-scoped filter honour the modal's project context.
+     */
+    function loadAssignees(projectId) {
+      if (!projectId) {
+        // Wide-scope roles (Admin/Director/Finance) still get the full
+        // directory when projectId is absent; narrow-scope roles get [].
+        return rpc('issue.assignableUsers', {})
+          .then(function (env) { return _mapAssigneeRows((env && env.data) || []); })
+          .catch(function () { return []; });
+      }
+      if (STATE.usersByProject[projectId]) {
+        return Promise.resolve(STATE.usersByProject[projectId]);
+      }
+      return rpc('issue.assignableUsers', { projectId: projectId })
+        .then(function (env) {
+          var mapped = _mapAssigneeRows((env && env.data) || []);
+          STATE.usersByProject[projectId] = mapped;
+          return mapped;
+        })
+        .catch(function () {
+          STATE.usersByProject[projectId] = [];
+          return [];
+        });
+    }
+
+    function _renderAssigneeOptions(selectEl, users, currentValue, includeUnassigned) {
+      var opts = includeUnassigned ? '<option value="">— unassigned —</option>' : '';
+      if (users.length === 0) {
+        opts += '<option value="" disabled>Tidak ada assignee untuk role Anda di project ini</option>';
+      } else {
+        opts += users.map(function (u) {
+          return '<option value="' + ERP.escapeHtml(u.id) + '">' + ERP.escapeHtml(u.label) + '</option>';
+        }).join('');
+      }
+      selectEl.innerHTML = opts;
+      if (currentValue) selectEl.value = currentValue;
     }
 
     function ensureMilestones(projectId) {
@@ -263,13 +318,13 @@
           ERP.escapeHtml((p.projectNumber || '') + ' — ' + (p.name || p.id)) + '</option>';
       }).join('');
       proj.value = record ? record.projectId : (STATE.projects[0] && STATE.projects[0].id) || '';
-      // Assignee.
+      // Assignee — scoped to the ladder rung above the caller for the
+      // CURRENT project. Refreshed whenever the project selector changes.
       var ass = document.getElementById('erp-issue-form-assignee');
-      ass.innerHTML = '<option value="">— unassigned —</option>' +
-        STATE.users.map(function (u) {
-          return '<option value="' + ERP.escapeHtml(u.id) + '">' + ERP.escapeHtml(u.label) + '</option>';
-        }).join('');
-      ass.value = record ? (record.assignedTo || '') : '';
+      ass.innerHTML = '<option value="">Loading…</option>';
+      loadAssignees(proj.value).then(function (users) {
+        _renderAssigneeOptions(ass, users, record ? (record.assignedTo || '') : '', true);
+      });
       // Fields.
       document.getElementById('erp-issue-form-title').value = record ? (record.title || '') : '';
       document.getElementById('erp-issue-form-description').value = record ? (record.description || '') : '';
@@ -296,6 +351,12 @@
             ms.map(function (m) {
               return '<option value="' + ERP.escapeHtml(m.id) + '">' + ERP.escapeHtml(m.name || m.id) + '</option>';
             }).join('');
+        });
+        // Refresh assignee dropdown for the new project's ladder.
+        var assEl = document.getElementById('erp-issue-form-assignee');
+        assEl.innerHTML = '<option value="">Loading…</option>';
+        loadAssignees(proj.value).then(function (users) {
+          _renderAssigneeOptions(assEl, users, '', true);
         });
       };
       document.getElementById('erp-issue-upsert-error').style.display = 'none';
@@ -346,10 +407,10 @@
       STATE.assignModal = modal;
       document.getElementById('erp-issue-assign-id').value = record.id;
       var sel = document.getElementById('erp-issue-assign-user');
-      sel.innerHTML = STATE.users.map(function (u) {
-        return '<option value="' + ERP.escapeHtml(u.id) + '">' + ERP.escapeHtml(u.label) + '</option>';
-      }).join('');
-      sel.value = record.assignedTo || '';
+      sel.innerHTML = '<option value="">Loading…</option>';
+      loadAssignees(record.projectId).then(function (users) {
+        _renderAssigneeOptions(sel, users, record.assignedTo || '', false);
+      });
       document.getElementById('erp-issue-assign-comment').value = '';
       modal.show();
     }
@@ -374,10 +435,14 @@
       STATE.escalateModal = modal;
       document.getElementById('erp-issue-escalate-id').value = record.id;
       var sel = document.getElementById('erp-issue-escalate-user');
-      sel.innerHTML = '<option value="">— none —</option>' +
-        STATE.users.map(function (u) {
-          return '<option value="' + ERP.escapeHtml(u.id) + '">' + ERP.escapeHtml(u.label) + '</option>';
-        }).join('');
+      sel.innerHTML = '<option value="">Loading…</option>';
+      loadAssignees(record.projectId).then(function (users) {
+        _renderAssigneeOptions(sel, users, '', true);
+        // Rewrite the placeholder so "unassigned" reads more naturally in
+        // the escalation context.
+        var first = sel.options[0];
+        if (first && first.value === '') first.textContent = '— none —';
+      });
       document.getElementById('erp-issue-escalate-reason').value = '';
       modal.show();
     }

@@ -37,7 +37,20 @@ const CashAdvanceService = (function () {
 
   // ---- state machine buckets ----
   const SUBMITTABLE = { Draft: true };
-  const IN_CHAIN = { PendingPM: true, PendingFinance: true, PendingDirector: true };
+  // IN_CHAIN gates approve() + reject(). Must include every "Pending*"
+  // status the chain can land on:
+  //   PendingSupervisor  — Phase 3j Field Ops opening step.
+  //   PendingPM          — General CA opening step.
+  //   PendingOM          — Phase 3i co-PM substitution (co-PM projects
+  //                        route the PM approval to OM instead).
+  //   PendingFinance / PendingDirector — Finance & HoO tiers.
+  const IN_CHAIN = {
+    PendingSupervisor: true,
+    PendingPM: true,
+    PendingOM: true,
+    PendingFinance: true,
+    PendingDirector: true,
+  };
   const DISBURSABLE = { Approved: true };
   const EDITABLE = { Draft: true };
   const SETTLEMENT_SUBMITTABLE = { Disbursed: true };
@@ -155,15 +168,26 @@ const CashAdvanceService = (function () {
 
     const chain = ApprovalService.parse(rec.approvalChain);
     const decoratedChain = chain ? ApprovalService.decorate(chain) : null;
+    // Phase 3k — decorate settlement chain for the detail view.
+    const settlementChain = ApprovalService.parse(rec.settlementApprovalChain);
+    const decoratedSettlementChain = settlementChain
+      ? ApprovalService.decorate(settlementChain) : null;
 
-    // Derived overdue flag — computed on read, not stored.
+    // Derived overdue flag — computed on read, not stored. Phase 3k
+    // extends this to include the SLA-based settlementDueDate.
     const now = Date.now();
     const dueTs = rec.expectedSettlementDate ? Date.parse(rec.expectedSettlementDate) : NaN;
-    const isOverdue = !isNaN(dueTs)
-      && (rec.status === CASH_ADVANCE_STATUS.DISBURSED)
-      && dueTs < now;
+    const slaDueTs = rec.settlementDueDate ? Date.parse(rec.settlementDueDate) : NaN;
+    const isOverdue = (
+      (!isNaN(dueTs) && rec.status === CASH_ADVANCE_STATUS.DISBURSED && dueTs < now)
+      || (!isNaN(slaDueTs) && rec.status === CASH_ADVANCE_STATUS.DISBURSED && slaDueTs < now)
+    );
+    const daysToSlaDue = !isNaN(slaDueTs)
+      ? Math.floor((slaDueTs - now) / (24 * 60 * 60 * 1000)) : null;
 
     const out = Object.assign({}, rec, {
+      // Phase 3j — normalise type. Legacy rows have null type → General.
+      type: rec.type || CASH_ADVANCE_TYPE.GENERAL,
       projectName: project ? project.name : null,
       projectNumber: project ? project.projectNumber : null,
       clientId: project ? project.clientId : null,
@@ -180,8 +204,30 @@ const CashAdvanceService = (function () {
       settledByName: settler.name,
       settledByEmail: settler.email,
       chain: decoratedChain,
+      settlementChain: decoratedSettlementChain,
+      settlementDaysToDue: daysToSlaDue,
       isOverdue: isOverdue,
     });
+
+    // Phase 3j — attach RAB line items for FieldOps requests.
+    if (out.type === CASH_ADVANCE_TYPE.FIELD_OPS) {
+      out.lineItems = CashAdvanceLineItemRepository.findByCashAdvance(rec.id).map(function (li) {
+        return {
+          id: li.id,
+          category: li.category,
+          detail: li.detail,
+          amount: Number(li.amount) || 0,
+          sortOrder: Number(li.sortOrder) || 0,
+        };
+      });
+      // Attach Drive URLs for the two field-ops attachment slots.
+      if (rec.gmapScreenshotId) {
+        try { out.gmapScreenshotUrl = DriveHelper.fileUrl(rec.gmapScreenshotId); } catch (_e) {}
+      }
+      if (rec.supportingDocId) {
+        try { out.supportingDocUrl = DriveHelper.fileUrl(rec.supportingDocId); } catch (_e) {}
+      }
+    }
 
     if (opts && opts.includeAttachments) {
       const files = CashAdvanceAttachmentRepository.findByCashAdvance(rec.id);
@@ -264,6 +310,9 @@ const CashAdvanceService = (function () {
     PermissionService.require(ctx, 'cashAdvance', 'read', 'own');
     let rows = CashAdvanceRepository.findAll();
 
+    // Defense-in-depth: scope filter BEFORE payload filters.
+    rows = ScopeService.scopeRows(rows, ctx, 'cashAdvance');
+
     if (payload) {
       if (payload.projectId) {
         rows = rows.filter(function (a) { return a.projectId === payload.projectId; });
@@ -306,10 +355,16 @@ const CashAdvanceService = (function () {
 
     // Sort: chain-active first, then Disbursed/PendingSettlement, then
     // Draft, then terminal (Approved/Rejected/Settled). Newest first.
+    // Phase 3i adds PendingOM (co-PM substitution), Phase 3j adds
+    // PendingSupervisor (Field Ops opening step), Phase 3k adds the
+    // two-step settlement review.
     const bucket = {
-      PendingPM: 0, PendingFinance: 1, PendingDirector: 2,
-      Disbursed: 3, PendingSettlement: 4,
-      Draft: 5, Approved: 6, Rejected: 7, Settled: 8,
+      PendingSupervisor: 0, PendingPM: 1, PendingOM: 2,
+      PendingFinance: 3, PendingDirector: 4,
+      Disbursed: 5,
+      PendingSettlementSupervisor: 6, PendingSettlementOM: 7,
+      PendingSettlement: 8,
+      Draft: 9, Approved: 10, Rejected: 11, Settled: 12,
     };
     rows.sort(function (a, b) {
       const ba = bucket[a.status] != null ? bucket[a.status] : 9;
@@ -326,6 +381,7 @@ const CashAdvanceService = (function () {
     if (!payload || !payload.id) throw ValidationError('id is required.');
     const rec = CashAdvanceRepository.findById(payload.id);
     if (!rec) throw NotFoundError('CashAdvance', payload.id);
+    ScopeService.requireRowVisible(rec, ctx, 'cashAdvance');
     return Response.ok(_expand(rec, { includeAttachments: true, includeLinkedExpense: true }));
   }
 
@@ -410,6 +466,221 @@ const CashAdvanceService = (function () {
         warnings: _softWarnings(record, resolved.detail, resolved.budget, ctx),
       });
     });
+  }
+
+  // -----------------------------------------------------------------
+  // Phase 3j — Field Ops Cash Advance
+  // -----------------------------------------------------------------
+
+  /**
+   * Create or edit a Field Ops cash advance request.
+   *
+   * Unlike the general `upsert`, this one:
+   *   - Does NOT require a budgetDetailId (field visits are often
+   *     ticket-based, not project-budget-based). `projectId` is
+   *     optional; when set, the approval chain resolves Supervisor/PM
+   *     from that project's assignments.
+   *   - Stores 20 extended metadata columns (site info, transport,
+   *     bank account) directly on the CashAdvance row.
+   *   - Persists RAB (Rincian Anggaran) child rows in one lock.
+   *   - Auto-computes `amount` as the sum of active RAB rows.
+   *
+   * Returned record includes `lineItems[]` in the expand.
+   */
+  function upsertFieldOps(payload, ctx) {
+    if (!payload) throw ValidationError('payload is required.');
+
+    return LockHelper.withLock(function () {
+      const isCreate = !payload.id;
+      if (isCreate) {
+        PermissionService.require(ctx, 'cashAdvance', 'create', 'own');
+      } else {
+        PermissionService.require(ctx, 'cashAdvance', 'update', 'own');
+      }
+
+      // Line items must total to > 0.
+      const rawItems = Array.isArray(payload.lineItems) ? payload.lineItems : [];
+      const cleanItems = rawItems
+        .map(function (it) {
+          return {
+            category: String((it && it.category) || '').trim(),
+            detail: String((it && it.detail) || '').trim().substring(0, 500),
+            amount: Math.max(0, Number(it && it.amount) || 0),
+          };
+        })
+        .filter(function (it) { return it.amount > 0; });
+
+      if (cleanItems.length === 0) {
+        throw ValidationError('At least one RAB line item with a positive amount is required.',
+          { lineItems: 'Empty' });
+      }
+      const totalAmount = cleanItems.reduce(function (s, it) { return s + it.amount; }, 0);
+
+      // Mandatory field-ops fields — enforce here rather than push all
+      // rules through the generic CashAdvanceValidator (this sub-type
+      // has a different required-field footprint.)
+      //
+      // projectId + budgetDetailId are BOTH required because a field
+      // visit must charge against a specific MA line so it flows into
+      // the project's realization + outstanding-advance ledger, same
+      // as a General cash advance.
+      const requiredFields = {
+        projectId:      payload.projectId,
+        budgetDetailId: payload.budgetDetailId,
+        ticketRef:      payload.ticketRef,
+        justification:  payload.justification,
+        destination:    payload.destination,
+        picName:        payload.picName,
+        vehicleType:    payload.vehicleType,
+        bankAccountName: payload.bankAccountName,
+        bankName:       payload.bankName,
+        bankAccountNumber: payload.bankAccountNumber,
+      };
+      const missing = {};
+      Object.keys(requiredFields).forEach(function (k) {
+        if (!requiredFields[k] || !String(requiredFields[k]).trim()) missing[k] = 'Required.';
+      });
+      if (Object.keys(missing).length > 0) {
+        throw ValidationError('Missing required Field Ops fields.', missing);
+      }
+
+      // Resolve the MA line and validate it belongs to the selected
+      // project. Sets budgetId + categoryId + maCode so disburse /
+      // settle updates outstandingAdvanceAmount + realizedAmount for
+      // this MA — no code paths outside upsertFieldOps needed.
+      const resolved = _resolveBudgetDetail(payload.projectId, payload.budgetDetailId);
+
+      const patchCore = {
+        type: CASH_ADVANCE_TYPE.FIELD_OPS,
+        projectId: payload.projectId,
+        budgetId: resolved.budget.id,
+        budgetDetailId: resolved.detail.id,
+        categoryId: resolved.detail.categoryId,
+        maCode: resolved.detail.maCode || '',
+        amount: totalAmount,
+        currency: payload.currency || Config.DEFAULT_CURRENCY || 'IDR',
+        purpose: String(payload.purpose || payload.justification || '').substring(0, 500),
+        expectedSettlementDate: payload.expectedSettlementDate || '',
+        notes: payload.notes || '',
+        // Extended metadata
+        unitPengajuId: payload.unitPengajuId || '',
+        // Cost Center on the intake form always maps to the MA's
+        // owning budget category — auto-derived so the two never
+        // diverge. Payload override is ignored on purpose.
+        costCenterId: resolved.detail.categoryId || '',
+        ticketRef: String(payload.ticketRef || '').trim().substring(0, 100),
+        justification: payload.justification || '',
+        clientCid: String(payload.clientCid || '').trim().substring(0, 200),
+        areaRegional: String(payload.areaRegional || '').trim().substring(0, 100),
+        destination: String(payload.destination || '').trim().substring(0, 300),
+        picName: String(payload.picName || '').trim().substring(0, 100),
+        picPhone: String(payload.picPhone || '').trim().substring(0, 30),
+        btsKeyPickup: !!payload.btsKeyPickup,
+        vehicleType: payload.vehicleType || '',
+        distanceKm: Number(payload.distanceKm) || 0,
+        gmapDuration: String(payload.gmapDuration || '').trim().substring(0, 30),
+        driverPhone: String(payload.driverPhone || '').trim().substring(0, 30),
+        gmapScreenshotId: payload.gmapScreenshotId || '',
+        supportingDocId: payload.supportingDocId || '',
+        bankAccountName: String(payload.bankAccountName || '').trim().substring(0, 100),
+        bankName: String(payload.bankName || '').trim().substring(0, 50),
+        bankAccountNumber: String(payload.bankAccountNumber || '').trim().substring(0, 50),
+      };
+
+      let record;
+      if (isCreate) {
+        const advanceNumber = IdGenerator.nextSequential('CASH_ADVANCE', 'CA-{year}-{seq:4}');
+        record = CashAdvanceRepository.insert(Object.assign({}, patchCore, {
+          advanceNumber: advanceNumber,
+          requesterId: ctx.userId,
+          status: CASH_ADVANCE_STATUS.DRAFT,
+          approvalChain: '',
+        }), ctx);
+        // Handle inline uploads (base64) — done here so the fileIds
+        // land on the row we just inserted.
+        const uploadedGmap = _uploadFieldOpsAttachment(record, payload.gmapScreenshotFile, 'gmap');
+        const uploadedSupport = _uploadFieldOpsAttachment(record, payload.supportingDocFile, 'memo');
+        if (uploadedGmap || uploadedSupport) {
+          const uploadPatch = {};
+          if (uploadedGmap) uploadPatch.gmapScreenshotId = uploadedGmap;
+          if (uploadedSupport) uploadPatch.supportingDocId = uploadedSupport;
+          const uploadResult = CashAdvanceRepository.update(record.id, uploadPatch, ctx);
+          record = uploadResult.newRecord;
+        }
+        AuditService.log({
+          action: AUDIT_ACTION.CREATE,
+          module: AUDIT_MODULE.CASH_ADVANCE,
+          entityId: record.id,
+          newValue: record,
+        }, ctx);
+      } else {
+        const existing = CashAdvanceRepository.findById(payload.id);
+        if (!existing) throw NotFoundError('CashAdvance', payload.id);
+        if (!EDITABLE[existing.status]) {
+          throw StateTransitionError(existing.status, 'edit', 'CashAdvance');
+        }
+        if (existing.requesterId !== ctx.userId
+          && !PermissionService.can(ctx, 'cashAdvance', 'update', 'all')) {
+          throw PermissionError('cashAdvance', 'update');
+        }
+        const result = CashAdvanceRepository.update(existing.id, patchCore, ctx);
+        record = result.newRecord;
+        // Optional replacement uploads on edit.
+        const uploadedGmap = _uploadFieldOpsAttachment(record, payload.gmapScreenshotFile, 'gmap');
+        const uploadedSupport = _uploadFieldOpsAttachment(record, payload.supportingDocFile, 'memo');
+        if (uploadedGmap || uploadedSupport) {
+          const uploadPatch = {};
+          if (uploadedGmap) uploadPatch.gmapScreenshotId = uploadedGmap;
+          if (uploadedSupport) uploadPatch.supportingDocId = uploadedSupport;
+          const uploadResult = CashAdvanceRepository.update(record.id, uploadPatch, ctx);
+          record = uploadResult.newRecord;
+        }
+        AuditService.log({
+          action: AUDIT_ACTION.UPDATE,
+          module: AUDIT_MODULE.CASH_ADVANCE,
+          entityId: existing.id,
+          oldValue: existing,
+          newValue: record,
+        }, ctx);
+      }
+
+      // Replace RAB line items with the fresh set (bulk-replace is
+      // simpler than diffing; child rows are Draft-only anyway).
+      CashAdvanceLineItemRepository.replaceAll(record.id, cleanItems, ctx);
+
+      // Surface MA balance / overrun warnings the way General CAs do.
+      const warnings = _softWarnings(record, resolved.detail, resolved.budget, ctx);
+      return Response.ok(_expand(record, { includeAttachments: true }), { warnings: warnings });
+    });
+  }
+
+  /**
+   * Upload a base64-encoded attachment to the Cash Advance folder and
+   * return the Drive fileId. Silently returns null if `file` is falsy
+   * or malformed — the caller decides whether the field is required.
+   *
+   * `tag` is a stem prefix used in the stored filename (gmap/memo).
+   */
+  function _uploadFieldOpsAttachment(record, file, tag) {
+    if (!file || !file.dataBase64 || !file.filename) return null;
+    try {
+      const project = record.projectId ? ProjectRepository.findById(record.projectId) : null;
+      let projectFolder = null;
+      if (project && project.driveFolderId) {
+        try { projectFolder = DriveApp.getFolderById(project.driveFolderId); }
+        catch (_e) { projectFolder = null; }
+      }
+      const folder = DriveHelper.ensureCashAdvanceFolder(projectFolder, record.advanceNumber);
+      const uploaded = DriveHelper.uploadBase64(folder, {
+        filename: (tag || 'file') + '-' + file.filename,
+        mimeType: file.mimeType || 'application/octet-stream',
+        dataBase64: file.dataBase64,
+      });
+      return uploaded.fileId;
+    } catch (e) {
+      console.warn('_uploadFieldOpsAttachment failed (' + tag + '): ' + e.message);
+      return null;
+    }
   }
 
   function submit(payload, ctx) {
@@ -599,12 +870,26 @@ const CashAdvanceService = (function () {
       if (!rec) throw NotFoundError('CashAdvance', payload.id);
       _assertIn(DISBURSABLE, rec.status, 'disburse');
 
+      // Phase 3k — set settlement SLA due date for Field Ops CAs so
+      // the daily reminder sweep can locate stale, unsettled requests.
+      const disbursedAtIso = DateUtil.nowIso();
+      const isFieldOps = rec.type === CASH_ADVANCE_TYPE.FIELD_OPS;
+      const slaDays = Number((Config.APPROVAL || {}).FIELD_OPS_SETTLEMENT_SLA_DAYS) || 10;
+      let settlementDueDate = '';
+      if (isFieldOps) {
+        const due = new Date(disbursedAtIso);
+        due.setDate(due.getDate() + slaDays);
+        settlementDueDate = due.toISOString();
+      }
+
       const result = CashAdvanceRepository.update(rec.id, {
         status: CASH_ADVANCE_STATUS.DISBURSED,
         disbursedBy: ctx.userId,
-        disbursedAt: DateUtil.nowIso(),
+        disbursedAt: disbursedAtIso,
         paymentMethod: payload.paymentMethod,
         paymentReference: payload.paymentReference || '',
+        settlementDueDate: settlementDueDate,
+        settlementRemindersSent: isFieldOps ? '[]' : '',
       }, ctx);
 
       // Reserve the amount against the MA. If this fails, unwind status.
@@ -666,8 +951,19 @@ const CashAdvanceService = (function () {
       if (payload.notes) noteBits.push('[Settlement note] ' + payload.notes);
       const notes = noteBits.join('\n');
 
+      // Phase 3k — Field Ops routes settlement through Supervisor + OM
+      // before Finance. General CA keeps the direct-to-Finance flow.
+      let nextStatus = CASH_ADVANCE_STATUS.PENDING_SETTLEMENT;
+      let settlementChainJson = '';
+      if (rec.type === CASH_ADVANCE_TYPE.FIELD_OPS) {
+        const chain = ApprovalService.buildFieldOpsSettlementChain(rec, ctx.userId);
+        nextStatus = ApprovalService.fieldOpsSettlementStatusFor(chain);
+        settlementChainJson = ApprovalService.serialize(chain);
+      }
+
       const result = CashAdvanceRepository.update(rec.id, {
-        status: CASH_ADVANCE_STATUS.PENDING_SETTLEMENT,
+        status: nextStatus,
+        settlementApprovalChain: settlementChainJson,
         settlementSubmittedAt: DateUtil.nowIso(),
         settlementActualAmount: actual,
         settlementExcessAmount: excess,
@@ -728,6 +1024,18 @@ const CashAdvanceService = (function () {
       const actual = Number(rec.settlementActualAmount) || 0;
       const excess = Number(rec.settlementExcessAmount) || 0;
       const shortAmt = Number(rec.settlementShortAmount) || 0;
+
+      // Phase 3k — for Field Ops CAs with excess, refund receipt must
+      // be logged first (recordExcessRefund) — Finance cannot close
+      // the loop without seeing the money return.
+      if (rec.type === CASH_ADVANCE_TYPE.FIELD_OPS
+        && excess > 0
+        && !(rec.excessRefundReference && String(rec.excessRefundReference).trim())) {
+        throw ValidationError(
+          'Excess refund reference belum dicatat. Panggil cashAdvance.recordExcessRefund dulu.',
+          { excessRefundReference: 'Required before finalize when excess > 0.' }
+        );
+      }
 
       let linkedExpenseId = rec.linkedExpenseId || '';
 
@@ -962,6 +1270,217 @@ const CashAdvanceService = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // Phase 3k — Settlement approval (Supervisor + OM) + refund + reminder
+  // -------------------------------------------------------------------------
+
+  const SETTLEMENT_REVIEWABLE = {
+    PendingSettlementSupervisor: true,
+    PendingSettlementOM: true,
+  };
+
+  function _requireSettlementActor(ctx, chain) {
+    if (!ApprovalService.canActOnCurrent(chain, ctx)) {
+      throw PermissionError('cashAdvance', 'approveSettlement');
+    }
+  }
+
+  /**
+   * Supervisor / OM approves the evidence packet on a FieldOps CA that
+   * has been submit-settled. Advances the chain; when both steps
+   * approve, status flips to PendingSettlement (Finance's inbox).
+   */
+  function approveSettlement(payload, ctx) {
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    return LockHelper.withLock(function () {
+      const rec = CashAdvanceRepository.findById(payload.id);
+      if (!rec) throw NotFoundError('CashAdvance', payload.id);
+      _assertIn(SETTLEMENT_REVIEWABLE, rec.status, 'approveSettlement');
+      const chain = ApprovalService.parse(rec.settlementApprovalChain);
+      if (!chain) throw ValidationError('Settlement approval chain missing.');
+      _requireSettlementActor(ctx, chain);
+
+      const advanced = ApprovalService.advanceOnApprove(chain, ctx.userId, payload.comment || '');
+      const nextStatus = ApprovalService.fieldOpsSettlementStatusFor(advanced);
+
+      const result = CashAdvanceRepository.update(rec.id, {
+        status: nextStatus,
+        settlementApprovalChain: ApprovalService.serialize(advanced),
+      }, ctx);
+
+      AuditService.log({
+        action: AUDIT_ACTION.APPROVE_SETTLEMENT,
+        module: AUDIT_MODULE.CASH_ADVANCE,
+        entityId: rec.id,
+        oldValue: rec,
+        newValue: result.newRecord,
+      }, ctx);
+
+      try {
+        NotificationService.emitCashAdvanceSettlementDecision(result.newRecord, {
+          decision: 'approved', chain: advanced, actorId: ctx.userId,
+        }, ctx);
+      } catch (_e) { /* best-effort */ }
+
+      return Response.ok(_expand(result.newRecord, {
+        includeAttachments: true, includeLinkedExpense: true,
+      }));
+    });
+  }
+
+  /**
+   * Supervisor / OM rejects the evidence — sends the CA back to
+   * Disbursed so the employee can re-upload receipts / correct the
+   * actualAmount and re-submit.
+   */
+  function rejectSettlement(payload, ctx) {
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    if (!payload.reason || !String(payload.reason).trim()) {
+      throw ValidationError('A reason is required to reject a settlement.', { reason: 'Required.' });
+    }
+    return LockHelper.withLock(function () {
+      const rec = CashAdvanceRepository.findById(payload.id);
+      if (!rec) throw NotFoundError('CashAdvance', payload.id);
+      _assertIn(SETTLEMENT_REVIEWABLE, rec.status, 'rejectSettlement');
+      const chain = ApprovalService.parse(rec.settlementApprovalChain);
+      if (!chain) throw ValidationError('Settlement approval chain missing.');
+      _requireSettlementActor(ctx, chain);
+
+      const result = CashAdvanceRepository.update(rec.id, {
+        status: CASH_ADVANCE_STATUS.DISBURSED,
+        settlementApprovalChain: '',
+        settlementSubmittedAt: '',
+        // Keep the actual/excess/short amounts so the employee can see
+        // what they entered on the previous attempt; they get
+        // overwritten on the next submitSettlement.
+        notes: (rec.notes || '') + '\n[Settlement rejected by ' + ctx.userId + '] ' + String(payload.reason).trim(),
+      }, ctx);
+
+      AuditService.log({
+        action: AUDIT_ACTION.REJECT_SETTLEMENT,
+        module: AUDIT_MODULE.CASH_ADVANCE,
+        entityId: rec.id,
+        oldValue: rec,
+        newValue: result.newRecord,
+      }, ctx);
+
+      try {
+        NotificationService.emitCashAdvanceSettlementDecision(result.newRecord, {
+          decision: 'rejected', reason: String(payload.reason).trim(), actorId: ctx.userId,
+        }, ctx);
+      } catch (_e) { /* best-effort */ }
+
+      return Response.ok(_expand(result.newRecord, { includeAttachments: true }));
+    });
+  }
+
+  /**
+   * Finance logs the incoming refund from the employee (bank ref +
+   * date). This is the pre-condition before `finalizeSettlement` can
+   * close a CA that has excess > 0 — otherwise Finance would close
+   * the loop without seeing the money come back.
+   */
+  function recordExcessRefund(payload, ctx) {
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    const ref = String(payload.reference || '').trim();
+    if (!ref) throw ValidationError('reference is required.', { reference: 'Required.' });
+    if (!PermissionService.can(ctx, 'cashAdvance', 'refund.record', 'all')) {
+      throw PermissionError('cashAdvance', 'refund.record');
+    }
+    return LockHelper.withLock(function () {
+      const rec = CashAdvanceRepository.findById(payload.id);
+      if (!rec) throw NotFoundError('CashAdvance', payload.id);
+      const excess = Number(rec.settlementExcessAmount) || 0;
+      if (excess <= 0) {
+        throw ValidationError('This settlement has no excess to refund.');
+      }
+      const result = CashAdvanceRepository.update(rec.id, {
+        excessRefundReference: ref.substring(0, 200),
+        excessRefundedAt: DateUtil.nowIso(),
+        excessRefundedBy: ctx.userId,
+      }, ctx);
+      AuditService.log({
+        action: AUDIT_ACTION.RECORD_REFUND,
+        module: AUDIT_MODULE.CASH_ADVANCE,
+        entityId: rec.id,
+        oldValue: rec,
+        newValue: result.newRecord,
+      }, ctx);
+      return Response.ok(_expand(result.newRecord, { includeAttachments: true }));
+    });
+  }
+
+  /**
+   * Scheduled worker — sweeps all Disbursed FieldOps CAs and sends
+   * SLA reminders at the offsets configured in
+   * Config.APPROVAL.FIELD_OPS_SETTLEMENT_REMINDERS
+   * (defaults [-3, 0, 1, 3, 7] where negatives are pre-due warnings
+   * and positives are overdue nags).
+   *
+   * Idempotent — the array `settlementRemindersSent` on the CA row
+   * tracks which offsets have already been dispatched, so re-running
+   * the sweep on the same day is a no-op.
+   *
+   * Returns {scanned, reminded, errors} for logging.
+   */
+  function runSettlementReminderSweep() {
+    const offsets = (Config.APPROVAL && Config.APPROVAL.FIELD_OPS_SETTLEMENT_REMINDERS)
+      || [-3, 0, 1, 3, 7];
+    const scanned = { total: 0, reminded: 0, errors: [] };
+    const nowMs = Date.now();
+    const rows = CashAdvanceRepository.findAll({ includeDeleted: false });
+    rows.forEach(function (rec) {
+      try {
+        if (!rec || rec.type !== CASH_ADVANCE_TYPE.FIELD_OPS) return;
+        if (rec.status !== CASH_ADVANCE_STATUS.DISBURSED) return;
+        if (!rec.settlementDueDate) return;
+        scanned.total++;
+
+        const dueMs = Date.parse(rec.settlementDueDate);
+        if (isNaN(dueMs)) return;
+        const daysFromDue = Math.floor((nowMs - dueMs) / (24 * 60 * 60 * 1000));
+
+        // Find the highest offset ≤ daysFromDue that has NOT been sent.
+        const sent = _parseRemindersSent(rec.settlementRemindersSent);
+        let dispatchOffset = null;
+        offsets.slice().sort(function (a, b) { return a - b; }).forEach(function (off) {
+          if (daysFromDue >= off && sent.indexOf(off) === -1) dispatchOffset = off;
+        });
+        if (dispatchOffset === null) return;
+
+        NotificationService.emitCashAdvanceSettlementReminder(rec, {
+          daysFromDue: daysFromDue, offset: dispatchOffset,
+        }, { userId: 'system' });
+
+        sent.push(dispatchOffset);
+        CashAdvanceRepository.update(rec.id, {
+          settlementRemindersSent: JSON.stringify(sent),
+        }, { userId: 'system' });
+
+        AuditService.log({
+          action: AUDIT_ACTION.REMIND,
+          module: AUDIT_MODULE.CASH_ADVANCE,
+          entityId: rec.id,
+          newValue: { offset: dispatchOffset, daysFromDue: daysFromDue },
+        }, { userId: 'system' });
+
+        scanned.reminded++;
+      } catch (e) {
+        scanned.errors.push({ id: rec && rec.id, error: String(e && e.message ? e.message : e) });
+      }
+    });
+    console.log('runSettlementReminderSweep: ' + JSON.stringify(scanned));
+    return scanned;
+  }
+
+  function _parseRemindersSent(json) {
+    if (!json) return [];
+    try {
+      const arr = JSON.parse(String(json));
+      return Array.isArray(arr) ? arr.map(Number) : [];
+    } catch (_e) { return []; }
+  }
+
+  // -------------------------------------------------------------------------
   // Utilities used by DashboardService / ReminderService
   // -------------------------------------------------------------------------
 
@@ -975,6 +1494,7 @@ const CashAdvanceService = (function () {
     list: list,
     get: get,
     upsert: upsert,
+    upsertFieldOps: upsertFieldOps,
     submit: submit,
     approve: approve,
     reject: reject,
@@ -983,6 +1503,10 @@ const CashAdvanceService = (function () {
     attachReceipt: attachReceipt,
     removeAttachment: removeAttachment,
     submitSettlement: submitSettlement,
+    approveSettlement: approveSettlement,
+    rejectSettlement: rejectSettlement,
+    recordExcessRefund: recordExcessRefund,
+    runSettlementReminderSweep: runSettlementReminderSweep,
     finalizeSettlement: finalizeSettlement,
     remove: remove,
     listOutstanding: listOutstanding,

@@ -73,7 +73,12 @@
       aria-expanded="false"
     >
       <span class="material-icons">account_circle</span>
-      <span id="erp-user-email" class="d-none d-sm-inline text-muted small">…</span>
+      <span id="erp-user-chip" class="d-none d-sm-inline-flex align-items-center gap-2">
+        <span id="erp-user-name" class="small fw-semibold text-body">…</span>
+        <span id="erp-user-role-badge" class="badge rounded-pill text-bg-secondary" style="font-size:0.68rem;">…</span>
+      </span>
+      <!-- Kept for backward compatibility with older Preferences code paths. -->
+      <span id="erp-user-email" class="d-none"></span>
     </button>
     <ul class="dropdown-menu dropdown-menu-end">
       <li>

@@ -32,11 +32,15 @@
 
     var STATUS_BADGES = {
       Draft: 'secondary',
+      PendingSupervisor: 'info',
       PendingPM: 'info',
+      PendingOM: 'info',
       PendingFinance: 'info',
       PendingDirector: 'info',
       Approved: 'success',
       Disbursed: 'warning',
+      PendingSettlementSupervisor: 'warning',
+      PendingSettlementOM: 'warning',
       PendingSettlement: 'info',
       Settled: 'primary',
       Rejected: 'danger',
@@ -44,17 +48,21 @@
 
     var STATUS_LABELS = {
       Draft: 'Draft',
-      PendingPM: 'Pending PM',
+      PendingSupervisor: 'Pending Supervisor',
+      PendingPM: 'Pending Manager On-site',
+      PendingOM: 'Pending Lead Operation Manager',
       PendingFinance: 'Pending Finance',
-      PendingDirector: 'Pending Director',
+      PendingDirector: 'Pending Head of Operations',
       Approved: 'Approved',
       Disbursed: 'Disbursed',
-      PendingSettlement: 'Pending Settlement',
+      PendingSettlementSupervisor: 'Settlement — Supervisor Review',
+      PendingSettlementOM: 'Settlement — OM Review',
+      PendingSettlement: 'Pending Settlement (Finance)',
       Settled: 'Settled',
       Rejected: 'Rejected',
     };
 
-    var STEP_LABEL = { PM: 'Project Manager', FINANCE: 'Finance', DIRECTOR: 'Director' };
+    var STEP_LABEL = { SUPERVISOR: 'Supervisor', PM: 'Manager On-site', FINANCE: 'Finance', DIRECTOR: 'Head of Operations', OM: 'Lead Operation Manager' };
     var STEP_ICON = {
       approved: { icon: 'check_circle', cls: 'text-success' },
       rejected: { icon: 'cancel', cls: 'text-danger' },
@@ -397,7 +405,13 @@
         settleTxt = 'Actual: ' + fmtCurrency(rec.settlementActualAmount || 0);
         if (num(rec.settlementExcessAmount) > 0) settleTxt += ' · Excess to return: ' + fmtCurrency(rec.settlementExcessAmount);
         if (num(rec.settlementShortAmount) > 0) settleTxt += ' · Overspend: ' + fmtCurrency(rec.settlementShortAmount);
+        if (rec.excessRefundReference) settleTxt += ' · Refund ref: ' + rec.excessRefundReference +
+          (rec.excessRefundedAt ? ' (' + rec.excessRefundedAt.substring(0, 10) + ')' : '');
         if (rec.settledByName) settleTxt += ' · Finalised by ' + rec.settledByName + ' on ' + (rec.settledAt || '').substring(0, 10);
+      } else if (rec.settlementDueDate && rec.status === 'Disbursed') {
+        var d = rec.settlementDaysToDue;
+        var dueTxt = d == null ? '' : (d < 0 ? (' — OVERDUE by ' + Math.abs(d) + ' day(s)') : (' — ' + d + ' day(s) remaining'));
+        settleTxt = 'Settlement due: ' + rec.settlementDueDate.substring(0, 10) + dueTxt;
       }
       document.getElementById('erp-ca-detail-settlement').textContent = settleTxt;
       var linkedEl = document.getElementById('erp-ca-detail-linked');
@@ -519,7 +533,7 @@
           if (confirm('Delete this draft advance?')) doAction('cashAdvance.delete', { id: rec.id }, 'Deleted', '#/cash-advances');
         });
       }
-      if ((status === 'PendingPM' || status === 'PendingFinance' || status === 'PendingDirector')) {
+      if ((status === 'PendingSupervisor' || status === 'PendingPM' || status === 'PendingOM' || status === 'PendingFinance' || status === 'PendingDirector')) {
         btn('btn-success', 'check', 'Approve', function () { doAction('cashAdvance.approve', { id: rec.id }, 'Approved'); });
         btn('btn-outline-danger', 'cancel', 'Reject', function () { openRejectModal(rec); });
       }
@@ -529,8 +543,30 @@
       if (status === 'Disbursed' && isOwner) {
         btn('btn-primary', 'fact_check', 'Submit settlement', function () { openSettleModal(rec); });
       }
+      // Phase 3k — Supervisor/OM review buttons for Field Ops settlement.
+      if (status === 'PendingSettlementSupervisor' || status === 'PendingSettlementOM') {
+        btn('btn-success', 'check', 'Approve settlement', function () {
+          doAction('cashAdvance.approveSettlement', { id: rec.id }, 'Settlement approved');
+        });
+        btn('btn-outline-danger', 'cancel', 'Reject settlement', function () {
+          var reason = prompt('Reason for rejection (dikirim ke employee):');
+          if (!reason || !reason.trim()) return;
+          doAction('cashAdvance.rejectSettlement', { id: rec.id, reason: reason.trim() }, 'Settlement rejected');
+        });
+      }
       if (status === 'PendingSettlement') {
-        btn('btn-success', 'verified', 'Finalize settlement', function () { openFinalizeModal(rec); });
+        // Phase 3k — if excess > 0 and refund not yet recorded, offer
+        // "Record refund" first; otherwise show Finalize.
+        var excess = Number(rec.settlementExcessAmount) || 0;
+        if (excess > 0 && !rec.excessRefundReference) {
+          btn('btn-warning', 'account_balance', 'Record excess refund', function () {
+            var ref = prompt('Bank transfer reference / receipt id (bukti setor balik):');
+            if (!ref || !ref.trim()) return;
+            doAction('cashAdvance.recordExcessRefund', { id: rec.id, reference: ref.trim() }, 'Refund recorded');
+          });
+        } else {
+          btn('btn-success', 'verified', 'Finalize settlement', function () { openFinalizeModal(rec); });
+        }
       }
       if (status === 'Rejected' && isOwner) {
         btn('btn-outline-primary', 'restart_alt', 'Revise & reopen', function () { doAction('cashAdvance.revise', { id: rec.id }, 'Reopened as draft'); });

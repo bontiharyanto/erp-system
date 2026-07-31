@@ -740,15 +740,103 @@ Retention: kept indefinitely (external-tenant compliance).
 | id | string | PK, `NTF_*` |
 | userId | string | FK → Users.id (recipient) |
 | category | enum | Assignment, Approval, Milestone, Budget, CashAdvance, Issue, PettyCash, BudgetRequest, Timesheet, System |
+| type | enum | Fine-grained subtype — see `NOTIFICATION_TYPE` |
 | title | string | |
 | body | text | |
 | link | string | in-app deep link |
+| relatedType | string | e.g. `expense`, `budget`, `milestone` |
+| relatedId | string | FK to the related entity (soft — not enforced) |
 | isRead | boolean | default false |
 | readAt | datetime | |
-| emailSent | boolean | |
-| createdAt | datetime | |
+| emailStatus | enum | `''` / `pending` / `sent` / `failed` — Phase 1f-β2 |
+| emailAttempts | int | Delivery attempts (worker increments) |
+| emailSentAt | datetime | |
+| emailError | string | Last error message (≤ 250 chars) |
+| telegramStatus | enum | `''` / `pending` / `sent` / `failed` — Phase 3g |
+| telegramAttempts | int | Delivery attempts (worker increments) |
+| telegramSentAt | datetime | |
+| telegramError | string | Last error message (≤ 250 chars) |
+| chatStatus | enum | `''` / `pending` / `sent` / `failed` — Phase 3g |
+| chatAttempts | int | Delivery attempts (worker increments) |
+| chatSentAt | datetime | |
+| chatError | string | Last error message (≤ 250 chars) |
+| createdAt / createdBy / updatedAt / updatedBy / isDeleted | (audit columns) | |
 
 Retention: auto-purge > 90 hari (Phase 2 job).
+
+Delivery contract: `<channel>Status='pending'` is set at emit time by
+`NotificationService._emitToMany` when the user has opted in AND has
+an ACTIVE binding for that channel. Blank status = "not queued for
+this channel — never touched by the worker". Once a worker sends the
+message it flips to `sent` and stamps `<channel>SentAt`; on terminal
+failure it flips to `failed`. Retryable failures leave `pending` in
+place for the next sweep until `<channel>Attempts >= MAX_ATTEMPTS`.
+
+#### 3.4.18a `UserPreferences`
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `PRF_*` |
+| userId | string | FK → Users.id |
+| category | enum | `NOTIFICATION_CATEGORY` |
+| inAppEnabled | boolean | Show in Bell dropdown (default varies by category) |
+| emailEnabled | boolean | Queue for email worker (default varies) |
+| telegramEnabled | boolean | Queue for Telegram worker (default varies) — Phase 3g |
+| chatEnabled | boolean | Queue for Chat worker (default false) — Phase 3g |
+| createdAt / createdBy / updatedAt / updatedBy / isDeleted | (audit columns) | |
+
+Single row per `(userId, category)`. Missing rows fall back to the
+hard-coded defaults in `UserPreferencesService`. Rendering the
+Preferences UI joins with `UserNotificationChannels` — the Telegram
+and Chat toggle columns only appear when the corresponding feature
+flag is on AND the user has an ACTIVE binding.
+
+#### 3.4.18b `UserNotificationChannels` (Phase 3g)
+
+Per-user bindings between an ERP user and an external delivery
+channel (Telegram / Google Chat). Kept in its own table so an admin
+can trivially audit external identifiers without walking the whole
+`Notifications` sheet.
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `NCH_*` |
+| userId | string | FK → Users.id |
+| channel | enum | `NOTIFICATION_CHANNEL` (`telegram` / `chat`) |
+| identifier | string | Telegram: numeric chat id (as string) — Chat: full webhook URL |
+| displayName | string | Free-form label ("@handle", "Personal notif") |
+| verificationCode | string | 6-digit code for Telegram `/link` flow — cleared on Active |
+| verificationExpiresAt | datetime | Code TTL — default 15 min from issue |
+| status | enum | `NOTIFICATION_CHANNEL_LINK_STATUS` (`Pending` / `Active` / `Disabled`) |
+| verifiedAt | datetime | When `/link` succeeded (Telegram) or first successful send (Chat) |
+| lastSendAt | datetime | For observability |
+| lastError | string | Last send failure (short) |
+| createdAt / createdBy / updatedAt / updatedBy / isDeleted | (audit columns) | |
+
+Invariants:
+- One row per `(userId, channel)`. `UserNotificationChannelRepository.upsert`
+  enforces this at write time.
+- `status = Active` is the only state that `NotificationService._emitToMany`
+  fans out to. `Pending` (unresolved link code / not-yet-tested webhook)
+  and `Disabled` (unlinked) are ignored.
+- Telegram bindings can be disabled from inside the chat itself
+  (user sends `/unlink`), from the Preferences page, or by admin
+  directly editing the sheet — all three flip `status = Disabled` and
+  a courtesy notice is best-effort sent to the chat.
+- Chat bindings hold the webhook URL as the sole credential — anyone
+  with the URL can post to the space. Rotating the webhook (delete +
+  re-add on Google side, re-paste URL) is the mitigation.
+- Rows are never hard-deleted — soft-delete (`isDeleted=true`) is
+  used so audit chain survives (LINK / UNLINK / SEND events reference
+  the same `entityId`).
+
+Retention: kept indefinitely (audit-relevant).
+
+**Related enums**: `NOTIFICATION_CHANNEL`, `NOTIFICATION_CHANNEL_STATUS`,
+`NOTIFICATION_CHANNEL_LINK_STATUS`. **Related Config**:
+`Config.NOTIFICATION_CHANNELS` block (see §12.11.g).
+**Feature flags**: `Config.FEATURES.TELEGRAM`, `Config.FEATURES.GOOGLE_CHAT`.
+**Secrets (ScriptProperties)**: `TELEGRAM_BOT_TOKEN`,
+`TELEGRAM_LAST_UPDATE_ID`.
 
 #### 3.4.19 `AuditLogs` (append-only)
 | Column | Type | Constraint |

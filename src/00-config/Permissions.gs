@@ -9,7 +9,8 @@
  *
  * Actions:
  *   read | create | update | delete | submit | approve | reject | revise |
- *   approve.pm | approve.finance | approve.director | markPaid | cancel |
+ *   approve.pm | approve.om | approve.finance | approve.director | markPaid | cancel |
+ *   handover (project) |
  *   export | history.read | employee | client | project | budget |
  *   expense | pettyCash (import.<resource>) |
  *   sync | configure (calendar.<action>) |
@@ -36,6 +37,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'project', action: 'read', scope: 'all' },
     { resource: 'project', action: 'create', scope: 'all' },
     { resource: 'project', action: 'update', scope: 'all' },
+    { resource: 'project', action: 'handover', scope: 'all' },
     { resource: 'milestone', action: 'read', scope: 'all' },
     { resource: 'assignment', action: 'read', scope: 'all' },
     { resource: 'budget', action: 'read', scope: 'all' },
@@ -45,6 +47,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'budgetRequest', action: 'read', scope: 'all' },
     { resource: 'budgetRequest', action: 'approve', scope: 'all' },
     { resource: 'budgetRequest', action: 'approve.pm', scope: 'all' },
+    { resource: 'budgetRequest', action: 'approve.om', scope: 'all' },
     { resource: 'budgetRequest', action: 'approve.finance', scope: 'all' },
     { resource: 'budgetRequest', action: 'approve.director', scope: 'all' },
     { resource: 'expense', action: 'read', scope: 'all' },
@@ -55,13 +58,20 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'expense', action: 'approve.finance', scope: 'all' },
     { resource: 'expense', action: 'approve.director', scope: 'all' },
     { resource: 'expense', action: 'approve.pm', scope: 'all' },
+    { resource: 'expense', action: 'approve.om', scope: 'all' },
     { resource: 'expense', action: 'markPaid', scope: 'all' },
     { resource: 'cashAdvance', action: 'read', scope: 'all' },
     { resource: 'cashAdvance', action: 'create', scope: 'all' },
     { resource: 'cashAdvance', action: 'approve', scope: 'all' },
+    { resource: 'cashAdvance', action: 'approve.supervisor', scope: 'all' },
     { resource: 'cashAdvance', action: 'approve.pm', scope: 'all' },
+    { resource: 'cashAdvance', action: 'approve.om', scope: 'all' },
     { resource: 'cashAdvance', action: 'approve.finance', scope: 'all' },
     { resource: 'cashAdvance', action: 'approve.director', scope: 'all' },
+    // Phase 3k — Field Ops settlement review.
+    { resource: 'cashAdvance', action: 'approve.settlementSupervisor', scope: 'all' },
+    { resource: 'cashAdvance', action: 'approve.settlementOm', scope: 'all' },
+    { resource: 'cashAdvance', action: 'refund.record', scope: 'all' },
     { resource: 'issue', action: 'read', scope: 'all' },
     { resource: 'issue', action: 'create', scope: 'all' },
     { resource: 'issue', action: 'update', scope: 'all' },
@@ -114,6 +124,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'cashAdvance', action: 'approve.finance', scope: 'all' },
     { resource: 'cashAdvance', action: 'disburse', scope: 'all' },
     { resource: 'cashAdvance', action: 'settlement.finalize', scope: 'all' },
+    { resource: 'cashAdvance', action: 'refund.record', scope: 'all' },
     { resource: 'issue', action: 'read', scope: 'all' },
     { resource: 'issue', action: 'create', scope: 'all' },
     { resource: 'pettyCash', action: 'read', scope: 'all' },
@@ -218,6 +229,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'project', action: 'read', scope: 'all' },
     { resource: 'project', action: 'create', scope: 'all' },
     { resource: 'project', action: 'update', scope: 'all' },
+    { resource: 'project', action: 'handover', scope: 'all' },
     { resource: 'milestone', action: 'read', scope: 'all' },
     { resource: 'milestone', action: 'create', scope: 'all' },
     { resource: 'milestone', action: 'update', scope: 'all' },
@@ -227,14 +239,18 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'assignment', action: 'cancel', scope: 'all' },
     { resource: 'budget', action: 'read', scope: 'all' },
     { resource: 'budgetRequest', action: 'read', scope: 'all' },
+    { resource: 'budgetRequest', action: 'approve.om', scope: 'own' },
     { resource: 'expense', action: 'read', scope: 'all' },
     { resource: 'expense', action: 'create', scope: 'all' },
     { resource: 'expense', action: 'update', scope: 'all' },
     { resource: 'expense', action: 'delete', scope: 'own' },
+    { resource: 'expense', action: 'approve.om', scope: 'own' },
     { resource: 'cashAdvance', action: 'read', scope: 'all' },
     { resource: 'cashAdvance', action: 'create', scope: 'all' },
     { resource: 'cashAdvance', action: 'update', scope: 'all' },
     { resource: 'cashAdvance', action: 'delete', scope: 'own' },
+    { resource: 'cashAdvance', action: 'approve.om', scope: 'own' },
+    { resource: 'cashAdvance', action: 'approve.settlementOm', scope: 'own' },
     { resource: 'issue', action: 'read', scope: 'all' },
     { resource: 'issue', action: 'create', scope: 'all' },
     { resource: 'issue', action: 'update', scope: 'all' },
@@ -283,10 +299,12 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'expense', action: 'update', scope: 'own' },
     { resource: 'expense', action: 'delete', scope: 'own' },
     { resource: 'expense', action: 'read', scope: 'own' },
-    { resource: 'cashAdvance', action: 'read', scope: 'own' },
+    { resource: 'cashAdvance', action: 'read', scope: 'team' },
     { resource: 'cashAdvance', action: 'create', scope: 'own' },
     { resource: 'cashAdvance', action: 'update', scope: 'own' },
     { resource: 'cashAdvance', action: 'delete', scope: 'own' },
+    { resource: 'cashAdvance', action: 'approve.supervisor', scope: 'own' },
+    { resource: 'cashAdvance', action: 'approve.settlementSupervisor', scope: 'own' },
     { resource: 'issue', action: 'read', scope: 'team' },
     { resource: 'issue', action: 'create', scope: 'own' },
     { resource: 'issue', action: 'update', scope: 'own' },
@@ -309,40 +327,56 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'timesheet', action: 'submit', scope: 'own' },
   ],
 
+  // EMPLOYEE — narrowest role. Represents an assigned resource on a
+  // project, NOT a self-service submitter. Their surface is limited to:
+  //
+  //   1. Own profile + own assignments + own project(s) + milestones
+  //      on those projects (all read-only)
+  //   2. Issues they report/participate in
+  //   3. Their own timesheet (submit weekly)
+  //   4. Bell notifications + Preferences
+  //
+  // Deliberately DENIED (by absence of any grant):
+  //   - expense / cashAdvance / pettyCash — submissions go through
+  //     Supervisor or PM on the employee's behalf. Reimbursement policy
+  //     is centralised, not per-user.
+  //   - report / import.history.read — Employee has no report / import
+  //     surface in the UI; carrying the grant confused the sidebar
+  //     visibility contract and gave nothing back.
+  //   - calendar — read via project detail; no separate Calendar module
+  //     for Employee.
+  //
+  // Change any of these? Edit the matrix, `clasp push`, then run
+  // `seedPermissions()` from the Apps Script editor. Existing signed-in
+  // users must sign out + sign back in to pick up the new permission
+  // list (it's cached in their session at login time).
   EMPLOYEE: [
     { resource: 'dashboard', action: 'read', scope: 'own' },
     { resource: 'employee', action: 'read', scope: 'own' },
     { resource: 'project', action: 'read', scope: 'own' },
     { resource: 'milestone', action: 'read', scope: 'own' },
     { resource: 'assignment', action: 'read', scope: 'own' },
-    { resource: 'expense', action: 'create', scope: 'own' },
-    { resource: 'expense', action: 'update', scope: 'own' },
-    { resource: 'expense', action: 'delete', scope: 'own' },
-    { resource: 'expense', action: 'read', scope: 'own' },
-    { resource: 'cashAdvance', action: 'read', scope: 'own' },
-    { resource: 'cashAdvance', action: 'create', scope: 'own' },
-    { resource: 'cashAdvance', action: 'update', scope: 'own' },
-    { resource: 'cashAdvance', action: 'delete', scope: 'own' },
     { resource: 'issue', action: 'read', scope: 'own' },
     { resource: 'issue', action: 'create', scope: 'own' },
     { resource: 'issue', action: 'update', scope: 'own' },
     { resource: 'issue', action: 'resolve', scope: 'own' },
     { resource: 'issue', action: 'close', scope: 'own' },
-    { resource: 'pettyCash', action: 'read', scope: 'own' },
-    { resource: 'pettyCash', action: 'create', scope: 'own' },
     { resource: 'notification', action: 'read', scope: 'own' },
-    { resource: 'report', action: 'read', scope: 'own' },
-    { resource: 'report', action: 'export', scope: 'own' },
     { resource: 'savedFilter', action: 'read', scope: 'own' },
     { resource: 'savedFilter', action: 'create', scope: 'own' },
     { resource: 'savedFilter', action: 'update', scope: 'own' },
     { resource: 'savedFilter', action: 'delete', scope: 'own' },
-    { resource: 'import', action: 'history.read', scope: 'own' },
-    { resource: 'calendar', action: 'read', scope: 'own' },
     { resource: 'timesheet', action: 'read', scope: 'own' },
     { resource: 'timesheet', action: 'create', scope: 'own' },
     { resource: 'timesheet', action: 'update', scope: 'own' },
     { resource: 'timesheet', action: 'submit', scope: 'own' },
+    // Phase 3j — Field Ops Cash Advance. Field engineers / juniors
+    // submit their own visit request; scoped to their own requests
+    // only (they see their submissions in a filtered list, not
+    // everyone else's). Approval routes through Supervisor upward.
+    { resource: 'cashAdvance', action: 'read', scope: 'own' },
+    { resource: 'cashAdvance', action: 'create', scope: 'own' },
+    { resource: 'cashAdvance', action: 'update', scope: 'own' },
   ],
 
   // Phase 3c-α — Client Portal role.

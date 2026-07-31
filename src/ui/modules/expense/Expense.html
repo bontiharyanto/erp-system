@@ -16,7 +16,7 @@
   <div class="d-flex align-items-center justify-content-between mb-3">
     <div>
       <h4 class="mb-1">Expenses</h4>
-      <p class="text-muted small mb-0">Draft &rarr; PM &rarr; Finance &rarr; Director &rarr; Paid, gated by amount. Paid expenses drawdown the MA line automatically.</p>
+      <p class="text-muted small mb-0">Draft &rarr; Manager On-site &rarr; Finance &rarr; Head of Operations &rarr; Paid, gated by amount. Paid expenses drawdown the MA line automatically.</p>
     </div>
     <div class="d-flex gap-2">
       <a class="btn btn-outline-secondary" id="erp-exp-export-link" href="#/reports/ExpenseRegister" hidden>
@@ -44,9 +44,10 @@
           <select class="form-select form-select-sm" id="erp-exp-filter-status">
             <option value="">All statuses</option>
             <option value="Draft">Draft</option>
-            <option value="PendingPM">Pending PM</option>
+            <option value="PendingPM">Pending Manager On-site</option>
+            <option value="PendingOM">Pending Lead Operation Manager</option>
             <option value="PendingFinance">Pending Finance</option>
-            <option value="PendingDirector">Pending Director</option>
+            <option value="PendingDirector">Pending Head of Operations</option>
             <option value="Submitted">Submitted (legacy)</option>
             <option value="Approved">Approved</option>
             <option value="Rejected">Rejected</option>

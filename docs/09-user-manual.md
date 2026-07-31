@@ -82,10 +82,66 @@ system healthy.
    link it to the employee, assign a **role**, and set a **temporary
    password** — the user changes it on first login.
 
-### 2.2 Master data (Settings)
+### 2.2 Users (Settings → Users)
 
-Under **Settings** you'll find three lists you should curate before
-onboarding real projects:
+Sidebar → **Settings → Users** (Admin-only tab). All day-to-day login
+account management happens here — no more editing the `Users` sheet by
+hand.
+
+**What you can do from the row:**
+
+| Action | Icon | What it does |
+|---|:---:|---|
+| Change role | `▾ dropdown` | Swap role code. Auto-invalidates the target's live sessions so the new permission surface takes effect on their next request. |
+| Send password reset | 🔒↻ | Emails them a fresh 30-min reset link. If the mail queue fails, the token is still generated — check Audit log for `PASSWORD_RESET`. |
+| Unlock | 🔓 | Resets `failedLoginCount` to 0 and flips `Locked → Active`. Shown only for locked accounts or accounts with a non-zero counter. |
+| Deactivate | 🚫 | Flips to `Inactive`. Signs the target out immediately and blocks all future logins until you reactivate. |
+| Reactivate | 👤 | The reverse. Also clears any stale lockout counter. |
+
+**Safe-guards** (backend-enforced, not just UI):
+- You cannot **demote your own ADMIN role** — you'd lock the system out
+  of its own admin surface until another admin (or the sheet itself)
+  intervenes.
+- You cannot **deactivate your own account** for the same reason.
+- **Role change and deactivate** both auto-purge the target's server
+  sessions via `SessionStore.destroyForUser` — you don't need to ask
+  them to sign out; they simply can't make another request.
+
+**Creating a new user:**
+
+Click **New user** (top-right). Provide:
+
+- **Email** — must be unique (case-insensitive). Not editable after
+  creation.
+- **Role** — pick from the seeded matrix (`Permissions.gs`).
+- **Link to employee record** *(optional)* — required only if the user
+  should be assignable to projects, submit timesheets, or receive
+  employee-scoped notifications. The dropdown only shows employees that
+  aren't already linked.
+
+On save, the system generates a **temporary password** and shows it
+once in a modal. Copy it, send it to the user through a secure channel
+(NOT email — the temp password shouldn't share the channel it grants
+access to). The user will be prompted to change it on first login.
+
+**Role summary** (see [`Permissions.gs`](../src/00-config/Permissions.gs)
+for the full matrix):
+
+| Role | Sidebar surface | Typical fit |
+|---|---|---|
+| ADMIN | Everything + Settings | You, the IT/ops person |
+| DIRECTOR | Everything read-only + org-wide dashboards | C-level |
+| FINANCE | Approvals (finance line), Expenses/CA/PettyCash, Reports, Import | Finance manager/staff |
+| OM | Everything project-related, all-project scope | Operations manager |
+| PM | Their projects, their team, submit their own expense/CA | Project manager |
+| SUPERVISOR | Their team members + their own expense/CA/petty cash | Site supervisor |
+| EMPLOYEE | Dashboard, Assignments, Issues, Timesheets (all `own` scope) | Assigned resource |
+| CLIENT | Client portal (separate app) | External stakeholder |
+
+### 2.3 Master data (Departments / Positions / Budget categories)
+
+Same Settings page has three other tabs — curate them before onboarding
+real projects:
 
 - **Departments** — org units employees belong to.
 - **Positions** — job titles with min/max salary bands.
@@ -98,13 +154,25 @@ Rules:
 - Soft-delete is blocked if the category is still referenced by a budget
   line or by an employee.
 
-### 2.3 Unlocking a locked account
+### 2.3a Changing the permission matrix itself
 
-If a user gets locked out after 5 failed logins:
-1. Open the underlying Google Sheet → `Users` sheet.
-2. Find their row, change `status` from `Locked` to `Active`, and reset
-   `failedLoginCount` to 0.
-3. Ask the user to try again.
+The **Users** tab lets you change *who is what role*. Changing what a
+role *can do* (add / remove a permission tuple) is still a code change —
+by design. To do it:
+
+1. Edit [`src/00-config/Permissions.gs`](../src/00-config/Permissions.gs).
+2. `clasp push`; deploy a **new version** of the Web App.
+3. In the Apps Script editor, run `seedPermissions()` — this is a
+   full-replace, idempotent op that rewrites the entire Permissions
+   sheet from the matrix.
+4. Ask any currently-signed-in users to sign out + sign back in so
+   their cached permission list refreshes.
+
+Why not a UI editor? See
+[`docs/05-validation-security-risks.md`](05-validation-security-risks.md) —
+runtime-editable permissions widen the blast radius of a compromised
+admin credential without a compensating audit control. The matrix
+lives in version control on purpose.
 
 ### 2.4 Reseeding demo data
 
@@ -422,6 +490,176 @@ takeover.
   `Config.PORTAL.VISIBLE_SUBFOLDERS`. Move it to `contracts/`,
   `photos/`, or `reports/`.
 
+### 2.12 Notifications multi-channel (Phase 3g)
+
+Two additional delivery channels alongside the existing Bell dropdown
+and email:
+
+- **Telegram** — free, official Bot API. Each staff user links their
+  personal Telegram chat to the ERP bot; approval requests, milestone
+  reminders, timesheet nags land in that chat.
+- **Google Chat** — free with Workspace. Each user creates a
+  personal Space, adds an Incoming Webhook, pastes the URL into the
+  ERP Preferences page. Notifications post to that Space.
+
+No public webhook is exposed, so the ERP deployment stays
+`access: DOMAIN` unchanged. Telegram inbound (link commands) uses
+long-polling via a scheduled trigger.
+
+**Feature flags.** `Config.FEATURES.TELEGRAM` and
+`Config.FEATURES.GOOGLE_CHAT` — both **default `false`**. Turning
+either on is admin-only:
+- **Telegram**: create a bot via `@BotFather` on Telegram
+  (`/newbot` → give it a name → save the `<numeric>:<secret>` token).
+  Then from the Apps Script editor run:
+  ```
+  setupTelegramBot('<the-token-from-BotFather>')
+  ```
+  This validates the token by calling Bot API `getMe` before
+  persisting to `ScriptProperties.TELEGRAM_BOT_TOKEN`. Once
+  persisted, flip `Config.FEATURES.TELEGRAM = true` and redeploy.
+- **Google Chat**: no admin action needed beyond flipping
+  `Config.FEATURES.GOOGLE_CHAT = true`. Each user handles their own
+  webhook URL binding.
+
+**Migration.** `migrateNotificationChannels()` — idempotent:
+1. Adds 8 delivery columns to `Notifications`
+   (`telegramStatus/Attempts/SentAt/Error` +
+   `chatStatus/Attempts/SentAt/Error`).
+2. Adds `telegramEnabled` + `chatEnabled` columns to `UserPreferences`.
+3. Creates the `UserNotificationChannels` sheet if missing.
+Wired into `migrateAll()` — new installs get everything on the first run.
+
+**Trigger installation.** After the migration, run:
+```
+installNotificationChannelTriggers()
+```
+This installs three time-based triggers:
+- `processTelegramQueue` — every 15 min (worker).
+- `processGoogleChatQueue` — every 15 min (worker).
+- `pollTelegramUpdates` — every 5 min (long-poller for inbound
+  `/link`, `/unlink`, `/help` commands).
+
+To remove them cleanly: `uninstallNotificationChannelTriggers()`.
+
+**Configuration.** `Config.NOTIFICATION_CHANNELS`:
+- `TELEGRAM.MAX_ATTEMPTS`, `MAX_PER_RUN`, `LINK_CODE_TTL_MINUTES` (15).
+- `CHAT.MAX_ATTEMPTS`, `MAX_PER_RUN`, `WEBHOOK_URL_HOST` (fixed to
+  `chat.googleapis.com`).
+- `WORKER_INTERVAL_MINUTES` (15) — controls the every-N-minute
+  cadence of both queue workers.
+
+**Onboarding a staff user.** Instructions to share with employees:
+
+*Telegram*:
+1. Open the ERP → Preferences page.
+2. Under **Connected channels → Telegram**, click "Generate link code"
+   — a 6-digit code appears in a popup (visible only once).
+3. Open Telegram, search for your bot (e.g. `@LaItpsErpBot`), press
+   Start.
+4. Send `/link 123456` (replace with your code).
+5. Bot confirms "Linked successfully" — done.
+6. Back on the Preferences page, tick the categories you want
+   delivered to Telegram (default: Approvals + Budget + Issues +
+   System).
+7. Optional: click "Send test" to confirm delivery.
+
+*Google Chat*:
+1. In Google Chat, click **+** next to Spaces → Create a space.
+   Name it (e.g. "ERP notifications"), keep it private.
+2. In the space, click the space name → **Apps & integrations** →
+   **Webhooks** → **Add webhook**.
+3. Give the webhook a name (e.g. "ERP") and save. Copy the URL that
+   appears.
+4. Open the ERP → Preferences page → Google Chat card.
+5. Paste the URL into the "Webhook URL" field and click "Save + test".
+   A test message should arrive in the space.
+6. Tick the categories you want delivered to Chat.
+
+**Auditing channel deliveries.** Every LINK / UNLINK / SEND event
+lands in `AuditLogs` under `AUDIT_MODULE.NOTIFICATION_CHANNEL`. To
+answer "why didn't Alice get the approval?" grep:
+```
+module=notificationChannel action=SEND
+   newValue.userId=<alice-user-id>
+   newValue.category=Approval
+```
+
+**Rotating a compromised Telegram bot token**:
+1. Message `@BotFather` on Telegram → `/mybots` → select bot → API
+   Token → Revoke current token.
+2. Copy the new token.
+3. From Apps Script editor: `setupTelegramBot('<new-token>')`.
+4. All existing user bindings continue to work — the chat IDs are
+   unchanged; only the bot's server-side auth token rotated.
+
+**Common tickets.**
+- **"I generated a link code but never saw it"** — Codes are shown
+  once in an `alert()`. Click "Regenerate code" on the Preferences
+  page to issue a new one. The old code stays valid until the TTL
+  expires but there's no way to re-fetch it.
+- **"Bot doesn't respond to /link"** — Check the poller is
+  installed (`installNotificationChannelTriggers()`), the
+  `TELEGRAM_BOT_TOKEN` is set, and `FEATURES.TELEGRAM = true`. The
+  poller runs every 5 min so a fresh `/link` can take up to 5 min to
+  reflect. Inspect `ScriptProperties.TELEGRAM_LAST_UPDATE_ID` — if
+  it never changes, the poller isn't running.
+- **"Chat webhook rejects with 401 / 403"** — The webhook was
+  deleted or its space was archived. The user must add a fresh
+  webhook and re-paste the URL.
+- **"User is spammed by too many Telegram messages"** — Untick the
+  categories they don't want in Preferences, or send `/unlink` in
+  the chat itself. Both flip the binding to Disabled server-side.
+- **"An admin wants to disable a user's binding without their
+  cooperation"** — Edit the `UserNotificationChannels` row directly
+  in the sheet: set `status = Disabled`, `identifier = ''`. Cache is
+  auto-invalidated on the next sheet write.
+
+### 2.13 PM Handover (Phase 3i)
+
+**What it is:** Atomically transfer a project from one *Manager
+On-site* to another in a single lock. The old three-step manual
+workflow (edit project → complete outgoing assignment → create
+incoming assignment) is replaced by a single button + modal.
+
+**Who can trigger it:** Admin, Lead Operation Manager.
+
+**How to do it:**
+
+1. Sidebar → **Projects** → open the project detail.
+2. Click **Handover PM** (yellow button top-right, next to *Edit*).
+3. Pick the incoming PM from the dropdown (only employees whose linked
+   login has role Manager On-site are listed; the current PM is
+   excluded automatically).
+4. Adjust **Effective date** if the transfer is future-dated (default
+   is today). The outgoing assignment ends the day before this date.
+5. Optional but recommended: write a short **reason** (max 500 chars).
+6. Confirm.
+
+**What happens under the hood (all in one lock):**
+
+1. Every active `ProjectManager` assignment for the outgoing PM on this
+   project is marked `Completed` with `endDate = effective − 1`.
+2. A fresh `ProjectManager` assignment is inserted for the incoming
+   PM (`startDate = effective`, allocation copied from the outgoing
+   assignment).
+3. `Project.managerId` is updated to the incoming PM.
+4. A single `HANDOVER` audit row is written spanning both sides.
+5. Notifications fan out to outgoing PM, incoming PM, all active OMs
+   assigned to the project, and Head of Operations users.
+
+**Open approvals**: they follow the ownership change automatically —
+the chain resolves the PM step dynamically from active assignments,
+so any `PendingPM` items on this project move to the incoming PM's
+inbox at the same moment. If a new submission happens during the
+brief overlap window (both employees are momentarily active PMs),
+the co-PM disambiguation kicks in (see § 4.6) and routes it to the
+Lead OM instead — safe by design.
+
+**Rollback**: if a handover was done in error, re-run the modal in
+the reverse direction (Charlie → Budi). This is symmetric — the same
+audit trail, same notifications, same lock. No manual sheet edits.
+
 ---
 
 ## 3. Director manual
@@ -711,6 +949,17 @@ PM step auto-approves with an audit note "self-approved (PM = requester)"
 and the chain advances directly to Finance. This is by design so you don't
 approve your own request twice.
 
+**Co-PM projects (Phase 3i)**: If your project has **two or more active
+Managers On-site** (co-PM), the PM approval step is auto-substituted
+with a **Lead Operation Manager** step to remove any "who signs off?"
+ambiguity between co-PMs. You won't see the item in your Approvals
+inbox — the Lead OM does. Status shows as `PendingOM` / *Pending Lead
+Operation Manager*.
+
+The substitution also fires automatically during a **PM handover
+window** (see § 2.13) — if a submission is caught mid-transition it is
+safely routed to the Lead OM rather than either outgoing/incoming PM.
+
 ### 4.7 Approving cash advances (Phase 2b)
 
 Cash advances have their own (lower) thresholds because they move money
@@ -916,6 +1165,119 @@ a clear reason — the employee sees your reason verbatim and revises.
 
 Approving is a one-click action; the state machine refuses double
 approvals if two PMs race for the same row.
+
+---
+
+## 4.7 Field Ops Cash Advance (Phase 3j)
+
+Engineers, field engineers, and juniors requesting money to travel to
+a site/BTS/customer submit a dedicated form — "Form Pengajuan Dana
+Operasional Lapangan" — instead of the plain Cash Advance.
+
+- **Access**: Cash Advances list → **Pengajuan Operasional** button
+  (visible to anyone with `cashAdvance:create:own`, including the
+  Employee role).
+- **Ticket-based & project-charged** — the form enforces:
+  - `No Tiket / SR` is mandatory (every visit is traceable to a
+    ticket).
+  - `Project` is mandatory (Supervisor + Manager On-site are resolved
+    from that project's active assignments).
+  - `Budget Line (MA / Cost Center)` is mandatory — pick the MA the
+    request will be charged against. The dropdown filters to MAs of
+    the selected project only, showing remaining balance inline. The
+    total flows through the same MA outstanding-advance /
+    realized-amount pipeline as a General cash advance, so the
+    project's Budget page always reflects committed field-ops spend.
+- **Form sections**: Pekerjaan & Site, Transportasi & Lokasi,
+  Rekening Pencairan, and Rincian Anggaran (RAB, multi-row).
+- **Attachments**: Screenshot Gmap + Memo/Proposal (both uploaded to
+  the same Drive CA folder used by other CA attachments).
+- **Total amount**: computed as sum of RAB line-item nominals; the
+  `amount` field on the CashAdvance row is set to this sum. A soft
+  warning fires on save if `total > MA remaining`, prompting the
+  requester to file a Budget Request first.
+- **Approval chain** — threshold-gated:
+  - Supervisor (always) — active Site Supervisor on the linked
+    project, or the requester's Department manager, or any system
+    Supervisor user (fallback).
+  - Manager On-site — added when total ≥ IDR 5,000,000.
+  - Lead Operation Manager — added when total ≥ IDR 20,000,000.
+  - Finance (always).
+  - Head of Operations — added when total ≥ IDR 50,000,000.
+- **Draft & edit**: request stays Draft until submitted. Owner (or an
+  admin) can edit; each save replaces all RAB rows. Once submitted,
+  the record follows the standard CA lifecycle (Disburse → Settle),
+  and the MA line's realized amount is updated at settlement time
+  exactly like a General cash advance.
+
+Thresholds live in `Config.APPROVAL.FIELD_OPS_*`; adjust and re-deploy
+if the ladder needs tuning.
+
+## 4.8 Field Ops Settlement (Phase 3k)
+
+Setelah dana dicairkan (`Disbursed`), field engineer wajib menyelesaikan
+laporan pertanggung-jawaban dalam **10 hari kalender**. Alur closure-nya
+lewat 3 pintu (Supervisor → Lead Operation Manager → Finance) — bukan
+langsung Finance seperti General Cash Advance.
+
+### Timeline & SLA
+
+- **Hari 0** — CA di-`Disburse`. Sistem menyimpan `settlementDueDate =
+  disbursedAt + 10 hari`.
+- **Hari -3 / 0 / +1 / +3 / +7** — daily worker
+  `runCashAdvanceSettlementReminderSweep` mengirim email + in-app
+  notification ke Employee + Supervisor project + Lead Operation
+  Manager project. Cadence + offset dapat diubah lewat
+  `Config.APPROVAL.FIELD_OPS_SETTLEMENT_REMINDERS`. Idempoten — satu
+  offset hanya dikirim sekali per CA.
+
+### Alur Settlement
+
+1. **Employee — "Submit settlement"** dari detail CA `Disbursed`. Isi
+   `actualAmount`, upload nota + foto bukti kerja (via `attachReceipt`).
+   Untuk Field Ops → status jadi `PendingSettlementSupervisor`.
+2. **Supervisor** cek foto/nota kerja (kesesuaian pekerjaan). Klik
+   *Approve settlement* → status naik ke `PendingSettlementOM`. Kalau
+   *Reject settlement*, isi alasan, CA kembali ke `Disbursed` untuk
+   di-revisi employee. Reason di-log ke `notes` + audit trail.
+3. **Lead Operation Manager** cek kepatuhan biaya vs RAB awal. Sama
+   dengan step 2 — Approve atau Reject.
+4. **Finance** — Setelah OM approve, status jadi `PendingSettlement`
+   dan masuk ke inbox Finance. Bila `actualAmount < amount`
+   (kelebihan / excess), Finance **wajib** klik *Record excess
+   refund* dengan referensi transfer balik sebelum bisa *Finalize
+   settlement*. Bila `actualAmount > amount` (overspend), Finance
+   klik Finalize — sistem otomatis draft Expense reimbursement untuk
+   selisihnya (di-assign ke MA yang sama).
+5. Status akhir: `Settled`. Realisasi MA di-update, outstanding
+   advance dibersihkan.
+
+### RBAC — permission yang di-seed
+
+- Supervisor role: `cashAdvance:approve.settlementSupervisor:own`.
+- OM role: `cashAdvance:approve.settlementOm:own`.
+- Finance role: `cashAdvance:refund.record:all` +
+  `cashAdvance:settlement.finalize:all` (existing).
+
+### Instalasi trigger reminder
+
+```javascript
+installSettlementReminderTrigger()   // daily 08:00, idempotent
+runCashAdvanceSettlementReminderSweep()  // manual dry-run
+uninstallSettlementReminderTrigger() // remove trigger
+```
+
+### Kolom baru pada sheet `CashAdvances`
+
+| Kolom | Isi |
+|---|---|
+| `settlementDueDate` | ISO date — `disbursedAt + SLA_DAYS` (FieldOps only) |
+| `settlementApprovalChain` | JSON — sub-chain Supervisor→OM khusus settlement |
+| `settlementRemindersSent` | JSON array of offsets yang sudah di-kirim (idempotency) |
+| `excessRefundReference` | Bank ref / receipt id dari setoran balik |
+| `excessRefundedAt` | ISO ts saat refund direkam |
+| `excessRefundedBy` | userId Finance yang record refund |
+
 
 ---
 
@@ -1411,7 +1773,7 @@ settlement, you'll get a daily reminder (in-app + email if you have
 approval emails on). Your PM and Finance also see it in their overdue
 list — close it out to avoid nagging.
 
-### 6.5 Reporting project issues (Phase 2c)
+### 6.5 Reporting project issues (Phase 2c + escalation ladder in 3h)
 
 Anything that blocks or threatens work — a bug in a deliverable, a
 supplier delay, a risk you've spotted, or a change request from the
@@ -1428,11 +1790,37 @@ client — belongs in **Issues**, not chat.
    Critical).
 6. Set **Risk level** (Low / Medium / High) if it's a risk item.
 7. Optional: attach screenshots or logs (PDF / image, up to 20).
-8. Save.
+8. **Assign to** — the dropdown is filtered to just the people you
+   can escalate to:
+   - As an EMPLOYEE, you see only the **Supervisor** (and PM) on
+     this project — the escalation ladder will walk it up if needed.
+   - Leave it unassigned only if the project has no supervisor —
+     the sweep will still promote it up the ladder.
+9. Save.
 
-The system notifies the PM(s) of the project. If your issue is
-**Critical**, expect a follow-up within 24 hours — the SLA sweep will
-auto-escalate it after 1 day of inactivity.
+**Auto-escalation ladder (Phase 3h).** Once the issue is assigned,
+the system tracks a business-hours deadline based on priority:
+
+| Priority | SLA (business hours) |
+|:---|:---|
+| Critical | 1h |
+| High | 4h |
+| Medium | 8h (1 business day) |
+| Low | 24h (3 business days) |
+
+Business hours = Monday–Friday 08:00–17:00 Asia/Jakarta; weekend and
+after-hours pause the clock. If the assignee doesn't move the issue
+out of **Open** before the deadline, the sweep worker (every 15 min)
+reassigns one rung up the ladder:
+
+```
+Supervisor  →  PM  →  OM  →  Director
+```
+
+Each hop clears the deadline again with the same priority-based SLA
+until the issue is picked up (**Start work** → `InProgress`) or
+reaches Director (terminal — no further auto-escalation, but the
+`escalated` flag stays true so it stands out in the Issues list).
 
 **After you filed it:**
 - If someone else resolves it, the issue shows up on your dashboard

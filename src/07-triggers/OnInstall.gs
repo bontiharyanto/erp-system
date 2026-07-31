@@ -451,6 +451,13 @@ const OnInstall = (function () {
       // NotificationService sets emailStatus='pending' if the user opted
       // in for the category; the hourly worker flips it to 'sent'/'failed'.
       'emailStatus', 'emailAttempts', 'emailSentAt', 'emailError',
+      // Phase 3g — Multi-channel delivery. Populated by NotificationService
+      // when the user has (a) opted in via UserPreferences AND (b) bound
+      // an active channel identifier in UserNotificationChannels. The
+      // per-channel worker (`processTelegramQueue`, `processGoogleChatQueue`)
+      // sweeps rows whose status='pending'.
+      'telegramStatus', 'telegramAttempts', 'telegramSentAt', 'telegramError',
+      'chatStatus', 'chatAttempts', 'chatSentAt', 'chatError',
     ],
 
     // One row per (userId, category). Missing rows fall back to the
@@ -458,6 +465,40 @@ const OnInstall = (function () {
     [SHEETS.USER_PREFERENCES]: [
       'id', 'userId', 'category',
       'inAppEnabled', 'emailEnabled',
+      // Phase 3g — per-category channel opt-in. Even if the user has
+      // an ACTIVE binding in UserNotificationChannels for the channel,
+      // we still respect these flags so users can selectively silence
+      // categories (e.g. everything but System over Telegram).
+      'telegramEnabled', 'chatEnabled',
+    ],
+
+    // Phase 3g — Per-user bindings between a user and an external
+    // channel identifier. Single row per (userId × channel).
+    //
+    //   channel          → NOTIFICATION_CHANNEL.{TELEGRAM,CHAT}
+    //   identifier       → for TELEGRAM: numeric chat id string. Empty
+    //                      until the /link flow verifies it.
+    //                      for CHAT: full webhook URL under
+    //                      https://chat.googleapis.com/...
+    //   displayName      → free-form label shown to the user in the
+    //                      Preferences page (e.g. "@yourhandle" or
+    //                      "Personal notif space").
+    //   verificationCode → one-time link code emitted for TELEGRAM;
+    //                      the user echoes it in the chat via
+    //                      `/link <code>` and the poller reconciles.
+    //                      CHAT bindings skip this (URL entry only).
+    //   verificationExpiresAt → ISO timestamp when the code expires.
+    //   status           → NOTIFICATION_CHANNEL_LINK_STATUS.
+    //   verifiedAt       → set once the identifier is confirmed.
+    //   lastSendAt       → for observability + future rate-limit logic.
+    //   lastError        → most recent send error (short; audit trail is
+    //                      the authoritative log).
+    [SHEETS.USER_NOTIFICATION_CHANNELS]: [
+      'id', 'userId', 'channel',
+      'identifier', 'displayName',
+      'verificationCode', 'verificationExpiresAt',
+      'status', 'verifiedAt',
+      'lastSendAt', 'lastError',
     ],
 
     [SHEETS.AUDIT_LOGS]: [
@@ -586,10 +627,10 @@ const OnInstall = (function () {
     const sheet = ss.getSheetByName(SHEETS.ROLES);
     const rolesDef = [
       { code: 'ADMIN', name: 'Administrator', description: 'Full system access' },
-      { code: 'DIRECTOR', name: 'Director', description: 'Executive read + high-value approvals' },
+      { code: 'DIRECTOR', name: 'Head of Operations', description: 'Executive read + high-value approvals (previously labelled "Director"; code kept for backward compatibility)' },
       { code: 'FINANCE', name: 'Finance', description: 'Budget, expense, payment operations' },
-      { code: 'PM', name: 'Project Manager', description: 'Manage own projects and teams' },
-      { code: 'OM', name: 'Operation Manager', description: 'Cross-project oversight' },
+      { code: 'PM', name: 'Manager On-site', description: 'Manage own projects and teams (previously labelled "Project Manager"; code kept as PM)' },
+      { code: 'OM', name: 'Lead Operation Manager', description: 'Cross-project oversight (previously labelled "Operation Manager"; code kept as OM)' },
       { code: 'SUPERVISOR', name: 'Site Supervisor', description: 'Field / on-site supervision' },
       { code: 'EMPLOYEE', name: 'Employee', description: 'View own assignments' },
       // Phase 3c-α — Client Portal role. Belongs to an external tenant
@@ -611,13 +652,86 @@ const OnInstall = (function () {
     return { created: created.length };
   }
 
+  /**
+   * Sync display `name` + `description` for existing Roles rows from the
+   * current seed definitions above. Existing role IDs, codes, and every
+   * downstream reference (Users.roleId, Permissions.roleId) are left
+   * untouched — this is a display-only refresh.
+   *
+   * Run this once after changing a role's `name` in seedRoles(). Idempotent.
+   * Example: renaming DIRECTOR → "Head of Operations" without disturbing
+   * the code the RBAC engine keys on.
+   */
+  function syncRoleDisplayLabels() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const sheet = ss.getSheetByName(SHEETS.ROLES);
+    const lastRow = sheet.getLastRow();
+    if (lastRow < 2) return { updated: 0, skipped: [] };
+    const lastCol = sheet.getLastColumn();
+    const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+    const codeIdx = headers.indexOf('code');
+    const nameIdx = headers.indexOf('name');
+    const descIdx = headers.indexOf('description');
+    const updatedAtIdx = headers.indexOf('updatedAt');
+    const updatedByIdx = headers.indexOf('updatedBy');
+    if (codeIdx === -1 || nameIdx === -1) {
+      throw new Error('Roles sheet missing required columns.');
+    }
+    const rolesDef = {
+      ADMIN:      { name: 'Administrator',    description: 'Full system access' },
+      DIRECTOR:   { name: 'Head of Operations', description: 'Executive read + high-value approvals (previously labelled "Director"; code kept for backward compatibility)' },
+      FINANCE:    { name: 'Finance',          description: 'Budget, expense, payment operations' },
+      PM:         { name: 'Manager On-site',        description: 'Manage own projects and teams (previously labelled "Project Manager"; code kept as PM)' },
+      OM:         { name: 'Lead Operation Manager', description: 'Cross-project oversight (previously labelled "Operation Manager"; code kept as OM)' },
+      SUPERVISOR: { name: 'Site Supervisor',  description: 'Field / on-site supervision' },
+      EMPLOYEE:   { name: 'Employee',         description: 'View own assignments' },
+      CLIENT:     { name: 'Client',           description: 'External client-portal user (read-only own tenant)' },
+    };
+    const values = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+    const now = DateUtil.nowIso();
+    const updated = [];
+    values.forEach(function (row, i) {
+      const code = row[codeIdx];
+      const def = rolesDef[code];
+      if (!def) return;
+      let changed = false;
+      if (row[nameIdx] !== def.name) {
+        sheet.getRange(2 + i, nameIdx + 1).setValue(def.name);
+        changed = true;
+      }
+      if (descIdx !== -1 && def.description && row[descIdx] !== def.description) {
+        sheet.getRange(2 + i, descIdx + 1).setValue(def.description);
+        changed = true;
+      }
+      if (changed) {
+        if (updatedAtIdx !== -1) sheet.getRange(2 + i, updatedAtIdx + 1).setValue(now);
+        if (updatedByIdx !== -1) sheet.getRange(2 + i, updatedByIdx + 1).setValue('system');
+        updated.push(code);
+      }
+    });
+    try { CacheHelper && CacheHelper.flush && CacheHelper.flush(); } catch (_e) { /* noop */ }
+    console.log('syncRoleDisplayLabels: ' + JSON.stringify({ updated: updated }));
+    return { updated: updated.length, codes: updated };
+  }
+
   function seedPermissions() {
     const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
     const sheet = ss.getSheetByName(SHEETS.PERMISSIONS);
     const now = DateUtil.nowIso();
-    // Clear any existing permissions (idempotent full replace)
+    // Clear any existing permissions (idempotent full replace).
+    // deleteRows() throws "not possible to delete all non-frozen rows"
+    // when the sheet has maxRows == lastRow with no frozen header
+    // (typical for freshly-migrated sheets). Fall back to clearContent
+    // in that case — same end-state, just doesn't compact the grid.
     const lastRow = sheet.getLastRow();
-    if (lastRow > 1) sheet.deleteRows(2, lastRow - 1);
+    if (lastRow > 1) {
+      const lastCol = Math.max(1, sheet.getLastColumn());
+      try {
+        sheet.deleteRows(2, lastRow - 1);
+      } catch (_e) {
+        sheet.getRange(2, 1, lastRow - 1, lastCol).clearContent();
+      }
+    }
 
     const roleCodeToId = {};
     ['ADMIN', 'DIRECTOR', 'FINANCE', 'PM', 'OM', 'SUPERVISOR', 'EMPLOYEE', 'CLIENT'].forEach(function (code) {
@@ -635,7 +749,12 @@ const OnInstall = (function () {
       ]);
     });
     if (rows.length) {
-      sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+      // Force flush to make getLastRow() reflect the clearContent
+      // fallback above; without this, the insert can double-count
+      // ghosted rows on a shared spreadsheet.
+      SpreadsheetApp.flush();
+      const startRow = Math.max(2, sheet.getLastRow() + 1);
+      sheet.getRange(startRow, 1, rows.length, rows[0].length).setValues(rows);
     }
     console.log('Permissions seeded: ' + rows.length + ' rows.');
     return { created: rows.length };
@@ -1411,6 +1530,98 @@ const OnInstall = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // Phase 3h — Issue escalation ladder trigger
+  //
+  // Schedules `runIssueEscalationSweep` every N minutes (default 15).
+  // The sweep worker looks at every Open issue whose SLA deadline has
+  // passed and promotes it one rung up the ladder
+  // (Supervisor → PM → OM → Director).
+  //
+  // Idempotent — checks for an existing trigger by handler name.
+  //
+  // Run after `clasp push` from the Apps Script editor:
+  //   installIssueEscalationTrigger()
+  //
+  // To pause the feature: either set
+  //   Config.ISSUE.ESCALATION.ENABLED = false (worker no-ops), or
+  //   uninstallIssueEscalationTrigger() to remove the schedule entirely.
+  // -------------------------------------------------------------------------
+
+  function installIssueEscalationTrigger() {
+    const installed = { created: [], skipped: [] };
+    const already = ScriptApp.getProjectTriggers().some(function (t) {
+      return t.getHandlerFunction() === 'runIssueEscalationSweep';
+    });
+    if (already) {
+      installed.skipped.push('runIssueEscalationSweep (already installed)');
+    } else {
+      const mins = (Config.ISSUE && Config.ISSUE.ESCALATION
+        && Config.ISSUE.ESCALATION.SWEEP_MINUTES) || 15;
+      // Apps Script only accepts specific interval buckets for
+      // .everyMinutes(): 1, 5, 10, 15, 30. Snap to nearest allowed.
+      const allowed = [1, 5, 10, 15, 30];
+      let snap = allowed[0];
+      allowed.forEach(function (v) { if (v <= mins) snap = v; });
+      ScriptApp.newTrigger('runIssueEscalationSweep')
+        .timeBased()
+        .everyMinutes(snap)
+        .create();
+      installed.created.push('runIssueEscalationSweep (every ' + snap + 'm)');
+    }
+    console.log('installIssueEscalationTrigger: ' + JSON.stringify(installed));
+    return installed;
+  }
+
+  function uninstallIssueEscalationTrigger() {
+    const removed = [];
+    ScriptApp.getProjectTriggers().forEach(function (t) {
+      if (t.getHandlerFunction() === 'runIssueEscalationSweep') {
+        ScriptApp.deleteTrigger(t);
+        removed.push('runIssueEscalationSweep');
+      }
+    });
+    console.log('uninstallIssueEscalationTrigger: ' + JSON.stringify(removed));
+    return { removed: removed };
+  }
+
+  /**
+   * Phase 3k — daily 08:00 sweep that emails settlement SLA reminders
+   * for Field Ops CAs. Runs `runCashAdvanceSettlementReminderSweep`
+   * once per day; the sweep is idempotent per CA × offset so
+   * re-running doesn't produce duplicate emails.
+   */
+  function installSettlementReminderTrigger() {
+    const installed = { created: [], skipped: [] };
+    const already = ScriptApp.getProjectTriggers().some(function (t) {
+      return t.getHandlerFunction() === 'runCashAdvanceSettlementReminderSweep';
+    });
+    if (already) {
+      installed.skipped.push('runCashAdvanceSettlementReminderSweep (already installed)');
+    } else {
+      ScriptApp.newTrigger('runCashAdvanceSettlementReminderSweep')
+        .timeBased()
+        .atHour(8) // 08:00 local (Apps Script uses script timezone)
+        .everyDays(1)
+        .create();
+      installed.created.push('runCashAdvanceSettlementReminderSweep (daily 08:00)');
+    }
+    console.log('installSettlementReminderTrigger: ' + JSON.stringify(installed));
+    return installed;
+  }
+
+  function uninstallSettlementReminderTrigger() {
+    const removed = [];
+    ScriptApp.getProjectTriggers().forEach(function (t) {
+      if (t.getHandlerFunction() === 'runCashAdvanceSettlementReminderSweep') {
+        ScriptApp.deleteTrigger(t);
+        removed.push('runCashAdvanceSettlementReminderSweep');
+      }
+    });
+    console.log('uninstallSettlementReminderTrigger: ' + JSON.stringify(removed));
+    return { removed: removed };
+  }
+
+  // -------------------------------------------------------------------------
   // Phase 1f-β1 migration
   //
   // Ensures the Notifications sheet exists (older installs stubbed it with
@@ -1530,6 +1741,50 @@ const OnInstall = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // migrateFieldOpsCashAdvance — Phase 3j retrofit.
+  //
+  // Adds the Field Ops discriminator + 20 extended metadata columns to
+  // CashAdvances and creates the CashAdvanceLineItems child sheet
+  // (RAB / Rincian Anggaran).
+  //
+  // Legacy rows are unaffected — existing General cash advances read
+  // `type` as null which the service defaults to 'General' at expand.
+  // Idempotent — safe to run repeatedly.
+  // -------------------------------------------------------------------------
+  function migrateFieldOpsCashAdvance() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = { sheetsCreated: [], columnsAdded: {} };
+
+    _ensureColumns(ss, SHEETS.CASH_ADVANCES, [
+      'type',
+      'unitPengajuId', 'costCenterId',
+      'ticketRef', 'justification',
+      'clientCid', 'areaRegional', 'destination',
+      'picName', 'picPhone', 'btsKeyPickup',
+      'vehicleType', 'distanceKm', 'gmapDuration', 'driverPhone',
+      'gmapScreenshotId', 'supportingDocId',
+      'bankAccountName', 'bankName', 'bankAccountNumber',
+      // Phase 3k — settlement workflow columns.
+      'settlementDueDate', 'settlementApprovalChain',
+      'settlementRemindersSent',
+      'excessRefundReference', 'excessRefundedAt', 'excessRefundedBy',
+    ], result);
+
+    _ensureSheet(ss, SHEETS.CASH_ADVANCE_LINE_ITEMS, [
+      'id', 'cashAdvanceId',
+      'category', 'detail', 'amount', 'sortOrder',
+      'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'isDeleted',
+    ], result);
+
+    console.log('FieldOpsCashAdvance migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
   // migrateProjectIssues — Phase 2c retrofit
   //
   // Ensures the ProjectIssues sheet has the expanded Phase-2c schema
@@ -1568,6 +1823,36 @@ const OnInstall = (function () {
 
     console.log('ProjectIssue migration:');
     console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // migrateIssueEscalation — Phase 3h retrofit
+  //
+  // Adds three columns to the ProjectIssues sheet used by the auto-
+  // escalation ladder:
+  //
+  //   escalationLevel     — current rung: Supervisor|PM|OM|Director|Terminal
+  //   escalationDeadline  — ISO timestamp; sweep worker escalates when past
+  //   escalationChain     — JSON string, per-hop history for audit
+  //
+  // Idempotent. Safe to run before or after `setupIssueEscalationTrigger()`
+  // — the worker no-ops on rows without a level (open issues raised before
+  // this migration remain manually-managed until they get re-assigned).
+  // -------------------------------------------------------------------------
+  function migrateIssueEscalation() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+    _ensureColumns(ss, SHEETS.ISSUES, [
+      'escalationLevel', 'escalationDeadline', 'escalationChain',
+    ], result);
+    console.log('IssueEscalation migration:');
     Object.keys(result.columnsAdded).forEach(function (name) {
       console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
     });
@@ -1799,6 +2084,131 @@ const OnInstall = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // migrateNotificationChannels — Phase 3g retrofit
+  //
+  // Wires Telegram + Google Chat side-channels into the existing
+  // notification stack. Three schema touches:
+  //
+  //   1. Notifications  — append 8 delivery columns
+  //                       (telegramStatus/Attempts/SentAt/Error +
+  //                        chatStatus/Attempts/SentAt/Error)
+  //   2. UserPreferences — append 2 opt-in columns
+  //                        (telegramEnabled, chatEnabled)
+  //   3. UserNotificationChannels — brand-new sheet, per-user × channel
+  //                                 binding + verification metadata.
+  //
+  // Idempotent — every column-add is a no-op when already present, and
+  // the sheet insert only runs when missing. No row-level backfill is
+  // required: existing Notifications rows leave the new status columns
+  // blank, which the worker interprets as "disabled — skip".
+  // -------------------------------------------------------------------------
+  function migrateNotificationChannels() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = { sheetsCreated: [], columnsAdded: {} };
+
+    _ensureColumns(ss, SHEETS.NOTIFICATIONS, [
+      'telegramStatus', 'telegramAttempts', 'telegramSentAt', 'telegramError',
+      'chatStatus', 'chatAttempts', 'chatSentAt', 'chatError',
+    ], result);
+    _ensureColumns(ss, SHEETS.USER_PREFERENCES, [
+      'telegramEnabled', 'chatEnabled',
+    ], result);
+    _ensureSheet(ss, SHEETS.USER_NOTIFICATION_CHANNELS,
+      SCHEMA[SHEETS.USER_NOTIFICATION_CHANNELS], result);
+    _ensureColumns(ss, SHEETS.USER_NOTIFICATION_CHANNELS,
+      SCHEMA[SHEETS.USER_NOTIFICATION_CHANNELS], result);
+
+    console.log('NotificationChannel migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // Phase 3g — Notification channel trigger installers
+  //
+  // Three time-based triggers are needed once TELEGRAM / GOOGLE_CHAT are
+  // enabled in Config.FEATURES:
+  //
+  //   - processTelegramQueue     (every N min, N=Config.NOTIFICATION_CHANNELS.WORKER_INTERVAL_MINUTES)
+  //   - processGoogleChatQueue   (every N min, same knob)
+  //   - pollTelegramUpdates      (every Config.NOTIFICATION_CHANNELS.TELEGRAM.POLL_EVERY_MINUTES min)
+  //
+  // `everyMinutes(N)` accepts N ∈ {1, 5, 10, 15, 30}. The config default
+  // (15 min) fits.
+  //
+  // Idempotent — checks handler names before creating. Safe to run
+  // multiple times.
+  // -------------------------------------------------------------------------
+  function installNotificationChannelTriggers() {
+    const installed = { created: [], skipped: [] };
+    const existing = ScriptApp.getProjectTriggers();
+    const byHandler = {};
+    existing.forEach(function (t) {
+      byHandler[t.getHandlerFunction()] = true;
+    });
+
+    const workerMin = (Config.NOTIFICATION_CHANNELS
+      && Config.NOTIFICATION_CHANNELS.WORKER_INTERVAL_MINUTES) || 15;
+    const pollMin = (Config.NOTIFICATION_CHANNELS
+      && Config.NOTIFICATION_CHANNELS.TELEGRAM
+      && Config.NOTIFICATION_CHANNELS.TELEGRAM.POLL_EVERY_MINUTES) || 5;
+
+    if (!byHandler['processTelegramQueue']) {
+      ScriptApp.newTrigger('processTelegramQueue')
+        .timeBased()
+        .everyMinutes(workerMin)
+        .create();
+      installed.created.push('processTelegramQueue (every ' + workerMin + ' min)');
+    } else {
+      installed.skipped.push('processTelegramQueue (already installed)');
+    }
+
+    if (!byHandler['processGoogleChatQueue']) {
+      ScriptApp.newTrigger('processGoogleChatQueue')
+        .timeBased()
+        .everyMinutes(workerMin)
+        .create();
+      installed.created.push('processGoogleChatQueue (every ' + workerMin + ' min)');
+    } else {
+      installed.skipped.push('processGoogleChatQueue (already installed)');
+    }
+
+    if (!byHandler['pollTelegramUpdates']) {
+      ScriptApp.newTrigger('pollTelegramUpdates')
+        .timeBased()
+        .everyMinutes(pollMin)
+        .create();
+      installed.created.push('pollTelegramUpdates (every ' + pollMin + ' min)');
+    } else {
+      installed.skipped.push('pollTelegramUpdates (already installed)');
+    }
+
+    console.log('installNotificationChannelTriggers: ' + JSON.stringify(installed));
+    return installed;
+  }
+
+  function uninstallNotificationChannelTriggers() {
+    const targets = {
+      processTelegramQueue: true,
+      processGoogleChatQueue: true,
+      pollTelegramUpdates: true,
+    };
+    const removed = [];
+    ScriptApp.getProjectTriggers().forEach(function (t) {
+      const fn = t.getHandlerFunction();
+      if (targets[fn]) {
+        ScriptApp.deleteTrigger(t);
+        removed.push(fn);
+      }
+    });
+    console.log('uninstallNotificationChannelTriggers: ' + JSON.stringify(removed));
+    return { removed: removed };
+  }
+
+  // -------------------------------------------------------------------------
   // migrateUserTheme — Phase 2j retrofit
   //
   // Appends the `theme` column to `Users`. Blank cells are interpreted
@@ -1845,6 +2255,9 @@ const OnInstall = (function () {
       ['migrateUserTheme',       migrateUserTheme],
       ['migrateTimesheet',       migrateTimesheet],
       ['migrateClientPortal',    migrateClientPortal],
+      ['migrateNotificationChannels', migrateNotificationChannels],
+      ['migrateIssueEscalation', migrateIssueEscalation],
+      ['migrateFieldOpsCashAdvance', migrateFieldOpsCashAdvance],
     ];
     const summary = { ok: [], failed: [] };
     steps.forEach(function (pair) {
@@ -1939,6 +2352,7 @@ const OnInstall = (function () {
     setupDriveRoot: setupDriveRoot,
     setupScriptProperties: setupScriptProperties,
     seedRoles: seedRoles,
+    syncRoleDisplayLabels: syncRoleDisplayLabels,
     seedPermissions: seedPermissions,
     seedDepartments: seedDepartments,
     seedPositions: seedPositions,
@@ -1952,6 +2366,7 @@ const OnInstall = (function () {
     migrateNotifications: migrateNotifications,
     migrateCashAdvance: migrateCashAdvance,
     migrateProjectIssues: migrateProjectIssues,
+    migrateIssueEscalation: migrateIssueEscalation,
     migratePettyCash: migratePettyCash,
     migrateBudgetRequests: migrateBudgetRequests,
     migrateSavedFilters: migrateSavedFilters,
@@ -1960,12 +2375,20 @@ const OnInstall = (function () {
     migrateUserTheme: migrateUserTheme,
     migrateTimesheet: migrateTimesheet,
     migrateClientPortal: migrateClientPortal,
+    migrateNotificationChannels: migrateNotificationChannels,
+    migrateFieldOpsCashAdvance: migrateFieldOpsCashAdvance,
     migrateAll: migrateAll,
     authorizeAllScopes: authorizeAllScopes,
     installNotificationTriggers: installNotificationTriggers,
     uninstallNotificationTriggers: uninstallNotificationTriggers,
+    installNotificationChannelTriggers: installNotificationChannelTriggers,
+    uninstallNotificationChannelTriggers: uninstallNotificationChannelTriggers,
     installBackupTrigger: installBackupTrigger,
     uninstallBackupTrigger: uninstallBackupTrigger,
+    installIssueEscalationTrigger: installIssueEscalationTrigger,
+    uninstallIssueEscalationTrigger: uninstallIssueEscalationTrigger,
+    installSettlementReminderTrigger: installSettlementReminderTrigger,
+    uninstallSettlementReminderTrigger: uninstallSettlementReminderTrigger,
     _SCHEMA: SCHEMA,
   };
 })();
@@ -1993,6 +2416,10 @@ function setupScriptProperties() {
 
 function seedRoles() {
   return OnInstall.seedRoles();
+}
+
+function syncRoleDisplayLabels() {
+  return OnInstall.syncRoleDisplayLabels();
 }
 
 function seedPermissions() {
@@ -2055,6 +2482,14 @@ function migrateProjectIssues() {
   return OnInstall.migrateProjectIssues();
 }
 
+function migrateIssueEscalation() {
+  return OnInstall.migrateIssueEscalation();
+}
+
+function migrateFieldOpsCashAdvance() {
+  return OnInstall.migrateFieldOpsCashAdvance();
+}
+
 function migrateBudgetRequests() {
   return OnInstall.migrateBudgetRequests();
 }
@@ -2087,6 +2522,18 @@ function migrateClientPortal() {
   return OnInstall.migrateClientPortal();
 }
 
+function migrateNotificationChannels() {
+  return OnInstall.migrateNotificationChannels();
+}
+
+function installNotificationChannelTriggers() {
+  return OnInstall.installNotificationChannelTriggers();
+}
+
+function uninstallNotificationChannelTriggers() {
+  return OnInstall.uninstallNotificationChannelTriggers();
+}
+
 function migrateAll() {
   return OnInstall.migrateAll();
 }
@@ -2114,4 +2561,47 @@ function installBackupTrigger() {
 
 function uninstallBackupTrigger() {
   return OnInstall.uninstallBackupTrigger();
+}
+
+function installIssueEscalationTrigger() {
+  return OnInstall.installIssueEscalationTrigger();
+}
+
+function uninstallIssueEscalationTrigger() {
+  return OnInstall.uninstallIssueEscalationTrigger();
+}
+
+/**
+ * Time-driven trigger entry point. Do not call directly — call
+ * ProjectIssueService.runEscalationSweep() from the editor if you
+ * want to run the sweep on-demand.
+ */
+function runIssueEscalationSweep() {
+  try {
+    return ProjectIssueService.runEscalationSweep();
+  } catch (err) {
+    console.error('runIssueEscalationSweep failed: ' + (err && err.stack || err));
+    throw err;
+  }
+}
+
+// Phase 3k — settlement reminder trigger top-level bindings.
+function installSettlementReminderTrigger() {
+  return OnInstall.installSettlementReminderTrigger();
+}
+function uninstallSettlementReminderTrigger() {
+  return OnInstall.uninstallSettlementReminderTrigger();
+}
+
+/**
+ * Time-driven trigger entry point for the Field Ops settlement SLA
+ * reminders. Invoked daily at 08:00 local. Idempotent per CA × offset.
+ */
+function runCashAdvanceSettlementReminderSweep() {
+  try {
+    return CashAdvanceService.runSettlementReminderSweep();
+  } catch (err) {
+    console.error('runCashAdvanceSettlementReminderSweep failed: ' + (err && err.stack || err));
+    throw err;
+  }
 }

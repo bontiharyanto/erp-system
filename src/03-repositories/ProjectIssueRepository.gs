@@ -38,6 +38,12 @@ const ProjectIssueRepository = (function () {
       'reopenedAt', 'reopenedBy', 'reopenReason',
       'rootCause', 'lessonsLearned',
       'escalated', 'escalatedAt', 'escalatedBy', 'escalatedTo', 'escalationReason',
+      // Phase 3h — auto-escalation ladder. `escalationLevel` is the
+      // current rung (Supervisor|PM|OM|Director|Terminal). `escalationDeadline`
+      // is the ISO timestamp when the ladder worker will re-check.
+      // `escalationChain` is a JSON audit trail: [{level,userId,assignedAt,
+      // escalatedAt,reason}, ...].
+      'escalationLevel', 'escalationDeadline', 'escalationChain',
       'tags', 'notes',
     ],
   });

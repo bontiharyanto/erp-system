@@ -854,10 +854,14 @@ Deliverables:
 
 - ✅ Timesheet & billable hours (Phase 3a — DONE, see §12.11.a)
 - ✅ Client-facing portal — read-only MVP (Phase 3c-α — DONE, see §12.11.c)
+- ✅ Notifications — Telegram + Google Chat (Phase 3g — DONE, see §12.11.g)
+- ✅ Role display rename (Phase 3h — DONE) — Director → Head of Operations, PM → Manager On-site, OM → Lead Operation Manager
+- ✅ PM handover + co-PM auto-substitute to OM (Phase 3i — DONE, see §12.11.i)
+- ✅ Field Ops Cash Advance (Phase 3j — DONE, see §12.11.j)
+- ✅ Field Ops Settlement Review + SLA Reminders (Phase 3k — DONE, see §12.11.k)
 - Invoice generation
 - Looker Studio dashboard
 - WhatsApp API integration
-- Google Chat bot
 - Cloud SQL migration
 - PWA mobile
 - SSO Google OAuth
@@ -1052,6 +1056,374 @@ Deliverables:
   `05-security` (tenant isolation invariants + audit surface),
   `07-e2e` §7L test checklist, `09-user-manual` sections for Admin /
   OM (invite flow) and Client (portal walk-through).
+
+#### 12.11.g Phase 3g — Notifications multi-channel (Telegram + Google Chat) ✅ DONE
+
+Adds two side-channels alongside the existing in-app Bell + email
+delivery: **Telegram Bot API** (per-user chat via `sendMessage`) and
+**Google Chat Incoming Webhook** (per-user personal space). Both are
+free — Telegram has no per-message cost, Chat webhooks are free with
+Workspace — and neither requires a separate deployment or a public
+webhook, so no security posture changes are introduced.
+
+Deliverables:
+- **Schema (idempotent migration)**:
+  - `Notifications` sheet grows 8 delivery columns
+    (`telegramStatus/Attempts/SentAt/Error` +
+    `chatStatus/Attempts/SentAt/Error`). Mirrors the existing
+    `emailStatus/*` quartet.
+  - `UserPreferences` grows 2 per-category opt-in columns
+    (`telegramEnabled`, `chatEnabled`).
+  - New sheet **`UserNotificationChannels`** — one row per
+    (userId × channel) with `identifier` (chat id / webhook URL),
+    `displayName`, `verificationCode`, `verificationExpiresAt`,
+    `status` (Pending / Active / Disabled), `verifiedAt`, plus
+    observability columns (`lastSendAt`, `lastError`).
+- **Delivery model — async queue on the same row**:
+  - `NotificationService._emitToMany` sets `telegramStatus='pending'`
+    and/or `chatStatus='pending'` at emit time based on
+    `UserPreferencesService.effectiveFor` **and** an ACTIVE binding.
+    No binding → status stays blank (never queued, never charged).
+  - Two workers scheduled at `Config.NOTIFICATION_CHANNELS.WORKER_INTERVAL_MINUTES`
+    (default 15 min): `processTelegramQueue()` and
+    `processGoogleChatQueue()`. Each sweeps pending rows, delivers via
+    the respective API, and stamps `sent` / `failed` + attempts +
+    error back on the same row. Retry policy: retryable failures
+    (HTTP 429 / 5xx / transport) leave the row PENDING for the next
+    tick until `attempts ≥ MAX_ATTEMPTS` (default 5); non-retryable
+    errors (401/403/4xx) flip immediately to `failed`.
+  - Both workers guarded by `LockService.getScriptLock()` and paced
+    with a 120 ms per-message sleep to stay under Telegram's 30
+    msg/sec global cap and Chat's ~60/min per-space limit.
+- **Telegram bot flow**:
+  - Admin one-shot: `setupTelegramBot('<token>')` from the Apps
+    Script editor. Token stored in `ScriptProperties.TELEGRAM_BOT_TOKEN`;
+    validated by round-tripping `getMe` before persist.
+  - User onboarding: on the Preferences page → "Generate link code"
+    → sistem issues a **6-digit code with 15 min TTL**. User opens the
+    ERP bot in Telegram and replies `/link 123456`. The **long-poller**
+    (`pollTelegramUpdates`, every 5 min) matches the code to the
+    pending binding, stamps the `chatId`, and flips status to
+    `Active`.
+  - Inbound commands supported: `/start`, `/link CODE`, `/unlink`,
+    `/help`. Unknown commands stay silent unless the sender is
+    already linked. `/unlink` inside the chat immediately disables
+    the binding server-side + sends courtesy notice.
+  - Inbound uses **long-polling on a schedule** rather than a public
+    webhook, so the deployed web app can remain
+    `appsscript.json → access: DOMAIN`. No `doPost` is introduced.
+- **Google Chat flow**:
+  - User creates a personal Space in Google Chat, adds an Incoming
+    Webhook app, copies the URL, pastes it into the Preferences page
+    → "Save + test". `GoogleChatService.validateWebhookUrl` refuses
+    anything not hosted on `chat.googleapis.com/v1/spaces/…` and
+    missing `key=` / `token=` query parameters. A successful `sendTest`
+    flips the binding to `Active`.
+  - Outbound-only. Chat's Slack-style link syntax `<url|Label>` is
+    used to embed a deep-link back into the ERP.
+- **RPC surface** (`NotificationChannelsController`):
+  - `channels.getStatus` — feature flags + per-channel binding state.
+  - `channels.telegram.generateCode` / `.unlink` / `.test`
+  - `channels.chat.bind` (accepts `{ webhookUrl, displayName? }`) /
+    `.unlink` / `.test`
+- **UI (Preferences page)**:
+  - The category table gains 2 new columns (Telegram, Chat) that
+    render only when the corresponding feature flag is on and the
+    user has bound the channel.
+  - Two new "Connected channels" cards below the table with
+    link/unlink + test flows. Bindings can be reset or disabled from
+    inside the chat itself (Telegram `/unlink`) or from the ERP UI.
+- **Feature flags**: `Config.FEATURES.TELEGRAM` and
+  `Config.FEATURES.GOOGLE_CHAT` — both **default `false`**. Turning
+  either on requires either a bot token (`TELEGRAM_BOT_TOKEN`) or a
+  user actively binding a webhook URL. `_emitToMany` respects the
+  flag before it ever queues.
+- **Audit**: new `AUDIT_MODULE.NOTIFICATION_CHANNEL` and three new
+  actions — `AUDIT_ACTION.LINK`, `UNLINK`, `SEND`. Every outbound
+  delivery attempt (success or terminal failure) logs a `SEND` row
+  with the channel + notification id + user id + short error string.
+- **Config (`Config.NOTIFICATION_CHANNELS`)**:
+  - `TELEGRAM`: `MAX_ATTEMPTS`, `MAX_PER_RUN`, `HTTP_TIMEOUT_MS`,
+    `POLL_EVERY_MINUTES`, `POLL_LIMIT`, `POLL_TIMEOUT_SECONDS`,
+    `LINK_CODE_TTL_MINUTES`, `RETRY_BASE_DELAY_MS`.
+  - `CHAT`: `MAX_ATTEMPTS`, `MAX_PER_RUN`, `HTTP_TIMEOUT_MS`,
+    `RETRY_BASE_DELAY_MS`, `WEBHOOK_URL_HOST`.
+  - Shared: `WORKER_INTERVAL_MINUTES` (default 15).
+- **Migration**: `migrateNotificationChannels()` adds the 8 + 2
+  columns and creates `UserNotificationChannels` if missing. Wired
+  into `migrateAll()` so an existing workspace catches up on the
+  next install. `installNotificationChannelTriggers()` installs the
+  two workers + poller triggers; `uninstallNotificationChannelTriggers()`
+  removes them cleanly.
+- **Deliberately out of scope for this phase** (park for later):
+  - Interactive Telegram inline buttons (Approve / Reject inline).
+  - Google Chat App with `card_clicked` events (needs Marketplace
+    deployment + OAuth).
+  - Team-space or per-category broadcast (all channels are
+    per-user).
+  - SMS / WhatsApp channels — see `01-analysis-and-requirements`
+    FF-6 (still in backlog).
+  - Web Push (browser notifications outside the tab).
+- **Docs**: this section, `02-db-design` (`UserNotificationChannels`
+  schema + new columns on `Notifications` and `UserPreferences`),
+  `04-architecture-and-api` (channel abstraction, worker flow,
+  RPC catalog), `05-security` (token secrecy, tenant boundaries,
+  rate limits, feature-flag enforcement), `07-e2e` §7M test
+  checklist, `09-user-manual` sections for Admin (bot setup) and
+  every role (bind/unlink flow).
+
+#### 12.11.i Phase 3i — PM Handover + Co-PM auto-substitute to OM ✅ DONE
+
+- **Motivation**: Two related pain points around PM ownership.
+  1. Transferring a project from one PM to another required three
+     manual steps (edit project → complete outgoing assignment →
+     create incoming assignment) with no atomicity — dropping any
+     one step left the project in an inconsistent state (0 PM or
+     duplicate active PM).
+  2. Projects with two active PMs (co-PM) had ambiguous approval
+     ownership. Both PMs got the item in their inbox; whoever
+     clicked first won, and the loser hit a StateTransitionError.
+     Team was unclear on who was expected to sign off.
+- **PM Handover (`project.handover` RPC)**:
+  - Access: `project:handover:all` — granted to ADMIN + OM.
+  - Atomic in a single `LockHelper.withLock`:
+    1. Complete every active outgoing `ProjectManager` assignment
+       on the project (`endDate = effectiveDate − 1`).
+    2. Insert an active incoming assignment (`startDate = effective`,
+       allocation copied from the primary outgoing assignment).
+    3. Update `Project.managerId`.
+    4. Emit one `AUDIT_ACTION.HANDOVER` row spanning both sides.
+    5. Best-effort fan-out via `NotificationService.emitProjectHandover`:
+       outgoing PM ("you transferred"), incoming PM ("you are the new
+       PM — pending approvals moved to your inbox"), project OMs +
+       Head of Ops ("PM handover on <project>").
+  - Open approvals follow the ownership change automatically because
+    the chain's PM step resolves the approver dynamically from active
+    assignments — no chain rewrite needed.
+  - UI: yellow **Handover PM** button on the project detail page,
+    gated by `data-role-any="ADMIN,OM"`. Modal shows outgoing PM
+    (readonly), incoming PM dropdown (populated via a new
+    `employee.listPmCandidates` RPC that returns only employees
+    whose linked login has `roleCode='PM'`), effective date, and
+    a free-form reason.
+- **Co-PM disambiguation (auto-substitute PM → OM)**:
+  - `ApprovalService._pmOrOmStep(projectId)` runs at chain build
+    time. If `_countActivePMs(projectId) >= 2`, the chain's PM step
+    is replaced with an OM step targeting the same project.
+  - New enum values `EXPENSE_STATUS.PENDING_OM`, `CASH_ADVANCE_STATUS
+    .PENDING_OM`, `BUDGET_REQUEST_STATUS.PENDING_OM` distinguish
+    the co-PM path from a regular PM approval.
+  - `_userIsOmOfProject(userId, projectId)` resolves the approver:
+    an active `OperationManager` assignment on the project, or any
+    system OM user (fallback). Head of Operations still has full
+    bypass via `approve.om:all` (granted alongside their existing
+    approve.pm bypass).
+  - Notification: `_resolveApproversForStep` routes OM steps to
+    project OMs first, then falls back to org-wide OM users.
+  - Same substitution triggers automatically during a PM handover
+    window (both employees are momentarily active PMs) — submissions
+    caught mid-transition are safely routed to the Lead OM.
+- **Permissions added**:
+  - `project:handover:all` → DIRECTOR, OM.
+  - `expense:approve.om:all` / `cashAdvance:approve.om:all` /
+    `budgetRequest:approve.om:all` → DIRECTOR (bypass).
+  - `expense:approve.om:own` / `cashAdvance:approve.om:own` /
+    `budgetRequest:approve.om:own` → OM (project-scoped via
+    `_userIsOmOfProject`).
+  - ADMIN inherits everything via `*:*:all`.
+- **UI updates**: status dropdowns for Expense / CashAdvance /
+  BudgetRequest gain a `PendingOM → Pending Lead Operation Manager`
+  option; Report filters, Advanced Filter enum values, dashboard
+  badges, and the individual detail-view status notes all learn the
+  new state. Approval detail chain viz already handled `OM` from
+  Phase 3h.
+- **Migration**: none — new enum values / permission rows only
+  affect submissions filed AFTER re-seeding. Run
+  `seedPermissions()` in Apps Script editor to activate the new
+  permission grants without touching existing chains.
+- **Rollback**: revert to previous deployment version. New enums
+  become dead values, chains built during the rollback window
+  degrade gracefully to `PENDING_FINANCE` fallback.
+- **Docs**: this section, `09-user-manual` § 2.13 (Admin handover
+  procedure) + § 4.6 (co-PM approval behavior), `panduan-role-rbac`
+  §§ 3.3 – 3.4.
+
+#### 12.11.j Phase 3j — Field Ops Cash Advance ✅ DONE
+
+Field engineers / juniors dispatched for site/BTS/customer visits need
+a much richer intake than the plain Cash Advance can capture (ticket
+ref, site coordinates, transportation plan, bank details, itemised
+RAB). Phase 3j introduces a discriminated `type = 'FieldOps'` sub-type
+of Cash Advance with an extended form, RAB line items, and a distinct
+approval ladder that starts at the requester's Supervisor.
+
+**Motivation**:
+- Junior engineers historically raised paper memos / WhatsApp chats
+  for their site visit budgets. Moving this into the system produces
+  a paper trail, enables SLA metrics, and lets Finance settle the
+  advance through the same disburse/settle plumbing the rest of the
+  CA module already uses.
+- Every field visit **must** be tied to (a) a ticket / SR reference
+  and (b) a specific project + MA line so the amount lands in the
+  project's realization ledger. There is no "orphan" ticket-only
+  cash advance — that would defeat the purpose of the Budget module.
+- Approval must start at the Supervisor (org hierarchy) rather than
+  the PM, because a supervisor often has direct visibility on the
+  ticket and their team, whereas the PM only handles the escalations
+  and the budget guard-rails.
+
+**Implementation**:
+- **Data model**:
+  - `CashAdvances` sheet — 20 new columns for extended metadata plus
+    a `type` discriminator (legacy rows read as `'General'`).
+  - New sheet **`CashAdvanceLineItems`** — one row per RAB line
+    (category / detail / amount / sortOrder); parent-scoped bulk
+    replacement on each Draft save.
+  - Idempotent migration **`migrateFieldOpsCashAdvance()`** wired
+    into `migrateAll()`.
+- **Approval chain** (`ApprovalService.buildFieldOpsCashAdvanceChain`):
+  - Supervisor (always) → PM (≥ IDR 5,000,000) → OM (≥ IDR 20,000,000)
+    → Finance (always) → HoO (≥ IDR 50,000,000).
+  - Thresholds live in `Config.APPROVAL.FIELD_OPS_*`.
+  - Supervisor resolution walks in order: active SiteSupervisor on
+    the linked project → `Department.managerId` of the requester's
+    Department → any active SUPERVISOR-coded user.
+- **New enum values**: `CASH_ADVANCE_STATUS.PENDING_SUPERVISOR`,
+  `CASH_ADVANCE_TYPE` (General/FieldOps), `FIELD_OPS_JUSTIFICATION`,
+  `FIELD_OPS_VEHICLE_TYPE`, `RAB_CATEGORY`.
+- **Permissions**:
+  - `cashAdvance:approve.supervisor:all` — ADMIN, DIRECTOR (bypass).
+  - `cashAdvance:approve.supervisor:own` — SUPERVISOR, EMPLOYEE
+    (the latter only fires the auto-skip on self-approval).
+  - `cashAdvance:read|create|update:own` re-granted to EMPLOYEE so
+    they can raise + track their own field-visit requests. Cash
+    Advance module reappears in the EMPLOYEE sidebar as a result.
+- **RPC**: new route `cashAdvance.upsertFieldOps` (accepts extended
+  fields + `lineItems[]` + optional inline base64 uploads for the
+  Gmap screenshot and Memo/Proposal); existing `cashAdvance.submit`
+  reused for send-up-the-chain.
+- **UI**:
+  - New form template `CashAdvanceFieldOps.html` matching the
+    reference mock (4 sections + auto-total RAB grid).
+  - New JS module `CashAdvanceFieldOps.js.html` with routes
+    `#/cash-advance-fieldops/new` and `#/cash-advance-fieldops/<id>`.
+  - Cash Advances list gains a **Pengajuan Operasional** button
+    (perm-gated to `cashAdvance:create:own`).
+  - `PendingSupervisor` label and badge added to Report filters,
+    Advanced Filter enum, Cash Advance module, and the Dashboard.
+- **Migration & rollback**:
+  - `migrateFieldOpsCashAdvance()` is idempotent — safe to re-run.
+  - Re-run `seedPermissions()` after deploying to activate the new
+    permission grants (existing sessions must sign out to pick up
+    the refreshed permission list).
+  - Rollback: revert deployment. New enums become dead values; the
+    two new columns on `CashAdvances` stay populated but unread.
+- **Docs**: this section, `09-user-manual` § 4.7 (Field Ops flow),
+  `panduan-role-rbac` (mention new EMPLOYEE grant + Supervisor
+  chain step).
+
+#### 12.11.k Phase 3k — Field Ops Settlement Review + SLA Reminders ✅ DONE
+
+Once a Field Ops cash advance is `Disbursed`, the engineer must send in
+receipts + a work-completion evidence packet within 10 calendar days
+and route them through **Supervisor → Lead Operation Manager →
+Finance** before Finance can close the loop. Excess funds must be
+returned with a receipt logged by Finance before finalization.
+
+**Motivation**:
+- Finance can't audit a settlement without confirming (a) the work
+  was actually done (Supervisor's job) and (b) the spending was
+  proportionate to the RAB (OM's job). Prior state — settlement went
+  straight to Finance — meant those two layers had no formal
+  chance to bounce a submission with weak evidence.
+- Advances sitting `Disbursed` indefinitely tie up MA balance and
+  drift out of the outstanding-advance report. A calendar-day
+  SLA + reminder ladder pushes closure without needing a human to
+  chase.
+
+**Implementation**:
+- **New statuses**: `CASH_ADVANCE_STATUS.PENDING_SETTLEMENT_SUPERVISOR`
+  and `PENDING_SETTLEMENT_OM`. Legacy General CAs remain unaffected —
+  they route directly to `PENDING_SETTLEMENT` as before.
+- **New columns on `CashAdvances`**: `settlementDueDate`,
+  `settlementApprovalChain` (Supervisor→OM sub-chain JSON),
+  `settlementRemindersSent` (idempotent-per-offset array),
+  `excessRefundReference`, `excessRefundedAt`, `excessRefundedBy`.
+  Idempotent migration `migrateFieldOpsCashAdvance()` extended (same
+  function; adds new columns to existing sheet).
+- **Config**:
+  - `Config.APPROVAL.FIELD_OPS_SETTLEMENT_SLA_DAYS = 10` (calendar).
+  - `Config.APPROVAL.FIELD_OPS_SETTLEMENT_REMINDERS = [-3, 0, 1, 3, 7]`.
+- **ApprovalService**: new `buildFieldOpsSettlementChain` +
+  `fieldOpsSettlementStatusFor`. The Supervisor step reuses the
+  Phase 3j `_userIsSupervisorFor` resolver (project → dept manager →
+  org-wide fallback). The OM step reuses the existing per-project OM
+  resolver.
+- **CashAdvanceService**:
+  - `disburse()` stamps `settlementDueDate = disbursedAt + SLA` and
+    initialises `settlementRemindersSent = []` for FieldOps CAs.
+  - `submitSettlement()` routes FieldOps CAs to the Supervisor-OM
+    chain; General CAs keep the direct-to-Finance path.
+  - New `approveSettlement(id)` / `rejectSettlement(id, reason)` for
+    the Supervisor + OM reviewers.
+  - New `recordExcessRefund(id, reference)` — Finance-only precondition
+    for closing an excess-heavy CA.
+  - New `runSettlementReminderSweep()` — daily worker. Idempotent per
+    (CA × offset) via `settlementRemindersSent`.
+  - `finalizeSettlement()` now throws if FieldOps + excess > 0 and
+    `excessRefundReference` is empty.
+- **Permissions**:
+  - Supervisor role: `cashAdvance:approve.settlementSupervisor:own`.
+  - OM role: `cashAdvance:approve.settlementOm:own`.
+  - Finance role: `cashAdvance:refund.record:all` (in addition to
+    existing `settlement.finalize:all`).
+  - Admin / HoO: `cashAdvance:approve.settlementSupervisor:all` +
+    `approve.settlementOm:all` + `refund.record:all` bypass grants.
+- **RPC routes** (`CashAdvanceController`): new endpoints
+  `cashAdvance.approveSettlement`, `cashAdvance.rejectSettlement`,
+  `cashAdvance.recordExcessRefund`.
+- **Notifications** (`NotificationService`):
+  - `emitCashAdvanceSettlementSubmitted` now targets the FieldOps
+    current-step approvers instead of Finance directly.
+  - `emitCashAdvanceSettlementDecision(advance, {decision, chain,
+    actorId, reason})` — routes approved-forward emails to the next
+    step, rejected emails back to the requester.
+  - `emitCashAdvanceSettlementReminder(advance, {offset, daysFromDue})`
+    — notifies Employee + project Supervisor(s) + Dept-manager
+    fallback + project OM(s).
+  - New `NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_{APPROVED,REJECTED,
+    REMINDER}` enum values.
+- **Trigger**: `installSettlementReminderTrigger()` — daily 08:00
+  (`runCashAdvanceSettlementReminderSweep` top-level entry). Wired
+  into the OnInstall exports + top-level installers alongside the
+  existing Issue Escalation trigger. Uninstaller provided.
+- **Audit**: new `AUDIT_ACTION` values `APPROVE_SETTLEMENT`,
+  `REJECT_SETTLEMENT`, `RECORD_REFUND`, `REMIND`. Each transition on a
+  settlement chain leaves a discrete audit row so Finance / auditors
+  can reconstruct the closure.
+- **UI**:
+  - Cash Advance detail — new "Approve settlement" / "Reject
+    settlement" buttons appear for the current-step reviewer.
+  - "Record excess refund" button appears for Finance when
+    `PendingSettlement` + `settlementExcessAmount > 0` +
+    `excessRefundReference` blank; "Finalize settlement" replaces
+    it once the refund is logged.
+  - Status badge + label maps updated in Cash Advance list,
+    Dashboard, Advanced Filter, and Report filters.
+  - Settlement summary shows `settlementDueDate` + days-remaining /
+    overdue when the CA is `Disbursed` but not yet submitted.
+- **Migration & rollback**:
+  - `migrateFieldOpsCashAdvance()` adds the new columns idempotently.
+  - `seedPermissions()` must be re-run to grant the new permission
+    tuples.
+  - `installSettlementReminderTrigger()` after deploy to activate the
+    daily sweep.
+  - Rollback path: uninstall the trigger, revert the deployment.
+    Legacy FieldOps rows with a partial chain fall back to
+    `PendingSettlement` on the next submit (chain field ignored).
+- **Docs**: this section, `09-user-manual` § 4.8 (Field Ops
+  Settlement flow), `panduan-role-rbac` (Supervisor / OM
+  settlement grants + Finance refund-record grant).
 
 ### 12.12 Testing Strategy
 

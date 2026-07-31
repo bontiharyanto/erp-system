@@ -18,13 +18,18 @@
     <div>
       <h4 class="mb-1">Cash advances</h4>
       <p class="text-muted small mb-0">
-        Request money before spending. Draft &rarr; PM &rarr; Finance &rarr; Director (gated by amount) &rarr; Disbursed &rarr; Settled with receipts.
+        Request money before spending. Draft &rarr; Manager On-site &rarr; Finance &rarr; Head of Operations (gated by amount) &rarr; Disbursed &rarr; Settled with receipts.
       </p>
     </div>
     <div class="d-flex gap-2">
       <a class="btn btn-outline-secondary" id="erp-ca-export-link" href="#/reports/CashAdvanceRegister" hidden>
         <span class="material-icons align-middle me-1" style="font-size:18px;">insights</span>
         Export register
+      </a>
+      <a class="btn btn-outline-primary" id="erp-ca-new-fieldops-btn" href="#/cash-advance-fieldops/new"
+         data-perm="cashAdvance:create:own">
+        <span class="material-icons align-middle me-1" style="font-size:18px;">construction</span>
+        Pengajuan Operasional
       </a>
       <button class="btn btn-primary" id="erp-ca-new-btn">
         <span class="material-icons align-middle me-1" style="font-size:18px;">account_balance_wallet</span>
@@ -47,12 +52,16 @@
           <select class="form-select form-select-sm" id="erp-ca-filter-status">
             <option value="">All statuses</option>
             <option value="Draft">Draft</option>
-            <option value="PendingPM">Pending PM</option>
+            <option value="PendingSupervisor">Pending Supervisor</option>
+            <option value="PendingPM">Pending Manager On-site</option>
+            <option value="PendingOM">Pending Lead Operation Manager</option>
             <option value="PendingFinance">Pending Finance</option>
-            <option value="PendingDirector">Pending Director</option>
+            <option value="PendingDirector">Pending Head of Operations</option>
             <option value="Approved">Approved</option>
             <option value="Disbursed">Disbursed</option>
-            <option value="PendingSettlement">Pending Settlement</option>
+            <option value="PendingSettlementSupervisor">Settlement — Supervisor Review</option>
+            <option value="PendingSettlementOM">Settlement — OM Review</option>
+            <option value="PendingSettlement">Pending Settlement (Finance)</option>
             <option value="Settled">Settled</option>
             <option value="Rejected">Rejected</option>
           </select>

@@ -18,7 +18,7 @@
         <div class="fw-semibold">Notifications</div>
         <div class="text-muted small">
           Choose where each category of notification is delivered — the Bell dropdown,
-          your email, or both.
+          your email, Telegram, or Google Chat.
         </div>
       </div>
       <button type="button" class="btn btn-outline-secondary btn-sm" id="erp-pref-reset">
@@ -31,18 +31,26 @@
         <thead class="table-light">
           <tr>
             <th>Category</th>
-            <th style="width: 120px;" class="text-center">
+            <th style="width: 100px;" class="text-center">
               <span class="material-icons align-middle me-1" style="font-size:16px;">notifications</span>
               In-app
             </th>
-            <th style="width: 120px;" class="text-center">
+            <th style="width: 100px;" class="text-center">
               <span class="material-icons align-middle me-1" style="font-size:16px;">mail</span>
               Email
+            </th>
+            <th style="width: 110px;" class="text-center erp-col-telegram" data-feature="TELEGRAM">
+              <span class="material-icons align-middle me-1" style="font-size:16px;">send</span>
+              Telegram
+            </th>
+            <th style="width: 120px;" class="text-center erp-col-chat" data-feature="GOOGLE_CHAT">
+              <span class="material-icons align-middle me-1" style="font-size:16px;">forum</span>
+              Chat
             </th>
           </tr>
         </thead>
         <tbody id="erp-pref-tbody">
-          <tr><td colspan="3" class="text-center text-muted py-4">Loading…</td></tr>
+          <tr><td colspan="5" class="text-center text-muted py-4">Loading…</td></tr>
         </tbody>
       </table>
     </div>
@@ -61,6 +69,50 @@
     <strong>Emails go to your login email.</strong> Delivery uses the Gmail account that
     owns this Apps Script deployment, so make sure your ERP account email is one you
     actually check. You can turn every category to in-app-only from this page.
+  </div>
+
+  <!--
+    Phase 3g — Connected channels.
+
+    Two cards side-by-side (stacked on small screens). Each card
+    lets the user link/unlink a personal external channel + fire a
+    test message once bound. Cards are hidden entirely when the
+    corresponding feature flag is off, so a user in a deployment
+    with only Telegram never sees the Chat card.
+  -->
+  <div class="row g-3 mt-1" id="erp-channels-cards">
+    <div class="col-md-6" data-feature="TELEGRAM" id="erp-channel-card-telegram-wrap" style="display:none;">
+      <div class="card h-100">
+        <div class="card-header bg-white d-flex align-items-center">
+          <span class="material-icons align-middle me-2" style="font-size:20px;">send</span>
+          <div>
+            <div class="fw-semibold">Telegram</div>
+            <div class="text-muted small">
+              Notifications land in your personal Telegram chat with the bot.
+            </div>
+          </div>
+        </div>
+        <div class="card-body" id="erp-channel-card-telegram">
+          <div class="text-muted small">Checking status…</div>
+        </div>
+      </div>
+    </div>
+    <div class="col-md-6" data-feature="GOOGLE_CHAT" id="erp-channel-card-chat-wrap" style="display:none;">
+      <div class="card h-100">
+        <div class="card-header bg-white d-flex align-items-center">
+          <span class="material-icons align-middle me-2" style="font-size:20px;">forum</span>
+          <div>
+            <div class="fw-semibold">Google Chat</div>
+            <div class="text-muted small">
+              Notifications post to your personal Google Chat space via an incoming webhook.
+            </div>
+          </div>
+        </div>
+        <div class="card-body" id="erp-channel-card-chat">
+          <div class="text-muted small">Checking status…</div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!--

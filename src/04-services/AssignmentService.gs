@@ -179,6 +179,9 @@ const AssignmentService = (function () {
     else if (payload.employeeId) rows = AssignmentRepository.findByEmployee(payload.employeeId);
     else rows = AssignmentRepository.findAll();
 
+    // Defense-in-depth: filter to caller's scope BEFORE payload filters.
+    rows = ScopeService.scopeRows(rows, ctx, 'assignment');
+
     if (payload.status) rows = rows.filter(function (a) { return a.assignmentStatus === payload.status; });
     if (payload.role) rows = rows.filter(function (a) { return a.role === payload.role; });
     if (payload.activeOnly) {
@@ -194,6 +197,7 @@ const AssignmentService = (function () {
     if (!payload || !payload.id) throw ValidationError('id is required.');
     const rec = AssignmentRepository.findById(payload.id);
     if (!rec) throw NotFoundError('Assignment', payload.id);
+    ScopeService.requireRowVisible(rec, ctx, 'assignment');
     return Response.ok(_expand(rec, {}));
   }
 

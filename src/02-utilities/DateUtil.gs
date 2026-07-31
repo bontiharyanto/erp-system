@@ -103,6 +103,100 @@ const DateUtil = (function () {
     return (d.getDay() - ws + 7) % 7;
   }
 
+  // -------------------------------------------------------------------
+  // Business-hours arithmetic
+  //
+  // Used by the Issue auto-escalation ladder (Phase 3h) to compute
+  // deadlines that respect Mon–Fri 08:00–17:00 in Asia/Jakarta and
+  // skip weekends. Assumes the Apps Script project timezone matches
+  // Config.DEFAULT_TIMEZONE — that's the invariant appsscript.json
+  // is expected to hold.
+  //
+  // We deliberately do NOT model public holidays. Add them later if
+  // needed via an extra `holidayIsoDates: string[]` option.
+  // -------------------------------------------------------------------
+
+  function _bh(opts) {
+    return opts || (Config.ISSUE && Config.ISSUE.ESCALATION
+      ? Config.ISSUE.ESCALATION.BUSINESS_HOURS
+      : { START_HOUR: 8, END_HOUR: 17, WORKING_DAYS: [1, 2, 3, 4, 5] });
+  }
+
+  function _isWorkingDay(d, cfg) {
+    return cfg.WORKING_DAYS.indexOf(d.getDay()) !== -1;
+  }
+
+  function _hourOfDay(d) {
+    return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
+  }
+
+  function _nextBusinessDayStart(d, cfg) {
+    const next = new Date(d.getTime());
+    next.setDate(next.getDate() + 1);
+    next.setHours(cfg.START_HOUR, 0, 0, 0);
+    while (!_isWorkingDay(next, cfg)) {
+      next.setDate(next.getDate() + 1);
+    }
+    return next;
+  }
+
+  /**
+   * Snap `d` forward to the next moment inside business hours. If `d`
+   * already sits inside business hours, returns `d` unchanged.
+   */
+  function snapToBusinessStart(d, opts) {
+    const cfg = _bh(opts);
+    const base = parse(d) || new Date();
+    if (_isWorkingDay(base, cfg)) {
+      const h = _hourOfDay(base);
+      if (h >= cfg.START_HOUR && h < cfg.END_HOUR) return base;
+      if (h < cfg.START_HOUR) {
+        const snap = new Date(base.getTime());
+        snap.setHours(cfg.START_HOUR, 0, 0, 0);
+        return snap;
+      }
+    }
+    return _nextBusinessDayStart(base, cfg);
+  }
+
+  /**
+   * Add `hours` of business time to `from`. Skips outside business
+   * hours and weekends. Returns a Date. Fractional hours OK.
+   *
+   * Example (business hours Mon–Fri 08:00–17:00):
+   *   addBusinessHours('Fri 16:30', 1) → 'Mon 08:30'
+   *   addBusinessHours('Wed 10:00', 8) → 'Thu 10:00' (8 = one full day)
+   *   addBusinessHours('Sat 09:00', 2) → 'Mon 10:00'
+   */
+  function addBusinessHours(from, hours, opts) {
+    if (!isFinite(hours) || hours <= 0) return parse(from) || new Date();
+    const cfg = _bh(opts);
+    const dailyHours = cfg.END_HOUR - cfg.START_HOUR;
+    if (dailyHours <= 0) throw new Error('Invalid business hour range in config.');
+
+    let d = snapToBusinessStart(from, cfg);
+    let remaining = hours;
+    let guard = 0;
+    while (remaining > 1e-9) {
+      if (++guard > 400) {
+        // Safety valve — 400 iterations covers > 1 year of business days.
+        throw new Error('addBusinessHours: iteration limit exceeded.');
+      }
+      const eod = new Date(d.getTime());
+      eod.setHours(cfg.END_HOUR, 0, 0, 0);
+      const leftMs = eod.getTime() - d.getTime();
+      const leftHours = leftMs / (60 * 60 * 1000);
+      if (remaining <= leftHours + 1e-9) {
+        d = new Date(d.getTime() + remaining * 60 * 60 * 1000);
+        remaining = 0;
+      } else {
+        remaining -= leftHours;
+        d = _nextBusinessDayStart(d, cfg);
+      }
+    }
+    return d;
+  }
+
   return {
     nowIso: nowIso,
     todayIso: todayIso,
@@ -118,5 +212,7 @@ const DateUtil = (function () {
     startOfWeek: startOfWeek,
     endOfWeek: endOfWeek,
     dayOfWeek: dayOfWeek,
+    addBusinessHours: addBusinessHours,
+    snapToBusinessStart: snapToBusinessStart,
   };
 })();

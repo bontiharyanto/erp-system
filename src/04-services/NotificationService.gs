@@ -362,8 +362,17 @@ const NotificationService = (function () {
   function emitCashAdvanceSettlementSubmitted(advance, ctx) {
     if (!advance) return;
     _safe(function () {
-      // Notify all Finance users — settlements land in Finance's inbox.
-      const recipients = _usersWithRoleCode('FINANCE');
+      // Phase 3k — Field Ops settlement goes to Supervisor first, then
+      // OM, then Finance. Notify the CURRENT step's approvers only so
+      // the earlier layers aren't flooded before their turn.
+      let recipients = [];
+      if (advance.type === 'FieldOps' && advance.settlementApprovalChain) {
+        const chain = ApprovalService.parse(advance.settlementApprovalChain);
+        const step = chain && chain.steps[chain.currentIndex];
+        recipients = _resolveApproversForStep(step, advance);
+      } else {
+        recipients = _usersWithRoleCode('FINANCE');
+      }
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
         type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_SUBMITTED,
@@ -371,6 +380,128 @@ const NotificationService = (function () {
         body: _actorLabel(ctx) + ' submitted settlement for ' + advance.advanceNumber +
           ' (advance ' + _amount(advance) +
           ', actual ' + _amount({ amount: advance.settlementActualAmount, currency: advance.currency }) + ').',
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Phase 3k — a Supervisor or OM decided on a Field Ops settlement.
+   *   info.decision  'approved' | 'rejected'
+   *   info.chain     the freshly-advanced chain (approved case)
+   *   info.reason    rejection reason (rejected case)
+   *   info.actorId   the reviewer's user id
+   *
+   * Approved path notifies the NEXT step (or the requester + Finance
+   * when the chain is terminal). Rejected path notifies the requester
+   * so they can fix + re-submit.
+   */
+  function emitCashAdvanceSettlementDecision(advance, info, ctx) {
+    if (!advance || !info) return;
+    _safe(function () {
+      const decision = info.decision;
+      if (decision === 'approved') {
+        // If chain still has steps → notify next reviewer.
+        // If chain finished → notify Finance to finalize + requester.
+        const chain = info.chain;
+        if (chain && !chain.terminal && chain.steps[chain.currentIndex]) {
+          const nextStep = chain.steps[chain.currentIndex];
+          const recipients = _resolveApproversForStep(nextStep, advance);
+          _emitToMany(recipients, {
+            category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+            type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_APPROVED,
+            title: 'Settlement approved — your turn',
+            body: 'Settlement for ' + advance.advanceNumber + ' approved by ' +
+              _actorLabel(ctx) + '. Please review.',
+            link: '#/cash-advances/' + advance.id,
+            relatedType: 'cashAdvance',
+            relatedId: advance.id,
+          }, ctx);
+        } else {
+          // Chain terminal — Finance takes over + requester informed.
+          const finance = _usersWithRoleCode('FINANCE');
+          const combined = finance.slice();
+          if (advance.requesterId && combined.indexOf(advance.requesterId) === -1) {
+            combined.push(advance.requesterId);
+          }
+          _emitToMany(combined, {
+            category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+            type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_APPROVED,
+            title: 'Settlement ready for Finance',
+            body: 'Settlement for ' + advance.advanceNumber +
+              ' cleared Supervisor + OM review. Finance to finalize.',
+            link: '#/cash-advances/' + advance.id,
+            relatedType: 'cashAdvance',
+            relatedId: advance.id,
+          }, ctx);
+        }
+        return;
+      }
+      // Rejected — send back to the requester.
+      const reason = info.reason || '';
+      _emitToMany([advance.requesterId].filter(Boolean), {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_REJECTED,
+        title: 'Settlement rejected — please revise',
+        body: 'Settlement for ' + advance.advanceNumber + ' was rejected by ' +
+          _actorLabel(ctx) + '. Reason: ' + reason,
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Phase 3k — SLA reminder for a Disbursed Field Ops CA that is
+   * approaching (offset <= 0) or past (offset > 0) its 10-day
+   * settlement due date. Recipients: employee (requester), their
+   * Supervisor (project + dept-manager fallback), and the project OM.
+   */
+  function emitCashAdvanceSettlementReminder(advance, info, ctx) {
+    if (!advance || !info) return;
+    _safe(function () {
+      const bag = [];
+      if (advance.requesterId) bag.push(advance.requesterId);
+      // Supervisor recipients — mirror the settlement supervisor resolver.
+      if (advance.projectId) {
+        _siteSupervisorsFor(advance.projectId).forEach(function (uid) {
+          if (bag.indexOf(uid) === -1) bag.push(uid);
+        });
+      }
+      // Dept manager fallback (org-hierarchy path).
+      if (advance.requesterId) {
+        try {
+          const u = UserRepository.findById(advance.requesterId);
+          if (u && u.employeeId) {
+            const mgr = _departmentManagerUserFor(u.employeeId);
+            if (mgr && bag.indexOf(mgr) === -1) bag.push(mgr);
+          }
+        } catch (_e) { /* noop */ }
+      }
+      // Project OM.
+      if (advance.projectId) {
+        _operationManagersFor(advance.projectId).forEach(function (uid) {
+          if (bag.indexOf(uid) === -1) bag.push(uid);
+        });
+      }
+      const off = Number(info.offset);
+      const days = Number(info.daysFromDue);
+      const label = off < 0
+        ? 'Reminder: settlement due in ' + Math.abs(off) + ' day(s)'
+        : off === 0
+          ? 'Settlement due TODAY'
+          : 'OVERDUE: settlement ' + off + ' day(s) past due';
+      _emitToMany(bag, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_REMINDER,
+        title: label + ' — ' + advance.advanceNumber,
+        body: 'Field visit CA ' + advance.advanceNumber +
+          ' (' + _amount(advance) + ') was disbursed on ' +
+          (advance.disbursedAt || 'unknown') +
+          '. Employee must upload nota + submit settlement within 10 days. Days from due: ' + days + '.',
         link: '#/cash-advances/' + advance.id,
         relatedType: 'cashAdvance',
         relatedId: advance.id,
@@ -1049,8 +1180,85 @@ const NotificationService = (function () {
     if (step.role === 'PM' && subject && subject.projectId) {
       return _projectManagersFor(subject.projectId);
     }
+    // OM step (co-PM disambiguation, Phase 3i): prefer the OM(s) assigned
+    // to the project. If none, fall back to system OM users so someone
+    // always gets the notification and no approval sits unclaimed.
+    if (step.role === 'OM' && subject && subject.projectId) {
+      const projectOms = _operationManagersFor(subject.projectId);
+      if (projectOms.length > 0) return projectOms;
+      return _usersWithRoleCode(ROLE_CODES.OM);
+    }
+    // Phase 3j — SUPERVISOR step (Field Ops CA). Prefer active site
+    // supervisors on the project; fall back to Department.managerId
+    // of the requester; then to any system SUPERVISOR user.
+    if (step.role === 'SUPERVISOR') {
+      const bag = [];
+      if (subject && subject.projectId) {
+        _siteSupervisorsFor(subject.projectId).forEach(function (uid) {
+          if (bag.indexOf(uid) === -1) bag.push(uid);
+        });
+      }
+      if (bag.length === 0 && step.requesterEmployeeId) {
+        const mgrUserId = _departmentManagerUserFor(step.requesterEmployeeId);
+        if (mgrUserId) bag.push(mgrUserId);
+      }
+      if (bag.length === 0) return _usersWithRoleCode(ROLE_CODES.SITE_SUPERVISOR);
+      return bag;
+    }
     // Finance and Director are role-wide.
     return _usersWithRoleCode(step.role);
+  }
+
+  function _siteSupervisorsFor(projectId) {
+    try {
+      const assignments = AssignmentRepository.findByProject(projectId).filter(function (a) {
+        return a.assignmentStatus === ASSIGNMENT_STATUS.ACTIVE
+          && a.role === ASSIGNMENT_ROLE.SITE_SUPERVISOR;
+      });
+      const employeeIds = assignments.map(function (a) { return a.employeeId; });
+      const users = UserRepository.findAll().filter(function (u) {
+        return u.employeeId && employeeIds.indexOf(u.employeeId) !== -1;
+      });
+      return users.map(function (u) { return u.id; });
+    } catch (e) {
+      console.warn('NotificationService: failed to resolve Supervisor for project ' + projectId + ': ' + e.message);
+      return [];
+    }
+  }
+
+  function _departmentManagerUserFor(employeeId) {
+    try {
+      const emp = EmployeeRepository.findById(employeeId);
+      if (!emp || !emp.departmentId) return null;
+      const dept = DepartmentRepository.findById(emp.departmentId);
+      if (!dept || !dept.managerId) return null;
+      const users = UserRepository.findAll().filter(function (u) {
+        return u.employeeId === dept.managerId
+          && u.status === USER_STATUS.ACTIVE
+          && !u.isDeleted;
+      });
+      return users.length ? users[0].id : null;
+    } catch (e) {
+      console.warn('NotificationService: dept-manager lookup failed for emp ' + employeeId + ': ' + e.message);
+      return null;
+    }
+  }
+
+  function _operationManagersFor(projectId) {
+    try {
+      const assignments = AssignmentRepository.findByProject(projectId).filter(function (a) {
+        return a.assignmentStatus === ASSIGNMENT_STATUS.ACTIVE
+          && a.role === ASSIGNMENT_ROLE.OPERATION_MANAGER;
+      });
+      const employeeIds = assignments.map(function (a) { return a.employeeId; });
+      const users = UserRepository.findAll().filter(function (u) {
+        return u.employeeId && employeeIds.indexOf(u.employeeId) !== -1;
+      });
+      return users.map(function (u) { return u.id; });
+    } catch (e) {
+      console.warn('NotificationService: failed to resolve OM for project ' + projectId + ': ' + e.message);
+      return [];
+    }
   }
 
   function _usersWithRoleCode(roleCode) {
@@ -1111,23 +1319,56 @@ const NotificationService = (function () {
 
       const prefs = UserPreferencesService.effectiveFor(uid, body.category);
 
-      // Skip if the user opted out of both channels — no row at all.
-      if (!prefs.inAppEnabled && !prefs.emailEnabled) return;
+      // Phase 3g — check if user has ACTIVE bindings for external channels.
+      // A pref switch alone is not enough; the identifier must be verified
+      // OR the feature flag off entirely.
+      const wantsTelegram = prefs.telegramEnabled === true
+        && Config.FEATURES && Config.FEATURES.TELEGRAM
+        && _hasActiveChannel(uid, NOTIFICATION_CHANNEL.TELEGRAM);
+      const wantsChat = prefs.chatEnabled === true
+        && Config.FEATURES && Config.FEATURES.GOOGLE_CHAT
+        && _hasActiveChannel(uid, NOTIFICATION_CHANNEL.CHAT);
 
-      // If they only want email, we still write the row (so the
-      // email worker can pick it up) but mark it as auto-read so it
-      // doesn't clutter the Bell.
+      // Skip only if EVERY channel is off (in-app + email + telegram + chat).
+      if (!prefs.inAppEnabled && !prefs.emailEnabled && !wantsTelegram && !wantsChat) {
+        return;
+      }
+
+      // If they only want side-channel delivery (email / telegram / chat)
+      // but not in-app, we still write the row (so the workers can pick
+      // it up) but mark it as auto-read so it doesn't clutter the Bell.
       const isRead = !prefs.inAppEnabled;
       const row = Object.assign({}, body, {
         userId: uid,
         isRead: isRead,
         readAt: isRead ? DateUtil.nowIso() : '',
         emailStatus: prefs.emailEnabled ? NOTIFICATION_EMAIL_STATUS.PENDING : '',
+        telegramStatus: wantsTelegram ? NOTIFICATION_CHANNEL_STATUS.PENDING : '',
+        chatStatus: wantsChat ? NOTIFICATION_CHANNEL_STATUS.PENDING : '',
       });
       rows.push(row);
     });
     if (!rows.length) return [];
     return NotificationRepository.insertMany(rows, ctx);
+  }
+
+  /**
+   * Cheap check: does the user have an ACTIVE binding for a given
+   * external channel? Wrapped in try/catch because the Repository
+   * (or the sheet itself, on a workspace that hasn't migrated yet)
+   * may not exist during a slow rollout — in that case we degrade
+   * silently and just don't fan out to that channel.
+   */
+  function _hasActiveChannel(userId, channel) {
+    try {
+      if (typeof UserNotificationChannelRepository === 'undefined') return false;
+      const row = UserNotificationChannelRepository.findByUserAndChannel(userId, channel);
+      if (!row) return false;
+      if (row.isDeleted) return false;
+      return row.status === NOTIFICATION_CHANNEL_LINK_STATUS.ACTIVE;
+    } catch (_e) {
+      return false;
+    }
   }
 
   function _safe(fn) {
@@ -1145,10 +1386,10 @@ const NotificationService = (function () {
 
   function _roleLabel(role) {
     return {
-      PM: 'Project Manager',
+      PM: 'Manager On-site',
       FINANCE: 'Finance',
-      DIRECTOR: 'Director',
-      OM: 'Operation Manager',
+      DIRECTOR: 'Head of Operations',
+      OM: 'Lead Operation Manager',
     }[role] || role;
   }
 
@@ -1186,6 +1427,73 @@ const NotificationService = (function () {
     return new Date(t).toISOString().substring(0, 10);
   }
 
+  /**
+   * Phase 3i — PM handover fan-out. Notifies both the outgoing and
+   * incoming PM (they lose / gain full inbox visibility of the
+   * project), plus every OM assigned to the project and any active
+   * Head of Operations user, so senior leadership sees the transition
+   * without having to poll the audit log. In-app only — no separate
+   * email/telegram category so we don't spam channels; consumers can
+   * still opt in to Project category later.
+   */
+  function emitProjectHandover(input) {
+    if (!input || !input.project) return;
+    _safe(function () {
+      const project = input.project;
+      const from = input.fromEmployee || {};
+      const to = input.toEmployee || {};
+      const fromLabel = [from.firstName, from.lastName].filter(Boolean).join(' ')
+        || from.email || 'Previous PM';
+      const toLabel = [to.firstName, to.lastName].filter(Boolean).join(' ')
+        || to.email || 'New PM';
+
+      // Resolve outgoing / incoming user ids from employee ids.
+      const fromUserIds = UserRepository.findAll()
+        .filter(function (u) { return u.employeeId === from.id; })
+        .map(function (u) { return u.id; });
+      const toUserIds = UserRepository.findAll()
+        .filter(function (u) { return u.employeeId === to.id; })
+        .map(function (u) { return u.id; });
+
+      // Operational leadership on this project + org-level HoO.
+      const projectOms = _operationManagersFor(project.id);
+      const hoo = _usersWithRoleCode(ROLE_CODES.DIRECTOR);
+
+      const shared = {
+        category: NOTIFICATION_CATEGORY.PROJECT,
+        type: NOTIFICATION_TYPE.PROJECT_HANDOVER,
+        link: '#/projects/' + project.id,
+        relatedType: 'project',
+        relatedId: project.id,
+      };
+      const effective = input.effectiveDate || DateUtil.todayIso();
+      const reasonPart = input.reason ? ' Reason: ' + input.reason + '.' : '';
+
+      _emitToMany(fromUserIds, Object.assign({}, shared, {
+        title: 'Project handover — you transferred a project',
+        body: 'You transferred ' + (project.projectCode || project.name) +
+          ' to ' + toLabel + ' effective ' + effective + '.' + reasonPart,
+      }), input.actor);
+
+      _emitToMany(toUserIds, Object.assign({}, shared, {
+        title: 'You are the new Manager On-site',
+        body: 'You were assigned as the incoming PM for ' +
+          (project.projectCode || project.name) +
+          ' (from ' + fromLabel + ') effective ' + effective +
+          '. Any pending approvals for this project are now in your inbox.' + reasonPart,
+      }), input.actor);
+
+      const oversight = projectOms.concat(hoo).filter(function (id) {
+        return fromUserIds.indexOf(id) === -1 && toUserIds.indexOf(id) === -1;
+      });
+      _emitToMany(oversight, Object.assign({}, shared, {
+        title: 'PM handover on ' + (project.projectCode || project.name),
+        body: fromLabel + ' handed over ' + (project.projectCode || project.name) +
+          ' to ' + toLabel + ' effective ' + effective + '.' + reasonPart,
+      }), input.actor);
+    });
+  }
+
   return {
     // Emit
     emitExpenseSubmitted: emitExpenseSubmitted,
@@ -1204,6 +1512,8 @@ const NotificationService = (function () {
     emitCashAdvanceRejected: emitCashAdvanceRejected,
     emitCashAdvanceDisbursed: emitCashAdvanceDisbursed,
     emitCashAdvanceSettlementSubmitted: emitCashAdvanceSettlementSubmitted,
+    emitCashAdvanceSettlementDecision: emitCashAdvanceSettlementDecision,
+    emitCashAdvanceSettlementReminder: emitCashAdvanceSettlementReminder,
     emitCashAdvanceSettled: emitCashAdvanceSettled,
     emitCashAdvanceOverdue: emitCashAdvanceOverdue,
     // Project issues (Phase 2c)
@@ -1237,6 +1547,8 @@ const NotificationService = (function () {
     emitTimesheetRejected: emitTimesheetRejected,
     emitTimesheetLocked: emitTimesheetLocked,
     emitTimesheetReminder: emitTimesheetReminder,
+    // Project — Phase 3i
+    emitProjectHandover: emitProjectHandover,
 
     // Query
     list: list,

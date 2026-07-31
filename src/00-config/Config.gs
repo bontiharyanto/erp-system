@@ -73,6 +73,27 @@ const Config = Object.freeze({
     // effectively pre-approves that much future spend.
     BUDGET_REQUEST_PM_THRESHOLD: 5000000,      // IDR 5,000,000
     BUDGET_REQUEST_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
+    // Phase 3j — Field Ops cash advance (Supervisor always at rung 0).
+    //   Supervisor (always)
+    //     → PM     (≥ FIELD_OPS_PM_THRESHOLD)
+    //     → OM     (≥ FIELD_OPS_OM_THRESHOLD)
+    //     → Finance (always — money is leaving the company)
+    //     → Head of Ops (≥ FIELD_OPS_DIRECTOR_THRESHOLD)
+    //
+    // Thresholds mirror the Standard cash-advance ladder but shift PM
+    // upward so smaller field visits (under IDR 5M — the everyday
+    // engineer bensin+toll+parkir kind of visit) go straight from the
+    // Supervisor to Finance without waiting on a Manager On-site.
+    FIELD_OPS_PM_THRESHOLD: 5000000,       // IDR 5,000,000
+    FIELD_OPS_OM_THRESHOLD: 20000000,       // IDR 20,000,000
+    FIELD_OPS_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
+    // Phase 3k — Field Ops settlement SLA.
+    //   settlementDueDate = disbursedAt + FIELD_OPS_SETTLEMENT_SLA_DAYS
+    //   Value is calendar days (not business days) per policy choice.
+    //   Reminders fire at the offsets in FIELD_OPS_SETTLEMENT_REMINDERS
+    //   — negatives = warnings before due, positives = overdue nags.
+    FIELD_OPS_SETTLEMENT_SLA_DAYS: 10,
+    FIELD_OPS_SETTLEMENT_REMINDERS: [-3, 0, 1, 3, 7],
   },
 
   /** Password hashing parameters. */
@@ -178,6 +199,43 @@ const Config = Object.freeze({
     MAX_ATTACHMENT_BYTES: 25 * 1024 * 1024,
     MAX_UPLOAD_PAYLOAD_BYTES: 34 * 1024 * 1024,
     MAX_ATTACHMENTS_PER_ISSUE: 20,
+
+    // ---------------------------------------------------------------
+    // Auto-escalation ladder (Phase 3h).
+    //
+    // Every issue starts assigned at a level in the ladder. If the
+    // assignee doesn't move it out of `Open` before the deadline,
+    // the escalation worker (setupIssueEscalationTrigger, runs every
+    // ESCALATION_SWEEP_MINUTES) reassigns to the next level up.
+    //
+    // Times are in BUSINESS hours (Mon–Fri 08:00–17:00, TZ =
+    // Config.DEFAULT_TIMEZONE). An issue raised on Friday 16:30
+    // Critical (1h SLA) escalates Friday 17:00 → skip weekend →
+    // Monday 08:30.
+    //
+    // The trigger sweep interval SHOULD be smaller than the tightest
+    // SLA to keep drift bounded — with Critical=1h, a 15-min sweep
+    // means worst-case 75 min from missed SLA to escalation.
+    // ---------------------------------------------------------------
+    ESCALATION: {
+      ENABLED: true,
+      SWEEP_MINUTES: 15,
+      LADDER: ['Supervisor', 'PM', 'OM', 'Director'],
+      // SLA per priority, measured in BUSINESS hours from
+      // assignedAt (or from the previous escalation, whichever is
+      // later).
+      SLA_BUSINESS_HOURS_BY_PRIORITY: {
+        Critical: 1,
+        High: 4,
+        Medium: 8,   // 1 business day
+        Low: 24,     // 3 business days
+      },
+      BUSINESS_HOURS: {
+        START_HOUR: 8,           // 08:00
+        END_HOUR: 17,            // 17:00 (9 business hours per day)
+        WORKING_DAYS: [1, 2, 3, 4, 5],  // Mon=1, Sun=0 (JS Date.getDay)
+      },
+    },
   },
 
   /**
@@ -467,6 +525,76 @@ const Config = Object.freeze({
     VISIBLE_SUBFOLDERS: ['contracts', 'photos', 'reports'],
   },
 
+  /**
+   * Notification multi-channel delivery (Phase 3g).
+   *
+   * Two additional side-channels alongside the existing Email queue:
+   *
+   *   • TELEGRAM — outbound via `sendMessage` on the Telegram Bot API;
+   *     inbound via long-polling `getUpdates` (avoids exposing a
+   *     public webhook, which would require flipping the deployment
+   *     access from DOMAIN to ANYONE_ANONYMOUS).
+   *   • CHAT — outbound only via per-user Google Chat Incoming
+   *     Webhook URL. Users create a "personal notifications" space
+   *     in Chat, add an Incoming Webhook app, and paste the webhook
+   *     URL into their Preferences page. No OAuth, no Chat App
+   *     deployment. Fully user-owned identifier.
+   *
+   * All queues mirror the EmailService pattern: the Notifications row
+   * carries `<channel>Status`, `<channel>Attempts`, `<channel>SentAt`,
+   * `<channel>Error` columns; a scheduled worker (`processTelegramQueue`,
+   * `processGoogleChatQueue`) sweeps rows whose status = 'pending' and
+   * flips to 'sent' / 'failed'.
+   *
+   * Feature flags default OFF — both channels only "turn on" once the
+   * admin has (a) set the Telegram bot token in ScriptProperties, or
+   * (b) at least one user has bound a Chat webhook URL.
+   */
+  NOTIFICATION_CHANNELS: {
+    TELEGRAM: {
+      /** Max delivery attempts before flipping status → 'failed'. */
+      MAX_ATTEMPTS: 5,
+      /** Rows in Notifications with telegramStatus='pending' become
+       *  eligible for delivery after this delay (min). */
+      QUEUE_MIN_AGE_MINUTES: 0,
+      /** How many rows per worker invocation. Telegram Bot API limits
+       *  1 msg/sec per chat and 30 msg/sec globally; a batch of 30
+       *  sleeps ~1 s between messages, well inside the 6-min ceiling. */
+      MAX_PER_RUN: 30,
+      /** HTTP timeout for the Bot API call. Bot API is usually <1 s. */
+      HTTP_TIMEOUT_MS: 10000,
+      /** Long-polling cadence for /link, /unlink, /help commands.
+       *  Trigger runs `pollTelegramUpdates` every N minutes. */
+      POLL_EVERY_MINUTES: 5,
+      /** Max updates fetched per poll. */
+      POLL_LIMIT: 100,
+      /** Long-poll timeout in seconds (0 = short poll — safest for
+       *  Apps Script's 6-min execution ceiling). */
+      POLL_TIMEOUT_SECONDS: 0,
+      /** How long a user-issued link code stays valid before it must be
+       *  regenerated. Codes are one-time and single-use. */
+      LINK_CODE_TTL_MINUTES: 15,
+      /** Base delay for retry backoff (ms). Applied linearly per
+       *  attempt: attempt 2 = 1×base, attempt 3 = 2×base, etc. */
+      RETRY_BASE_DELAY_MS: 1000,
+    },
+    CHAT: {
+      MAX_ATTEMPTS: 5,
+      QUEUE_MIN_AGE_MINUTES: 0,
+      /** Chat Incoming Webhook is per-space at ~60 msg/min. Cap runs
+       *  well under so bursty runs don't get throttled. */
+      MAX_PER_RUN: 30,
+      HTTP_TIMEOUT_MS: 10000,
+      RETRY_BASE_DELAY_MS: 1000,
+      /** Webhook URL regex — matches the official Chat incoming
+       *  webhook host `chat.googleapis.com/v1/spaces/…/messages`. */
+      WEBHOOK_URL_HOST: 'chat.googleapis.com',
+    },
+    /** How often to sweep pending rows for each channel (minutes).
+     *  Uses `everyMinutes()` which requires one of 1, 5, 10, 15, 30. */
+    WORKER_INTERVAL_MINUTES: 15,
+  },
+
   /** Audit log retention (days). Set to 0 for indefinite. */
   AUDIT_LOG_RETENTION_DAYS: 0,
 
@@ -499,6 +627,11 @@ const Config = Object.freeze({
     DARK_MODE: true, // Phase 2j
     TIMESHEET: true, // Phase 3a
     CLIENT_PORTAL: true, // Phase 3c-α — Client-facing read-only portal
+    // Phase 3g — Multi-channel notification delivery. Both flags OFF
+    // by default; admin flips on after setting bot token (Telegram)
+    // or after documenting the per-user webhook flow (Chat).
+    TELEGRAM: true,
+    GOOGLE_CHAT: false,
   },
 
   /** Environment: 'dev' | 'staging' | 'prod'. Read from ScriptProperties at boot. */

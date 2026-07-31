@@ -234,6 +234,9 @@ const BudgetRequestService = (function () {
     PermissionService.require(ctx, 'budgetRequest', 'read', 'own');
     let rows = BudgetRequestRepository.findAll();
 
+    // Defense-in-depth: scope filter (team=your projects, own=you requested).
+    rows = ScopeService.scopeRows(rows, ctx, 'budgetRequest');
+
     if (payload) {
       if (payload.projectId) {
         rows = rows.filter(function (r) { return r.projectId === payload.projectId; });
@@ -297,6 +300,7 @@ const BudgetRequestService = (function () {
     if (!payload || !payload.id) throw ValidationError('id is required.');
     const rec = BudgetRequestRepository.findById(payload.id);
     if (!rec) throw NotFoundError('BudgetRequest', payload.id);
+    ScopeService.requireRowVisible(rec, ctx, 'budgetRequest');
     return Response.ok(_expand(rec));
   }
 

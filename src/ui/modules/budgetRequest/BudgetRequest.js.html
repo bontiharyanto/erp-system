@@ -29,6 +29,7 @@
     var STATUS_BADGES = {
       Draft: 'secondary',
       PendingPM: 'info',
+      PendingOM: 'info',
       PendingFinance: 'info',
       PendingDirector: 'info',
       Approved: 'success',
@@ -37,9 +38,10 @@
     };
     var STATUS_LABELS = {
       Draft: 'Draft',
-      PendingPM: 'Pending PM',
+      PendingPM: 'Pending Manager On-site',
+      PendingOM: 'Pending Lead Operation Manager',
       PendingFinance: 'Pending Finance',
-      PendingDirector: 'Pending Director',
+      PendingDirector: 'Pending Head of Operations',
       Approved: 'Approved',
       Applied: 'Applied',
       Rejected: 'Rejected',
@@ -51,7 +53,7 @@
       Transfer: 'info',
     };
 
-    var STEP_LABEL = { PM: 'Project Manager', FINANCE: 'Finance', DIRECTOR: 'Director' };
+    var STEP_LABEL = { PM: 'Manager On-site', FINANCE: 'Finance', DIRECTOR: 'Head of Operations', OM: 'Lead Operation Manager' };
     var STEP_ICON = {
       approved: { icon: 'check_circle', cls: 'text-success' },
       rejected: { icon: 'cancel', cls: 'text-danger' },
@@ -117,12 +119,15 @@
      */
     function ensureBudgetDetails(projectId) {
       if (!projectId) return Promise.resolve([]);
-      if (STATE.maByProject[projectId]) return Promise.resolve(STATE.maByProject[projectId]);
+      // Explicit-key cache — empty [] is a valid "we already asked" answer.
+      if (Object.prototype.hasOwnProperty.call(STATE.maByProject, projectId)) {
+        return Promise.resolve(STATE.maByProject[projectId]);
+      }
       var approvedBudgets = STATE.budgets.filter(function (b) {
         return b.projectId === projectId && b.status === 'Approved';
       });
       var fetches = approvedBudgets.map(function (b) {
-        if (STATE.budgetDetailsByBudget[b.id]) return Promise.resolve();
+        if (Object.prototype.hasOwnProperty.call(STATE.budgetDetailsByBudget, b.id)) return Promise.resolve();
         return ERP.api('budget.get', { id: b.id })
           .then(function (data) { STATE.budgetDetailsByBudget[b.id] = (data && data.details) || []; })
           .catch(function () { STATE.budgetDetailsByBudget[b.id] = []; });
@@ -585,7 +590,7 @@
           if (confirm('Delete this draft request?')) doAction('budgetRequest.delete', { id: rec.id }, 'Deleted', '#/budget-requests');
         });
       }
-      if (status === 'PendingPM' || status === 'PendingFinance' || status === 'PendingDirector') {
+      if (status === 'PendingPM' || status === 'PendingOM' || status === 'PendingFinance' || status === 'PendingDirector') {
         btn('btn-success', 'check', 'Approve', function () { doAction('budgetRequest.approve', { id: rec.id }, 'Approved'); });
         btn('btn-outline-danger', 'cancel', 'Reject', function () { openRejectModal(rec); });
       }

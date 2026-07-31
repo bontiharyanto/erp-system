@@ -33,12 +33,18 @@
   registerRoute('cashAdvance.list', function (p, ctx) { return CashAdvanceService.list(p, ctx); });
   registerRoute('cashAdvance.get', function (p, ctx) { return CashAdvanceService.get(p, ctx); });
   registerRoute('cashAdvance.upsert', function (p, ctx) { return CashAdvanceService.upsert(p, ctx); });
+  // Phase 3j — Field Ops sub-type (site visit / BTS repair form).
+  registerRoute('cashAdvance.upsertFieldOps', function (p, ctx) { return CashAdvanceService.upsertFieldOps(p, ctx); });
   registerRoute('cashAdvance.submit', function (p, ctx) { return CashAdvanceService.submit(p, ctx); });
   registerRoute('cashAdvance.approve', function (p, ctx) { return CashAdvanceService.approve(p, ctx); });
   registerRoute('cashAdvance.reject', function (p, ctx) { return CashAdvanceService.reject(p, ctx); });
   registerRoute('cashAdvance.revise', function (p, ctx) { return CashAdvanceService.revise(p, ctx); });
   registerRoute('cashAdvance.disburse', function (p, ctx) { return CashAdvanceService.disburse(p, ctx); });
   registerRoute('cashAdvance.submitSettlement', function (p, ctx) { return CashAdvanceService.submitSettlement(p, ctx); });
+  // Phase 3k — Field Ops settlement review (Supervisor → OM) + refund.
+  registerRoute('cashAdvance.approveSettlement', function (p, ctx) { return CashAdvanceService.approveSettlement(p, ctx); });
+  registerRoute('cashAdvance.rejectSettlement', function (p, ctx) { return CashAdvanceService.rejectSettlement(p, ctx); });
+  registerRoute('cashAdvance.recordExcessRefund', function (p, ctx) { return CashAdvanceService.recordExcessRefund(p, ctx); });
   registerRoute('cashAdvance.finalizeSettlement', function (p, ctx) { return CashAdvanceService.finalizeSettlement(p, ctx); });
   registerRoute('cashAdvance.delete', function (p, ctx) { return CashAdvanceService.remove(p, ctx); });
 
