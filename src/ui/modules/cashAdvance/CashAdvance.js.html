@@ -743,6 +743,21 @@
       STATE.current = null;
 
       document.getElementById('erp-ca-new-btn').addEventListener('click', function () { openFormModal(null); });
+
+      // Hide the General "New cash advance" button for Employees —
+      // field engineers should always use "Pengajuan Operasional"
+      // (Field Ops) so their requests get the Supervisor-first chain,
+      // ticket linkage, and RAB itemization. The Field Ops button
+      // stays visible via data-perm=cashAdvance:create:own (which
+      // Employee has). Route deep-link via #/cash-advances still
+      // opens the list (they can view their own CAs), but the modal
+      // is inaccessible without the button.
+      var me = ERP.session.getUser();
+      var newBtn = document.getElementById('erp-ca-new-btn');
+      if (me && newBtn && me.roleCode === 'EMPLOYEE') {
+        newBtn.style.display = 'none';
+      }
+
       var caExport = document.getElementById('erp-ca-export-link');
       if (caExport && ERP.can && ERP.can('report', 'read', 'own')) caExport.hidden = false;
 
