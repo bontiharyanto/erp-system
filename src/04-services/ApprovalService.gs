@@ -230,6 +230,59 @@ const ApprovalService = (function () {
     return _autoSkipSelfApprovals(chain, requesterUserId);
   }
 
+  /**
+   * Phase 3k — Field Ops settlement chain (Supervisor → OM).
+   *
+   * Fires when an engineer clicks "Submit Settlement" on a Disbursed
+   * FieldOps CA. The two reviewers look at the evidence packet (nota +
+   * photos + actualAmount vs original RAB) before the Finance step.
+   *
+   * Uses `approve.settlementSupervisor` / `approve.settlementOm`
+   * permission suffixes so an OM approving an expense chain and an OM
+   * approving a settlement remain independently grantable.
+   */
+  function buildFieldOpsSettlementChain(advance, requesterUserId) {
+    const projectId = advance.projectId || null;
+    let requesterEmployeeId = advance.requesterEmployeeId || null;
+    if (!requesterEmployeeId && advance.requesterId) {
+      try {
+        const u = UserRepository.findById(advance.requesterId);
+        if (u && u.employeeId) requesterEmployeeId = u.employeeId;
+      } catch (_e) { /* noop */ }
+    }
+    const steps = [];
+    let idx = 0;
+    const sup = _makeStep(idx++, 'SUPERVISOR', 'cashAdvance', 'approve.settlementSupervisor', projectId);
+    sup.requesterEmployeeId = requesterEmployeeId || null;
+    steps.push(sup);
+    steps.push(_makeStep(idx++, 'OM', 'cashAdvance', 'approve.settlementOm', projectId));
+
+    const chain = {
+      version: VERSION,
+      kind: 'cashAdvanceSettlement',
+      subKind: 'fieldOps',
+      createdAt: DateUtil.nowIso(),
+      steps: steps,
+      currentIndex: 0,
+      terminal: false,
+      terminalReason: null,
+    };
+    return _autoSkipSelfApprovals(chain, requesterUserId);
+  }
+
+  /**
+   * Given a settlement chain, return the CA status that should be
+   * persisted. Terminal chain → PENDING_SETTLEMENT (Finance takes over).
+   */
+  function fieldOpsSettlementStatusFor(chain) {
+    if (!chain || chain.terminal) return CASH_ADVANCE_STATUS.PENDING_SETTLEMENT;
+    const step = chain.steps[chain.currentIndex];
+    if (!step) return CASH_ADVANCE_STATUS.PENDING_SETTLEMENT;
+    if (step.role === 'SUPERVISOR') return CASH_ADVANCE_STATUS.PENDING_SETTLEMENT_SUPERVISOR;
+    if (step.role === 'OM')         return CASH_ADVANCE_STATUS.PENDING_SETTLEMENT_OM;
+    return CASH_ADVANCE_STATUS.PENDING_SETTLEMENT;
+  }
+
   function _supervisorStep(index, resource, projectId, requesterEmployeeId) {
     const step = _makeStep(index, 'SUPERVISOR', resource, 'approve.supervisor', projectId);
     // Carry requesterEmployeeId as a hint on the step so approver
@@ -705,6 +758,8 @@ const ApprovalService = (function () {
     buildBudgetChain: buildBudgetChain,
     buildCashAdvanceChain: buildCashAdvanceChain,
     buildBudgetRequestChain: buildBudgetRequestChain,
+    buildFieldOpsSettlementChain: buildFieldOpsSettlementChain,
+    fieldOpsSettlementStatusFor: fieldOpsSettlementStatusFor,
     currentStep: currentStep,
     statusFor: statusFor,
     budgetStatusFor: budgetStatusFor,

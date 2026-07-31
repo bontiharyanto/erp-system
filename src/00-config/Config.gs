@@ -87,6 +87,13 @@ const Config = Object.freeze({
     FIELD_OPS_PM_THRESHOLD: 5000000,       // IDR 5,000,000
     FIELD_OPS_OM_THRESHOLD: 20000000,       // IDR 20,000,000
     FIELD_OPS_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
+    // Phase 3k — Field Ops settlement SLA.
+    //   settlementDueDate = disbursedAt + FIELD_OPS_SETTLEMENT_SLA_DAYS
+    //   Value is calendar days (not business days) per policy choice.
+    //   Reminders fire at the offsets in FIELD_OPS_SETTLEMENT_REMINDERS
+    //   — negatives = warnings before due, positives = overdue nags.
+    FIELD_OPS_SETTLEMENT_SLA_DAYS: 10,
+    FIELD_OPS_SETTLEMENT_REMINDERS: [-3, 0, 1, 3, 7],
   },
 
   /** Password hashing parameters. */

@@ -362,8 +362,17 @@ const NotificationService = (function () {
   function emitCashAdvanceSettlementSubmitted(advance, ctx) {
     if (!advance) return;
     _safe(function () {
-      // Notify all Finance users — settlements land in Finance's inbox.
-      const recipients = _usersWithRoleCode('FINANCE');
+      // Phase 3k — Field Ops settlement goes to Supervisor first, then
+      // OM, then Finance. Notify the CURRENT step's approvers only so
+      // the earlier layers aren't flooded before their turn.
+      let recipients = [];
+      if (advance.type === 'FieldOps' && advance.settlementApprovalChain) {
+        const chain = ApprovalService.parse(advance.settlementApprovalChain);
+        const step = chain && chain.steps[chain.currentIndex];
+        recipients = _resolveApproversForStep(step, advance);
+      } else {
+        recipients = _usersWithRoleCode('FINANCE');
+      }
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
         type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_SUBMITTED,
@@ -371,6 +380,128 @@ const NotificationService = (function () {
         body: _actorLabel(ctx) + ' submitted settlement for ' + advance.advanceNumber +
           ' (advance ' + _amount(advance) +
           ', actual ' + _amount({ amount: advance.settlementActualAmount, currency: advance.currency }) + ').',
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Phase 3k — a Supervisor or OM decided on a Field Ops settlement.
+   *   info.decision  'approved' | 'rejected'
+   *   info.chain     the freshly-advanced chain (approved case)
+   *   info.reason    rejection reason (rejected case)
+   *   info.actorId   the reviewer's user id
+   *
+   * Approved path notifies the NEXT step (or the requester + Finance
+   * when the chain is terminal). Rejected path notifies the requester
+   * so they can fix + re-submit.
+   */
+  function emitCashAdvanceSettlementDecision(advance, info, ctx) {
+    if (!advance || !info) return;
+    _safe(function () {
+      const decision = info.decision;
+      if (decision === 'approved') {
+        // If chain still has steps → notify next reviewer.
+        // If chain finished → notify Finance to finalize + requester.
+        const chain = info.chain;
+        if (chain && !chain.terminal && chain.steps[chain.currentIndex]) {
+          const nextStep = chain.steps[chain.currentIndex];
+          const recipients = _resolveApproversForStep(nextStep, advance);
+          _emitToMany(recipients, {
+            category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+            type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_APPROVED,
+            title: 'Settlement approved — your turn',
+            body: 'Settlement for ' + advance.advanceNumber + ' approved by ' +
+              _actorLabel(ctx) + '. Please review.',
+            link: '#/cash-advances/' + advance.id,
+            relatedType: 'cashAdvance',
+            relatedId: advance.id,
+          }, ctx);
+        } else {
+          // Chain terminal — Finance takes over + requester informed.
+          const finance = _usersWithRoleCode('FINANCE');
+          const combined = finance.slice();
+          if (advance.requesterId && combined.indexOf(advance.requesterId) === -1) {
+            combined.push(advance.requesterId);
+          }
+          _emitToMany(combined, {
+            category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+            type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_APPROVED,
+            title: 'Settlement ready for Finance',
+            body: 'Settlement for ' + advance.advanceNumber +
+              ' cleared Supervisor + OM review. Finance to finalize.',
+            link: '#/cash-advances/' + advance.id,
+            relatedType: 'cashAdvance',
+            relatedId: advance.id,
+          }, ctx);
+        }
+        return;
+      }
+      // Rejected — send back to the requester.
+      const reason = info.reason || '';
+      _emitToMany([advance.requesterId].filter(Boolean), {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_REJECTED,
+        title: 'Settlement rejected — please revise',
+        body: 'Settlement for ' + advance.advanceNumber + ' was rejected by ' +
+          _actorLabel(ctx) + '. Reason: ' + reason,
+        link: '#/cash-advances/' + advance.id,
+        relatedType: 'cashAdvance',
+        relatedId: advance.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Phase 3k — SLA reminder for a Disbursed Field Ops CA that is
+   * approaching (offset <= 0) or past (offset > 0) its 10-day
+   * settlement due date. Recipients: employee (requester), their
+   * Supervisor (project + dept-manager fallback), and the project OM.
+   */
+  function emitCashAdvanceSettlementReminder(advance, info, ctx) {
+    if (!advance || !info) return;
+    _safe(function () {
+      const bag = [];
+      if (advance.requesterId) bag.push(advance.requesterId);
+      // Supervisor recipients — mirror the settlement supervisor resolver.
+      if (advance.projectId) {
+        _siteSupervisorsFor(advance.projectId).forEach(function (uid) {
+          if (bag.indexOf(uid) === -1) bag.push(uid);
+        });
+      }
+      // Dept manager fallback (org-hierarchy path).
+      if (advance.requesterId) {
+        try {
+          const u = UserRepository.findById(advance.requesterId);
+          if (u && u.employeeId) {
+            const mgr = _departmentManagerUserFor(u.employeeId);
+            if (mgr && bag.indexOf(mgr) === -1) bag.push(mgr);
+          }
+        } catch (_e) { /* noop */ }
+      }
+      // Project OM.
+      if (advance.projectId) {
+        _operationManagersFor(advance.projectId).forEach(function (uid) {
+          if (bag.indexOf(uid) === -1) bag.push(uid);
+        });
+      }
+      const off = Number(info.offset);
+      const days = Number(info.daysFromDue);
+      const label = off < 0
+        ? 'Reminder: settlement due in ' + Math.abs(off) + ' day(s)'
+        : off === 0
+          ? 'Settlement due TODAY'
+          : 'OVERDUE: settlement ' + off + ' day(s) past due';
+      _emitToMany(bag, {
+        category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
+        type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_REMINDER,
+        title: label + ' — ' + advance.advanceNumber,
+        body: 'Field visit CA ' + advance.advanceNumber +
+          ' (' + _amount(advance) + ') was disbursed on ' +
+          (advance.disbursedAt || 'unknown') +
+          '. Employee must upload nota + submit settlement within 10 days. Days from due: ' + days + '.',
         link: '#/cash-advances/' + advance.id,
         relatedType: 'cashAdvance',
         relatedId: advance.id,
@@ -1381,6 +1512,8 @@ const NotificationService = (function () {
     emitCashAdvanceRejected: emitCashAdvanceRejected,
     emitCashAdvanceDisbursed: emitCashAdvanceDisbursed,
     emitCashAdvanceSettlementSubmitted: emitCashAdvanceSettlementSubmitted,
+    emitCashAdvanceSettlementDecision: emitCashAdvanceSettlementDecision,
+    emitCashAdvanceSettlementReminder: emitCashAdvanceSettlementReminder,
     emitCashAdvanceSettled: emitCashAdvanceSettled,
     emitCashAdvanceOverdue: emitCashAdvanceOverdue,
     // Project issues (Phase 2c)

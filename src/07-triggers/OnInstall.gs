@@ -1584,6 +1584,43 @@ const OnInstall = (function () {
     return { removed: removed };
   }
 
+  /**
+   * Phase 3k — daily 08:00 sweep that emails settlement SLA reminders
+   * for Field Ops CAs. Runs `runCashAdvanceSettlementReminderSweep`
+   * once per day; the sweep is idempotent per CA × offset so
+   * re-running doesn't produce duplicate emails.
+   */
+  function installSettlementReminderTrigger() {
+    const installed = { created: [], skipped: [] };
+    const already = ScriptApp.getProjectTriggers().some(function (t) {
+      return t.getHandlerFunction() === 'runCashAdvanceSettlementReminderSweep';
+    });
+    if (already) {
+      installed.skipped.push('runCashAdvanceSettlementReminderSweep (already installed)');
+    } else {
+      ScriptApp.newTrigger('runCashAdvanceSettlementReminderSweep')
+        .timeBased()
+        .atHour(8) // 08:00 local (Apps Script uses script timezone)
+        .everyDays(1)
+        .create();
+      installed.created.push('runCashAdvanceSettlementReminderSweep (daily 08:00)');
+    }
+    console.log('installSettlementReminderTrigger: ' + JSON.stringify(installed));
+    return installed;
+  }
+
+  function uninstallSettlementReminderTrigger() {
+    const removed = [];
+    ScriptApp.getProjectTriggers().forEach(function (t) {
+      if (t.getHandlerFunction() === 'runCashAdvanceSettlementReminderSweep') {
+        ScriptApp.deleteTrigger(t);
+        removed.push('runCashAdvanceSettlementReminderSweep');
+      }
+    });
+    console.log('uninstallSettlementReminderTrigger: ' + JSON.stringify(removed));
+    return { removed: removed };
+  }
+
   // -------------------------------------------------------------------------
   // Phase 1f-β1 migration
   //
@@ -1727,6 +1764,10 @@ const OnInstall = (function () {
       'vehicleType', 'distanceKm', 'gmapDuration', 'driverPhone',
       'gmapScreenshotId', 'supportingDocId',
       'bankAccountName', 'bankName', 'bankAccountNumber',
+      // Phase 3k — settlement workflow columns.
+      'settlementDueDate', 'settlementApprovalChain',
+      'settlementRemindersSent',
+      'excessRefundReference', 'excessRefundedAt', 'excessRefundedBy',
     ], result);
 
     _ensureSheet(ss, SHEETS.CASH_ADVANCE_LINE_ITEMS, [
@@ -2346,6 +2387,8 @@ const OnInstall = (function () {
     uninstallBackupTrigger: uninstallBackupTrigger,
     installIssueEscalationTrigger: installIssueEscalationTrigger,
     uninstallIssueEscalationTrigger: uninstallIssueEscalationTrigger,
+    installSettlementReminderTrigger: installSettlementReminderTrigger,
+    uninstallSettlementReminderTrigger: uninstallSettlementReminderTrigger,
     _SCHEMA: SCHEMA,
   };
 })();
@@ -2538,6 +2581,27 @@ function runIssueEscalationSweep() {
     return ProjectIssueService.runEscalationSweep();
   } catch (err) {
     console.error('runIssueEscalationSweep failed: ' + (err && err.stack || err));
+    throw err;
+  }
+}
+
+// Phase 3k — settlement reminder trigger top-level bindings.
+function installSettlementReminderTrigger() {
+  return OnInstall.installSettlementReminderTrigger();
+}
+function uninstallSettlementReminderTrigger() {
+  return OnInstall.uninstallSettlementReminderTrigger();
+}
+
+/**
+ * Time-driven trigger entry point for the Field Ops settlement SLA
+ * reminders. Invoked daily at 08:00 local. Idempotent per CA × offset.
+ */
+function runCashAdvanceSettlementReminderSweep() {
+  try {
+    return CashAdvanceService.runSettlementReminderSweep();
+  } catch (err) {
+    console.error('runCashAdvanceSettlementReminderSweep failed: ' + (err && err.stack || err));
     throw err;
   }
 }

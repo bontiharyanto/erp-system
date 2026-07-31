@@ -1213,6 +1213,72 @@ Operasional Lapangan" — instead of the plain Cash Advance.
 Thresholds live in `Config.APPROVAL.FIELD_OPS_*`; adjust and re-deploy
 if the ladder needs tuning.
 
+## 4.8 Field Ops Settlement (Phase 3k)
+
+Setelah dana dicairkan (`Disbursed`), field engineer wajib menyelesaikan
+laporan pertanggung-jawaban dalam **10 hari kalender**. Alur closure-nya
+lewat 3 pintu (Supervisor → Lead Operation Manager → Finance) — bukan
+langsung Finance seperti General Cash Advance.
+
+### Timeline & SLA
+
+- **Hari 0** — CA di-`Disburse`. Sistem menyimpan `settlementDueDate =
+  disbursedAt + 10 hari`.
+- **Hari -3 / 0 / +1 / +3 / +7** — daily worker
+  `runCashAdvanceSettlementReminderSweep` mengirim email + in-app
+  notification ke Employee + Supervisor project + Lead Operation
+  Manager project. Cadence + offset dapat diubah lewat
+  `Config.APPROVAL.FIELD_OPS_SETTLEMENT_REMINDERS`. Idempoten — satu
+  offset hanya dikirim sekali per CA.
+
+### Alur Settlement
+
+1. **Employee — "Submit settlement"** dari detail CA `Disbursed`. Isi
+   `actualAmount`, upload nota + foto bukti kerja (via `attachReceipt`).
+   Untuk Field Ops → status jadi `PendingSettlementSupervisor`.
+2. **Supervisor** cek foto/nota kerja (kesesuaian pekerjaan). Klik
+   *Approve settlement* → status naik ke `PendingSettlementOM`. Kalau
+   *Reject settlement*, isi alasan, CA kembali ke `Disbursed` untuk
+   di-revisi employee. Reason di-log ke `notes` + audit trail.
+3. **Lead Operation Manager** cek kepatuhan biaya vs RAB awal. Sama
+   dengan step 2 — Approve atau Reject.
+4. **Finance** — Setelah OM approve, status jadi `PendingSettlement`
+   dan masuk ke inbox Finance. Bila `actualAmount < amount`
+   (kelebihan / excess), Finance **wajib** klik *Record excess
+   refund* dengan referensi transfer balik sebelum bisa *Finalize
+   settlement*. Bila `actualAmount > amount` (overspend), Finance
+   klik Finalize — sistem otomatis draft Expense reimbursement untuk
+   selisihnya (di-assign ke MA yang sama).
+5. Status akhir: `Settled`. Realisasi MA di-update, outstanding
+   advance dibersihkan.
+
+### RBAC — permission yang di-seed
+
+- Supervisor role: `cashAdvance:approve.settlementSupervisor:own`.
+- OM role: `cashAdvance:approve.settlementOm:own`.
+- Finance role: `cashAdvance:refund.record:all` +
+  `cashAdvance:settlement.finalize:all` (existing).
+
+### Instalasi trigger reminder
+
+```javascript
+installSettlementReminderTrigger()   // daily 08:00, idempotent
+runCashAdvanceSettlementReminderSweep()  // manual dry-run
+uninstallSettlementReminderTrigger() // remove trigger
+```
+
+### Kolom baru pada sheet `CashAdvances`
+
+| Kolom | Isi |
+|---|---|
+| `settlementDueDate` | ISO date — `disbursedAt + SLA_DAYS` (FieldOps only) |
+| `settlementApprovalChain` | JSON — sub-chain Supervisor→OM khusus settlement |
+| `settlementRemindersSent` | JSON array of offsets yang sudah di-kirim (idempotency) |
+| `excessRefundReference` | Bank ref / receipt id dari setoran balik |
+| `excessRefundedAt` | ISO ts saat refund direkam |
+| `excessRefundedBy` | userId Finance yang record refund |
+
+
 ---
 
 ## 5. Finance manual

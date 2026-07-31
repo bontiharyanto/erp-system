@@ -155,13 +155,22 @@ const CashAdvanceService = (function () {
 
     const chain = ApprovalService.parse(rec.approvalChain);
     const decoratedChain = chain ? ApprovalService.decorate(chain) : null;
+    // Phase 3k — decorate settlement chain for the detail view.
+    const settlementChain = ApprovalService.parse(rec.settlementApprovalChain);
+    const decoratedSettlementChain = settlementChain
+      ? ApprovalService.decorate(settlementChain) : null;
 
-    // Derived overdue flag — computed on read, not stored.
+    // Derived overdue flag — computed on read, not stored. Phase 3k
+    // extends this to include the SLA-based settlementDueDate.
     const now = Date.now();
     const dueTs = rec.expectedSettlementDate ? Date.parse(rec.expectedSettlementDate) : NaN;
-    const isOverdue = !isNaN(dueTs)
-      && (rec.status === CASH_ADVANCE_STATUS.DISBURSED)
-      && dueTs < now;
+    const slaDueTs = rec.settlementDueDate ? Date.parse(rec.settlementDueDate) : NaN;
+    const isOverdue = (
+      (!isNaN(dueTs) && rec.status === CASH_ADVANCE_STATUS.DISBURSED && dueTs < now)
+      || (!isNaN(slaDueTs) && rec.status === CASH_ADVANCE_STATUS.DISBURSED && slaDueTs < now)
+    );
+    const daysToSlaDue = !isNaN(slaDueTs)
+      ? Math.floor((slaDueTs - now) / (24 * 60 * 60 * 1000)) : null;
 
     const out = Object.assign({}, rec, {
       // Phase 3j — normalise type. Legacy rows have null type → General.
@@ -182,6 +191,8 @@ const CashAdvanceService = (function () {
       settledByName: settler.name,
       settledByEmail: settler.email,
       chain: decoratedChain,
+      settlementChain: decoratedSettlementChain,
+      settlementDaysToDue: daysToSlaDue,
       isOverdue: isOverdue,
     });
 
@@ -840,12 +851,26 @@ const CashAdvanceService = (function () {
       if (!rec) throw NotFoundError('CashAdvance', payload.id);
       _assertIn(DISBURSABLE, rec.status, 'disburse');
 
+      // Phase 3k — set settlement SLA due date for Field Ops CAs so
+      // the daily reminder sweep can locate stale, unsettled requests.
+      const disbursedAtIso = DateUtil.nowIso();
+      const isFieldOps = rec.type === CASH_ADVANCE_TYPE.FIELD_OPS;
+      const slaDays = Number((Config.APPROVAL || {}).FIELD_OPS_SETTLEMENT_SLA_DAYS) || 10;
+      let settlementDueDate = '';
+      if (isFieldOps) {
+        const due = new Date(disbursedAtIso);
+        due.setDate(due.getDate() + slaDays);
+        settlementDueDate = due.toISOString();
+      }
+
       const result = CashAdvanceRepository.update(rec.id, {
         status: CASH_ADVANCE_STATUS.DISBURSED,
         disbursedBy: ctx.userId,
-        disbursedAt: DateUtil.nowIso(),
+        disbursedAt: disbursedAtIso,
         paymentMethod: payload.paymentMethod,
         paymentReference: payload.paymentReference || '',
+        settlementDueDate: settlementDueDate,
+        settlementRemindersSent: isFieldOps ? '[]' : '',
       }, ctx);
 
       // Reserve the amount against the MA. If this fails, unwind status.
@@ -907,8 +932,19 @@ const CashAdvanceService = (function () {
       if (payload.notes) noteBits.push('[Settlement note] ' + payload.notes);
       const notes = noteBits.join('\n');
 
+      // Phase 3k — Field Ops routes settlement through Supervisor + OM
+      // before Finance. General CA keeps the direct-to-Finance flow.
+      let nextStatus = CASH_ADVANCE_STATUS.PENDING_SETTLEMENT;
+      let settlementChainJson = '';
+      if (rec.type === CASH_ADVANCE_TYPE.FIELD_OPS) {
+        const chain = ApprovalService.buildFieldOpsSettlementChain(rec, ctx.userId);
+        nextStatus = ApprovalService.fieldOpsSettlementStatusFor(chain);
+        settlementChainJson = ApprovalService.serialize(chain);
+      }
+
       const result = CashAdvanceRepository.update(rec.id, {
-        status: CASH_ADVANCE_STATUS.PENDING_SETTLEMENT,
+        status: nextStatus,
+        settlementApprovalChain: settlementChainJson,
         settlementSubmittedAt: DateUtil.nowIso(),
         settlementActualAmount: actual,
         settlementExcessAmount: excess,
@@ -969,6 +1005,18 @@ const CashAdvanceService = (function () {
       const actual = Number(rec.settlementActualAmount) || 0;
       const excess = Number(rec.settlementExcessAmount) || 0;
       const shortAmt = Number(rec.settlementShortAmount) || 0;
+
+      // Phase 3k — for Field Ops CAs with excess, refund receipt must
+      // be logged first (recordExcessRefund) — Finance cannot close
+      // the loop without seeing the money return.
+      if (rec.type === CASH_ADVANCE_TYPE.FIELD_OPS
+        && excess > 0
+        && !(rec.excessRefundReference && String(rec.excessRefundReference).trim())) {
+        throw ValidationError(
+          'Excess refund reference belum dicatat. Panggil cashAdvance.recordExcessRefund dulu.',
+          { excessRefundReference: 'Required before finalize when excess > 0.' }
+        );
+      }
 
       let linkedExpenseId = rec.linkedExpenseId || '';
 
@@ -1203,6 +1251,217 @@ const CashAdvanceService = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // Phase 3k — Settlement approval (Supervisor + OM) + refund + reminder
+  // -------------------------------------------------------------------------
+
+  const SETTLEMENT_REVIEWABLE = {
+    PendingSettlementSupervisor: true,
+    PendingSettlementOM: true,
+  };
+
+  function _requireSettlementActor(ctx, chain) {
+    if (!ApprovalService.canActOnCurrent(chain, ctx)) {
+      throw PermissionError('cashAdvance', 'approveSettlement');
+    }
+  }
+
+  /**
+   * Supervisor / OM approves the evidence packet on a FieldOps CA that
+   * has been submit-settled. Advances the chain; when both steps
+   * approve, status flips to PendingSettlement (Finance's inbox).
+   */
+  function approveSettlement(payload, ctx) {
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    return LockHelper.withLock(function () {
+      const rec = CashAdvanceRepository.findById(payload.id);
+      if (!rec) throw NotFoundError('CashAdvance', payload.id);
+      _assertIn(SETTLEMENT_REVIEWABLE, rec.status, 'approveSettlement');
+      const chain = ApprovalService.parse(rec.settlementApprovalChain);
+      if (!chain) throw ValidationError('Settlement approval chain missing.');
+      _requireSettlementActor(ctx, chain);
+
+      const advanced = ApprovalService.advanceOnApprove(chain, ctx.userId, payload.comment || '');
+      const nextStatus = ApprovalService.fieldOpsSettlementStatusFor(advanced);
+
+      const result = CashAdvanceRepository.update(rec.id, {
+        status: nextStatus,
+        settlementApprovalChain: ApprovalService.serialize(advanced),
+      }, ctx);
+
+      AuditService.log({
+        action: AUDIT_ACTION.APPROVE_SETTLEMENT,
+        module: AUDIT_MODULE.CASH_ADVANCE,
+        entityId: rec.id,
+        oldValue: rec,
+        newValue: result.newRecord,
+      }, ctx);
+
+      try {
+        NotificationService.emitCashAdvanceSettlementDecision(result.newRecord, {
+          decision: 'approved', chain: advanced, actorId: ctx.userId,
+        }, ctx);
+      } catch (_e) { /* best-effort */ }
+
+      return Response.ok(_expand(result.newRecord, {
+        includeAttachments: true, includeLinkedExpense: true,
+      }));
+    });
+  }
+
+  /**
+   * Supervisor / OM rejects the evidence — sends the CA back to
+   * Disbursed so the employee can re-upload receipts / correct the
+   * actualAmount and re-submit.
+   */
+  function rejectSettlement(payload, ctx) {
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    if (!payload.reason || !String(payload.reason).trim()) {
+      throw ValidationError('A reason is required to reject a settlement.', { reason: 'Required.' });
+    }
+    return LockHelper.withLock(function () {
+      const rec = CashAdvanceRepository.findById(payload.id);
+      if (!rec) throw NotFoundError('CashAdvance', payload.id);
+      _assertIn(SETTLEMENT_REVIEWABLE, rec.status, 'rejectSettlement');
+      const chain = ApprovalService.parse(rec.settlementApprovalChain);
+      if (!chain) throw ValidationError('Settlement approval chain missing.');
+      _requireSettlementActor(ctx, chain);
+
+      const result = CashAdvanceRepository.update(rec.id, {
+        status: CASH_ADVANCE_STATUS.DISBURSED,
+        settlementApprovalChain: '',
+        settlementSubmittedAt: '',
+        // Keep the actual/excess/short amounts so the employee can see
+        // what they entered on the previous attempt; they get
+        // overwritten on the next submitSettlement.
+        notes: (rec.notes || '') + '\n[Settlement rejected by ' + ctx.userId + '] ' + String(payload.reason).trim(),
+      }, ctx);
+
+      AuditService.log({
+        action: AUDIT_ACTION.REJECT_SETTLEMENT,
+        module: AUDIT_MODULE.CASH_ADVANCE,
+        entityId: rec.id,
+        oldValue: rec,
+        newValue: result.newRecord,
+      }, ctx);
+
+      try {
+        NotificationService.emitCashAdvanceSettlementDecision(result.newRecord, {
+          decision: 'rejected', reason: String(payload.reason).trim(), actorId: ctx.userId,
+        }, ctx);
+      } catch (_e) { /* best-effort */ }
+
+      return Response.ok(_expand(result.newRecord, { includeAttachments: true }));
+    });
+  }
+
+  /**
+   * Finance logs the incoming refund from the employee (bank ref +
+   * date). This is the pre-condition before `finalizeSettlement` can
+   * close a CA that has excess > 0 — otherwise Finance would close
+   * the loop without seeing the money come back.
+   */
+  function recordExcessRefund(payload, ctx) {
+    if (!payload || !payload.id) throw ValidationError('id is required.');
+    const ref = String(payload.reference || '').trim();
+    if (!ref) throw ValidationError('reference is required.', { reference: 'Required.' });
+    if (!PermissionService.can(ctx, 'cashAdvance', 'refund.record', 'all')) {
+      throw PermissionError('cashAdvance', 'refund.record');
+    }
+    return LockHelper.withLock(function () {
+      const rec = CashAdvanceRepository.findById(payload.id);
+      if (!rec) throw NotFoundError('CashAdvance', payload.id);
+      const excess = Number(rec.settlementExcessAmount) || 0;
+      if (excess <= 0) {
+        throw ValidationError('This settlement has no excess to refund.');
+      }
+      const result = CashAdvanceRepository.update(rec.id, {
+        excessRefundReference: ref.substring(0, 200),
+        excessRefundedAt: DateUtil.nowIso(),
+        excessRefundedBy: ctx.userId,
+      }, ctx);
+      AuditService.log({
+        action: AUDIT_ACTION.RECORD_REFUND,
+        module: AUDIT_MODULE.CASH_ADVANCE,
+        entityId: rec.id,
+        oldValue: rec,
+        newValue: result.newRecord,
+      }, ctx);
+      return Response.ok(_expand(result.newRecord, { includeAttachments: true }));
+    });
+  }
+
+  /**
+   * Scheduled worker — sweeps all Disbursed FieldOps CAs and sends
+   * SLA reminders at the offsets configured in
+   * Config.APPROVAL.FIELD_OPS_SETTLEMENT_REMINDERS
+   * (defaults [-3, 0, 1, 3, 7] where negatives are pre-due warnings
+   * and positives are overdue nags).
+   *
+   * Idempotent — the array `settlementRemindersSent` on the CA row
+   * tracks which offsets have already been dispatched, so re-running
+   * the sweep on the same day is a no-op.
+   *
+   * Returns {scanned, reminded, errors} for logging.
+   */
+  function runSettlementReminderSweep() {
+    const offsets = (Config.APPROVAL && Config.APPROVAL.FIELD_OPS_SETTLEMENT_REMINDERS)
+      || [-3, 0, 1, 3, 7];
+    const scanned = { total: 0, reminded: 0, errors: [] };
+    const nowMs = Date.now();
+    const rows = CashAdvanceRepository.findAll({ includeDeleted: false });
+    rows.forEach(function (rec) {
+      try {
+        if (!rec || rec.type !== CASH_ADVANCE_TYPE.FIELD_OPS) return;
+        if (rec.status !== CASH_ADVANCE_STATUS.DISBURSED) return;
+        if (!rec.settlementDueDate) return;
+        scanned.total++;
+
+        const dueMs = Date.parse(rec.settlementDueDate);
+        if (isNaN(dueMs)) return;
+        const daysFromDue = Math.floor((nowMs - dueMs) / (24 * 60 * 60 * 1000));
+
+        // Find the highest offset ≤ daysFromDue that has NOT been sent.
+        const sent = _parseRemindersSent(rec.settlementRemindersSent);
+        let dispatchOffset = null;
+        offsets.slice().sort(function (a, b) { return a - b; }).forEach(function (off) {
+          if (daysFromDue >= off && sent.indexOf(off) === -1) dispatchOffset = off;
+        });
+        if (dispatchOffset === null) return;
+
+        NotificationService.emitCashAdvanceSettlementReminder(rec, {
+          daysFromDue: daysFromDue, offset: dispatchOffset,
+        }, { userId: 'system' });
+
+        sent.push(dispatchOffset);
+        CashAdvanceRepository.update(rec.id, {
+          settlementRemindersSent: JSON.stringify(sent),
+        }, { userId: 'system' });
+
+        AuditService.log({
+          action: AUDIT_ACTION.REMIND,
+          module: AUDIT_MODULE.CASH_ADVANCE,
+          entityId: rec.id,
+          newValue: { offset: dispatchOffset, daysFromDue: daysFromDue },
+        }, { userId: 'system' });
+
+        scanned.reminded++;
+      } catch (e) {
+        scanned.errors.push({ id: rec && rec.id, error: String(e && e.message ? e.message : e) });
+      }
+    });
+    console.log('runSettlementReminderSweep: ' + JSON.stringify(scanned));
+    return scanned;
+  }
+
+  function _parseRemindersSent(json) {
+    if (!json) return [];
+    try {
+      const arr = JSON.parse(String(json));
+      return Array.isArray(arr) ? arr.map(Number) : [];
+    } catch (_e) { return []; }
+  }
+
+  // -------------------------------------------------------------------------
   // Utilities used by DashboardService / ReminderService
   // -------------------------------------------------------------------------
 
@@ -1225,6 +1484,10 @@ const CashAdvanceService = (function () {
     attachReceipt: attachReceipt,
     removeAttachment: removeAttachment,
     submitSettlement: submitSettlement,
+    approveSettlement: approveSettlement,
+    rejectSettlement: rejectSettlement,
+    recordExcessRefund: recordExcessRefund,
+    runSettlementReminderSweep: runSettlementReminderSweep,
     finalizeSettlement: finalizeSettlement,
     remove: remove,
     listOutstanding: listOutstanding,

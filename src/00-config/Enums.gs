@@ -152,6 +152,13 @@ const CASH_ADVANCE_STATUS = Object.freeze({
   APPROVED: 'Approved',
   REJECTED: 'Rejected',
   DISBURSED: 'Disbursed',
+  // Phase 3k — Field Ops settlement multi-step review.
+  //   PendingSettlementSupervisor → Supervisor cek foto/nota kerja
+  //   PendingSettlementOM         → OM cek kepatuhan biaya vs RAB
+  //   PendingSettlement           → Finance audit final + realisasi MA
+  // For a General CA the settlement lands directly in PendingSettlement.
+  PENDING_SETTLEMENT_SUPERVISOR: 'PendingSettlementSupervisor',
+  PENDING_SETTLEMENT_OM: 'PendingSettlementOM',
   PENDING_SETTLEMENT: 'PendingSettlement',
   SETTLED: 'Settled',
 });
@@ -365,6 +372,10 @@ const NOTIFICATION_TYPE = Object.freeze({
   CASH_ADVANCE_DISBURSED: 'CashAdvanceDisbursed',
   CASH_ADVANCE_SETTLEMENT_SUBMITTED: 'CashAdvanceSettlementSubmitted',
   CASH_ADVANCE_SETTLED: 'CashAdvanceSettled',
+  // Phase 3k — settlement review + SLA reminders (Field Ops).
+  CASH_ADVANCE_SETTLEMENT_APPROVED: 'CashAdvanceSettlementApproved',
+  CASH_ADVANCE_SETTLEMENT_REJECTED: 'CashAdvanceSettlementRejected',
+  CASH_ADVANCE_SETTLEMENT_REMINDER: 'CashAdvanceSettlementReminder',
   CASH_ADVANCE_OVERDUE: 'CashAdvanceOverdue',
   // Issue lifecycle — Phase 2c (core lifecycle events only per scope)
   ISSUE_REPORTED: 'IssueReported',
@@ -497,6 +508,15 @@ const AUDIT_ACTION = Object.freeze({
   // as a single audit event so both sides of the transition can be
   // traced from a single row.
   HANDOVER: 'HANDOVER',
+  // Phase 3k — Field Ops settlement review actions.
+  //   APPROVE_SETTLEMENT / REJECT_SETTLEMENT — supervisor+OM decisions
+  //     on the evidence packet before Finance closes the CA.
+  //   RECORD_REFUND — Finance logs bukti transfer balik for excess.
+  //   REMIND — worker sends an SLA reminder (T-3/T0/T+1/T+3/T+7).
+  APPROVE_SETTLEMENT: 'APPROVE_SETTLEMENT',
+  REJECT_SETTLEMENT: 'REJECT_SETTLEMENT',
+  RECORD_REFUND: 'RECORD_REFUND',
+  REMIND: 'REMIND',
 });
 
 const AUDIT_MODULE = Object.freeze({

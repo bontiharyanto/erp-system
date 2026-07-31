@@ -858,6 +858,7 @@ Deliverables:
 - ✅ Role display rename (Phase 3h — DONE) — Director → Head of Operations, PM → Manager On-site, OM → Lead Operation Manager
 - ✅ PM handover + co-PM auto-substitute to OM (Phase 3i — DONE, see §12.11.i)
 - ✅ Field Ops Cash Advance (Phase 3j — DONE, see §12.11.j)
+- ✅ Field Ops Settlement Review + SLA Reminders (Phase 3k — DONE, see §12.11.k)
 - Invoice generation
 - Looker Studio dashboard
 - WhatsApp API integration
@@ -1320,6 +1321,109 @@ approval ladder that starts at the requester's Supervisor.
 - **Docs**: this section, `09-user-manual` § 4.7 (Field Ops flow),
   `panduan-role-rbac` (mention new EMPLOYEE grant + Supervisor
   chain step).
+
+#### 12.11.k Phase 3k — Field Ops Settlement Review + SLA Reminders ✅ DONE
+
+Once a Field Ops cash advance is `Disbursed`, the engineer must send in
+receipts + a work-completion evidence packet within 10 calendar days
+and route them through **Supervisor → Lead Operation Manager →
+Finance** before Finance can close the loop. Excess funds must be
+returned with a receipt logged by Finance before finalization.
+
+**Motivation**:
+- Finance can't audit a settlement without confirming (a) the work
+  was actually done (Supervisor's job) and (b) the spending was
+  proportionate to the RAB (OM's job). Prior state — settlement went
+  straight to Finance — meant those two layers had no formal
+  chance to bounce a submission with weak evidence.
+- Advances sitting `Disbursed` indefinitely tie up MA balance and
+  drift out of the outstanding-advance report. A calendar-day
+  SLA + reminder ladder pushes closure without needing a human to
+  chase.
+
+**Implementation**:
+- **New statuses**: `CASH_ADVANCE_STATUS.PENDING_SETTLEMENT_SUPERVISOR`
+  and `PENDING_SETTLEMENT_OM`. Legacy General CAs remain unaffected —
+  they route directly to `PENDING_SETTLEMENT` as before.
+- **New columns on `CashAdvances`**: `settlementDueDate`,
+  `settlementApprovalChain` (Supervisor→OM sub-chain JSON),
+  `settlementRemindersSent` (idempotent-per-offset array),
+  `excessRefundReference`, `excessRefundedAt`, `excessRefundedBy`.
+  Idempotent migration `migrateFieldOpsCashAdvance()` extended (same
+  function; adds new columns to existing sheet).
+- **Config**:
+  - `Config.APPROVAL.FIELD_OPS_SETTLEMENT_SLA_DAYS = 10` (calendar).
+  - `Config.APPROVAL.FIELD_OPS_SETTLEMENT_REMINDERS = [-3, 0, 1, 3, 7]`.
+- **ApprovalService**: new `buildFieldOpsSettlementChain` +
+  `fieldOpsSettlementStatusFor`. The Supervisor step reuses the
+  Phase 3j `_userIsSupervisorFor` resolver (project → dept manager →
+  org-wide fallback). The OM step reuses the existing per-project OM
+  resolver.
+- **CashAdvanceService**:
+  - `disburse()` stamps `settlementDueDate = disbursedAt + SLA` and
+    initialises `settlementRemindersSent = []` for FieldOps CAs.
+  - `submitSettlement()` routes FieldOps CAs to the Supervisor-OM
+    chain; General CAs keep the direct-to-Finance path.
+  - New `approveSettlement(id)` / `rejectSettlement(id, reason)` for
+    the Supervisor + OM reviewers.
+  - New `recordExcessRefund(id, reference)` — Finance-only precondition
+    for closing an excess-heavy CA.
+  - New `runSettlementReminderSweep()` — daily worker. Idempotent per
+    (CA × offset) via `settlementRemindersSent`.
+  - `finalizeSettlement()` now throws if FieldOps + excess > 0 and
+    `excessRefundReference` is empty.
+- **Permissions**:
+  - Supervisor role: `cashAdvance:approve.settlementSupervisor:own`.
+  - OM role: `cashAdvance:approve.settlementOm:own`.
+  - Finance role: `cashAdvance:refund.record:all` (in addition to
+    existing `settlement.finalize:all`).
+  - Admin / HoO: `cashAdvance:approve.settlementSupervisor:all` +
+    `approve.settlementOm:all` + `refund.record:all` bypass grants.
+- **RPC routes** (`CashAdvanceController`): new endpoints
+  `cashAdvance.approveSettlement`, `cashAdvance.rejectSettlement`,
+  `cashAdvance.recordExcessRefund`.
+- **Notifications** (`NotificationService`):
+  - `emitCashAdvanceSettlementSubmitted` now targets the FieldOps
+    current-step approvers instead of Finance directly.
+  - `emitCashAdvanceSettlementDecision(advance, {decision, chain,
+    actorId, reason})` — routes approved-forward emails to the next
+    step, rejected emails back to the requester.
+  - `emitCashAdvanceSettlementReminder(advance, {offset, daysFromDue})`
+    — notifies Employee + project Supervisor(s) + Dept-manager
+    fallback + project OM(s).
+  - New `NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_{APPROVED,REJECTED,
+    REMINDER}` enum values.
+- **Trigger**: `installSettlementReminderTrigger()` — daily 08:00
+  (`runCashAdvanceSettlementReminderSweep` top-level entry). Wired
+  into the OnInstall exports + top-level installers alongside the
+  existing Issue Escalation trigger. Uninstaller provided.
+- **Audit**: new `AUDIT_ACTION` values `APPROVE_SETTLEMENT`,
+  `REJECT_SETTLEMENT`, `RECORD_REFUND`, `REMIND`. Each transition on a
+  settlement chain leaves a discrete audit row so Finance / auditors
+  can reconstruct the closure.
+- **UI**:
+  - Cash Advance detail — new "Approve settlement" / "Reject
+    settlement" buttons appear for the current-step reviewer.
+  - "Record excess refund" button appears for Finance when
+    `PendingSettlement` + `settlementExcessAmount > 0` +
+    `excessRefundReference` blank; "Finalize settlement" replaces
+    it once the refund is logged.
+  - Status badge + label maps updated in Cash Advance list,
+    Dashboard, Advanced Filter, and Report filters.
+  - Settlement summary shows `settlementDueDate` + days-remaining /
+    overdue when the CA is `Disbursed` but not yet submitted.
+- **Migration & rollback**:
+  - `migrateFieldOpsCashAdvance()` adds the new columns idempotently.
+  - `seedPermissions()` must be re-run to grant the new permission
+    tuples.
+  - `installSettlementReminderTrigger()` after deploy to activate the
+    daily sweep.
+  - Rollback path: uninstall the trigger, revert the deployment.
+    Legacy FieldOps rows with a partial chain fall back to
+    `PendingSettlement` on the next submit (chain field ignored).
+- **Docs**: this section, `09-user-manual` § 4.8 (Field Ops
+  Settlement flow), `panduan-role-rbac` (Supervisor / OM
+  settlement grants + Finance refund-record grant).
 
 ### 12.12 Testing Strategy
 

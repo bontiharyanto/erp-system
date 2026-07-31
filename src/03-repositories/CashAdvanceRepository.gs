@@ -67,6 +67,13 @@ const CashAdvanceRepository = (function () {
       'bankAccountName',        // Nama Pemilik Rekening
       'bankName',
       'bankAccountNumber',
+      // Phase 3k — Field Ops settlement workflow.
+      'settlementDueDate',            // ISO date; disbursedAt + SLA days
+      'settlementApprovalChain',      // JSON: Supervisor → OM sub-chain
+      'settlementRemindersSent',      // JSON: [{level, sentAt}] idempotency
+      'excessRefundReference',        // e.g. bank transfer no / receipt id
+      'excessRefundedAt',             // ISO ts when refund recorded
+      'excessRefundedBy',             // userId of the Finance staff
     ],
   });
 
