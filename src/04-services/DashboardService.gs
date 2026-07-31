@@ -702,22 +702,40 @@ const DashboardService = (function () {
       return i.reportedBy === ctx.userId && i.status === ISSUE_STATUS.RESOLVED;
     });
 
+    // Assemble cards permission-first so a role that lacks
+    // expense / cashAdvance grants (e.g. bare EMPLOYEE post Phase 3g
+    // matrix cleanup) doesn't get dead cards linking to modules the
+    // sidebar has hidden. Supervisor keeps them because their matrix
+    // still carries the submitter grants.
     view.cards = [
       _card('my_assignments', 'Active assignments', myAssignments.length, 'group_work',
         myProjectIds.length + ' project' + (myProjectIds.length === 1 ? '' : 's'), '#/assignments'),
-      _card('my_in_flight', 'Expenses in flight', inFlight.length, 'receipt_long',
-        drafts.length + ' still in Draft', '#/expenses'),
-      _card('my_advances', 'Cash advances open', myOpenAdvances.length, 'account_balance_wallet',
-        myOverdueAdvances.length
-          ? myOverdueAdvances.length + ' overdue — settle now'
-          : (myOpenAdvances.length ? 'Waiting for settlement' : 'None outstanding'),
-        '#/cash-advances'),
+    ];
+
+    if (PermissionService.can(ctx, 'expense', 'read', 'own')) {
+      view.cards.push(
+        _card('my_in_flight', 'Expenses in flight', inFlight.length, 'receipt_long',
+          drafts.length + ' still in Draft', '#/expenses')
+      );
+    }
+
+    if (PermissionService.can(ctx, 'cashAdvance', 'read', 'own')) {
+      view.cards.push(
+        _card('my_advances', 'Cash advances open', myOpenAdvances.length, 'account_balance_wallet',
+          myOverdueAdvances.length
+            ? myOverdueAdvances.length + ' overdue — settle now'
+            : (myOpenAdvances.length ? 'Waiting for settlement' : 'None outstanding'),
+          '#/cash-advances')
+      );
+    }
+
+    view.cards.push(
       _card('my_upcoming', 'Milestones · next 30d', upcoming.length, 'flag',
         'Includes anything overdue', '#/projects'),
       _card('my_issues', 'Issues on my plate', myOpenIssues.length, 'report_problem',
         myAssignedIssues.length + ' assigned to me · ' + myResolvedAwaitingVerify.length + ' awaiting my verify',
-        '#/issues'),
-    ];
+        '#/issues')
+    );
 
     // Phase 3a — Timesheet card. Only rendered if the feature is on
     // and the employee has at least one submitted-or-later timesheet
@@ -737,11 +755,15 @@ const DashboardService = (function () {
       );
     }
 
-    // Phase 2d — Petty Cash custodian surface (only if the caller holds a fund).
+    // Phase 2d — Petty Cash custodian surface. Two gates: (a) the caller
+    // actually holds a fund, and (b) their role still carries the
+    // pettyCash:read grant. Employees post the Phase 3g matrix cleanup
+    // no longer have (b) and skip this even if legacy custodian rows
+    // still name them.
     const myFunds = (s.pettyCashFunds || []).filter(function (f) {
       return !f.isDeleted && f.custodianUserId === ctx.userId;
     });
-    if (myFunds.length) {
+    if (myFunds.length && PermissionService.can(ctx, 'pettyCash', 'read', 'own')) {
       const myLow = myFunds.filter(function (f) {
         const threshold = Number(f.replenishThreshold) || 0;
         return threshold > 0 && (Number(f.currentBalance) || 0) < threshold;

@@ -309,36 +309,45 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'timesheet', action: 'submit', scope: 'own' },
   ],
 
+  // EMPLOYEE — narrowest role. Represents an assigned resource on a
+  // project, NOT a self-service submitter. Their surface is limited to:
+  //
+  //   1. Own profile + own assignments + own project(s) + milestones
+  //      on those projects (all read-only)
+  //   2. Issues they report/participate in
+  //   3. Their own timesheet (submit weekly)
+  //   4. Bell notifications + Preferences
+  //
+  // Deliberately DENIED (by absence of any grant):
+  //   - expense / cashAdvance / pettyCash — submissions go through
+  //     Supervisor or PM on the employee's behalf. Reimbursement policy
+  //     is centralised, not per-user.
+  //   - report / import.history.read — Employee has no report / import
+  //     surface in the UI; carrying the grant confused the sidebar
+  //     visibility contract and gave nothing back.
+  //   - calendar — read via project detail; no separate Calendar module
+  //     for Employee.
+  //
+  // Change any of these? Edit the matrix, `clasp push`, then run
+  // `seedPermissions()` from the Apps Script editor. Existing signed-in
+  // users must sign out + sign back in to pick up the new permission
+  // list (it's cached in their session at login time).
   EMPLOYEE: [
     { resource: 'dashboard', action: 'read', scope: 'own' },
     { resource: 'employee', action: 'read', scope: 'own' },
     { resource: 'project', action: 'read', scope: 'own' },
     { resource: 'milestone', action: 'read', scope: 'own' },
     { resource: 'assignment', action: 'read', scope: 'own' },
-    { resource: 'expense', action: 'create', scope: 'own' },
-    { resource: 'expense', action: 'update', scope: 'own' },
-    { resource: 'expense', action: 'delete', scope: 'own' },
-    { resource: 'expense', action: 'read', scope: 'own' },
-    { resource: 'cashAdvance', action: 'read', scope: 'own' },
-    { resource: 'cashAdvance', action: 'create', scope: 'own' },
-    { resource: 'cashAdvance', action: 'update', scope: 'own' },
-    { resource: 'cashAdvance', action: 'delete', scope: 'own' },
     { resource: 'issue', action: 'read', scope: 'own' },
     { resource: 'issue', action: 'create', scope: 'own' },
     { resource: 'issue', action: 'update', scope: 'own' },
     { resource: 'issue', action: 'resolve', scope: 'own' },
     { resource: 'issue', action: 'close', scope: 'own' },
-    { resource: 'pettyCash', action: 'read', scope: 'own' },
-    { resource: 'pettyCash', action: 'create', scope: 'own' },
     { resource: 'notification', action: 'read', scope: 'own' },
-    { resource: 'report', action: 'read', scope: 'own' },
-    { resource: 'report', action: 'export', scope: 'own' },
     { resource: 'savedFilter', action: 'read', scope: 'own' },
     { resource: 'savedFilter', action: 'create', scope: 'own' },
     { resource: 'savedFilter', action: 'update', scope: 'own' },
     { resource: 'savedFilter', action: 'delete', scope: 'own' },
-    { resource: 'import', action: 'history.read', scope: 'own' },
-    { resource: 'calendar', action: 'read', scope: 'own' },
     { resource: 'timesheet', action: 'read', scope: 'own' },
     { resource: 'timesheet', action: 'create', scope: 'own' },
     { resource: 'timesheet', action: 'update', scope: 'own' },
