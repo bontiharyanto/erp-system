@@ -179,12 +179,20 @@
   // -----------------------------------------------------------
   function loadBudgetDetailsForProject(projectId) {
     if (!projectId) return Promise.resolve([]);
-    if (STATE.maByProject[projectId]) return Promise.resolve(STATE.maByProject[projectId]);
+    // Use hasOwnProperty (not truthy check) — an empty-array cache
+    // hit is a legitimate "we already asked, still empty" answer,
+    // but a truthy check would mistake a stored `[]` for a valid
+    // result and never re-fetch even when the caller wanted fresh
+    // data. Route-entry now clears these caches; between entries
+    // the hasOwnProperty check makes intent explicit.
+    if (Object.prototype.hasOwnProperty.call(STATE.maByProject, projectId)) {
+      return Promise.resolve(STATE.maByProject[projectId]);
+    }
     var projectBudgets = (STATE.budgets || []).filter(function (b) {
       return b.projectId === projectId && b.status !== 'Rejected';
     });
     var fetches = projectBudgets.map(function (b) {
-      if (STATE.budgetDetailsByBudget[b.id]) return Promise.resolve();
+      if (Object.prototype.hasOwnProperty.call(STATE.budgetDetailsByBudget, b.id)) return Promise.resolve();
       return ERP.api('budget.get', { id: b.id }).then(function (data) {
         STATE.budgetDetailsByBudget[b.id] = (data && data.details) || [];
       }).catch(function () { STATE.budgetDetailsByBudget[b.id] = []; });
@@ -384,6 +392,13 @@
     STATE.id = null;
     STATE.record = null;
     STATE.lineItems = [];
+    // Reset MA / budget-detail caches so fresh data is fetched on each
+    // route entry. Without this, an empty result cached in a previous
+    // visit (e.g. before the project had an Approved budget) would
+    // stick around and forever show "Belum ada Budget Line" even after
+    // the budget was subsequently approved.
+    STATE.maByProject = {};
+    STATE.budgetDetailsByBudget = {};
 
     var params = route && route.params ? route.params : [];
     var mode = params[0] || 'new';

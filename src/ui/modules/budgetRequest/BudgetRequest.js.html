@@ -119,12 +119,15 @@
      */
     function ensureBudgetDetails(projectId) {
       if (!projectId) return Promise.resolve([]);
-      if (STATE.maByProject[projectId]) return Promise.resolve(STATE.maByProject[projectId]);
+      // Explicit-key cache — empty [] is a valid "we already asked" answer.
+      if (Object.prototype.hasOwnProperty.call(STATE.maByProject, projectId)) {
+        return Promise.resolve(STATE.maByProject[projectId]);
+      }
       var approvedBudgets = STATE.budgets.filter(function (b) {
         return b.projectId === projectId && b.status === 'Approved';
       });
       var fetches = approvedBudgets.map(function (b) {
-        if (STATE.budgetDetailsByBudget[b.id]) return Promise.resolve();
+        if (Object.prototype.hasOwnProperty.call(STATE.budgetDetailsByBudget, b.id)) return Promise.resolve();
         return ERP.api('budget.get', { id: b.id })
           .then(function (data) { STATE.budgetDetailsByBudget[b.id] = (data && data.details) || []; })
           .catch(function () { STATE.budgetDetailsByBudget[b.id] = []; });
