@@ -718,9 +718,20 @@ const OnInstall = (function () {
     const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
     const sheet = ss.getSheetByName(SHEETS.PERMISSIONS);
     const now = DateUtil.nowIso();
-    // Clear any existing permissions (idempotent full replace)
+    // Clear any existing permissions (idempotent full replace).
+    // deleteRows() throws "not possible to delete all non-frozen rows"
+    // when the sheet has maxRows == lastRow with no frozen header
+    // (typical for freshly-migrated sheets). Fall back to clearContent
+    // in that case — same end-state, just doesn't compact the grid.
     const lastRow = sheet.getLastRow();
-    if (lastRow > 1) sheet.deleteRows(2, lastRow - 1);
+    if (lastRow > 1) {
+      const lastCol = Math.max(1, sheet.getLastColumn());
+      try {
+        sheet.deleteRows(2, lastRow - 1);
+      } catch (_e) {
+        sheet.getRange(2, 1, lastRow - 1, lastCol).clearContent();
+      }
+    }
 
     const roleCodeToId = {};
     ['ADMIN', 'DIRECTOR', 'FINANCE', 'PM', 'OM', 'SUPERVISOR', 'EMPLOYEE', 'CLIENT'].forEach(function (code) {
@@ -738,7 +749,12 @@ const OnInstall = (function () {
       ]);
     });
     if (rows.length) {
-      sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+      // Force flush to make getLastRow() reflect the clearContent
+      // fallback above; without this, the insert can double-count
+      // ghosted rows on a shared spreadsheet.
+      SpreadsheetApp.flush();
+      const startRow = Math.max(2, sheet.getLastRow() + 1);
+      sheet.getRange(startRow, 1, rows.length, rows[0].length).setValues(rows);
     }
     console.log('Permissions seeded: ' + rows.length + ' rows.');
     return { created: rows.length };
