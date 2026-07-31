@@ -44,6 +44,29 @@ const CashAdvanceRepository = (function () {
       'settledBy', 'settledAt',
       'linkedExpenseId',
       'notes',
+      // Phase 3j — Field Ops sub-type. `type` discriminates General vs
+      // FieldOps; all field-ops columns below are null for General
+      // requests (backward-compatible for legacy rows).
+      'type',
+      'unitPengajuId',         // Department reference
+      'costCenterId',          // Budget Category reference
+      'ticketRef',              // No Tiket / SR (external ref)
+      'justification',          // FIELD_OPS_JUSTIFICATION enum
+      'clientCid',              // "CID & Nama Perusahaan" free text
+      'areaRegional',           // Area / Regional (free text)
+      'destination',            // Tujuan (Site/BTS/Customer) free text
+      'picName',                // PIC Pekerjaan
+      'picPhone',               // PIC phone (optional)
+      'btsKeyPickup',           // boolean — pickup kunci BTS?
+      'vehicleType',            // FIELD_OPS_VEHICLE_TYPE enum
+      'distanceKm',             // Jarak PP (KM) — number
+      'gmapDuration',           // Durasi Gmap (free text "2h 30m")
+      'driverPhone',            // HP Driver / Rental
+      'gmapScreenshotId',       // Drive file id (Lampiran screenshot)
+      'supportingDocId',        // Drive file id (Memo/Proposal)
+      'bankAccountName',        // Nama Pemilik Rekening
+      'bankName',
+      'bankAccountNumber',
     ],
   });
 

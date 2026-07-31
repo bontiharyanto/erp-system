@@ -142,6 +142,10 @@ const ApprovalService = (function () {
    * receipt is on hand).
    */
   function buildCashAdvanceChain(advance, requesterUserId) {
+    // Phase 3j — Field Ops has its own ladder (Supervisor at rung 0).
+    if (advance && advance.type === CASH_ADVANCE_TYPE.FIELD_OPS) {
+      return buildFieldOpsCashAdvanceChain(advance, requesterUserId);
+    }
     const amount = Number(advance.amount) || 0;
     const steps = [];
     let idx = 0;
@@ -164,6 +168,75 @@ const ApprovalService = (function () {
       terminalReason: null,
     };
     return _autoSkipSelfApprovals(chain, requesterUserId);
+  }
+
+  /**
+   * Phase 3j — Field Ops cash advance chain.
+   *
+   *   Supervisor (always)
+   *     → PM      (amount ≥ FIELD_OPS_PM_THRESHOLD)
+   *     → OM      (amount ≥ FIELD_OPS_OM_THRESHOLD)
+   *     → Finance (always)
+   *     → HoO     (amount ≥ FIELD_OPS_DIRECTOR_THRESHOLD)
+   *
+   * The Supervisor step is project-aware when the request is linked to
+   * a project (`projectId` set) — any active SiteSupervisor assignment
+   * on that project can approve. Without a project (pure ticket-based
+   * field visit), it falls back to the requester's Department manager,
+   * or any user with system role code 'SUPERVISOR'.
+   *
+   * PM step reuses the co-PM disambiguation from Phase 3i — auto-
+   * substitutes to OM when the project has ≥ 2 active PMs.
+   */
+  function buildFieldOpsCashAdvanceChain(advance, requesterUserId) {
+    const amount = Number(advance.amount) || 0;
+    const projectId = advance.projectId || null;
+    // Resolve requester's employeeId — enables the SUPERVISOR step to
+    // walk the Department.managerId hierarchy when the request has no
+    // project (pure ticket-based visit).
+    let requesterEmployeeId = advance.requesterEmployeeId || null;
+    if (!requesterEmployeeId && advance.requesterId) {
+      try {
+        const u = UserRepository.findById(advance.requesterId);
+        if (u && u.employeeId) requesterEmployeeId = u.employeeId;
+      } catch (_e) { /* noop */ }
+    }
+    const steps = [];
+    let idx = 0;
+
+    steps.push(_supervisorStep(idx++, 'cashAdvance', projectId, requesterEmployeeId));
+
+    if (amount >= (Config.APPROVAL.FIELD_OPS_PM_THRESHOLD || 0)) {
+      steps.push(_pmOrOmStep(idx++, 'cashAdvance', projectId));
+    }
+    if (amount >= (Config.APPROVAL.FIELD_OPS_OM_THRESHOLD || 0)) {
+      steps.push(_makeStep(idx++, 'OM', 'cashAdvance', 'approve.om', projectId));
+    }
+    steps.push(_makeStep(idx++, 'FINANCE', 'cashAdvance', 'approve.finance', null));
+    if (amount >= (Config.APPROVAL.FIELD_OPS_DIRECTOR_THRESHOLD || 0)) {
+      steps.push(_makeStep(idx++, 'DIRECTOR', 'cashAdvance', 'approve.director', null));
+    }
+
+    const chain = {
+      version: VERSION,
+      kind: 'cashAdvance',
+      subKind: 'fieldOps',
+      createdAt: DateUtil.nowIso(),
+      steps: steps,
+      currentIndex: 0,
+      terminal: false,
+      terminalReason: null,
+    };
+    return _autoSkipSelfApprovals(chain, requesterUserId);
+  }
+
+  function _supervisorStep(index, resource, projectId, requesterEmployeeId) {
+    const step = _makeStep(index, 'SUPERVISOR', resource, 'approve.supervisor', projectId);
+    // Carry requesterEmployeeId as a hint on the step so approver
+    // resolution can walk the employee → department hierarchy when
+    // the request has no project.
+    step.requesterEmployeeId = requesterEmployeeId || null;
+    return step;
   }
 
   function _makeStep(index, role, resource, actionSuffix, projectId) {
@@ -219,6 +292,50 @@ const ApprovalService = (function () {
       if (n >= 2) return n; // short-circuit — caller only needs the >= 2 fact
     }
     return n;
+  }
+
+  /**
+   * Phase 3j — SUPERVISOR step approver resolution.
+   *
+   *   1. If step has a projectId and the user has an active
+   *      SiteSupervisor assignment on that project → allow.
+   *   2. Else if the step carries requesterEmployeeId and the user is
+   *      the managerId of the requester's Department → allow.
+   *   3. Else if the user has system role code 'SUPERVISOR' → allow
+   *      (fallback for orgs that don't populate Department.managerId).
+   */
+  function _userIsSupervisorFor(userId, step) {
+    if (!userId || !step) return false;
+    const user = UserRepository.findById(userId);
+    if (!user) return false;
+
+    // Project-scoped path.
+    if (step.projectId && user.employeeId) {
+      const active = AssignmentRepository.findByProject(step.projectId).filter(function (a) {
+        return a.assignmentStatus === ASSIGNMENT_STATUS.ACTIVE
+          && a.role === ASSIGNMENT_ROLE.SITE_SUPERVISOR
+          && a.employeeId === user.employeeId
+          && !a.isDeleted;
+      });
+      if (active.length > 0) return true;
+    }
+
+    // Employee-hierarchy path — Department.managerId of the requester.
+    if (step.requesterEmployeeId && user.employeeId) {
+      try {
+        const requester = EmployeeRepository.findById(step.requesterEmployeeId);
+        if (requester && requester.departmentId) {
+          const dept = DepartmentRepository.findById(requester.departmentId);
+          if (dept && dept.managerId === user.employeeId) return true;
+        }
+      } catch (_e) { /* fallthrough */ }
+    }
+
+    // Org-wide fallback — any active SUPERVISOR user (role code
+    // SITE_SUPERVISOR maps to the string 'SUPERVISOR' on the Roles
+    // sheet, see ROLE_CODES.SITE_SUPERVISOR).
+    const role = user.roleId ? RoleRepository.findById(user.roleId) : null;
+    return !!(role && role.code === ROLE_CODES.SITE_SUPERVISOR);
   }
 
   /**
@@ -327,6 +444,7 @@ const ApprovalService = (function () {
     const step = currentStep(chain);
     if (!step) return CASH_ADVANCE_STATUS.APPROVED;
     switch (step.role) {
+      case 'SUPERVISOR': return CASH_ADVANCE_STATUS.PENDING_SUPERVISOR;
       case 'PM': return CASH_ADVANCE_STATUS.PENDING_PM;
       case 'OM': return CASH_ADVANCE_STATUS.PENDING_OM;
       case 'FINANCE': return CASH_ADVANCE_STATUS.PENDING_FINANCE;
@@ -378,6 +496,13 @@ const ApprovalService = (function () {
     if (step.role === 'OM' && step.projectId) {
       if (PermissionService.can(ctx, step.permResource, step.permAction, 'own')
         && _userIsOmOfProject(ctx.userId, step.projectId)) {
+        return true;
+      }
+    }
+    // SUPERVISOR step (Phase 3j — Field Ops).
+    if (step.role === 'SUPERVISOR') {
+      if (PermissionService.can(ctx, step.permResource, step.permAction, 'own')
+        && _userIsSupervisorFor(ctx.userId, step)) {
         return true;
       }
     }

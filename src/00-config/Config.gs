@@ -73,6 +73,20 @@ const Config = Object.freeze({
     // effectively pre-approves that much future spend.
     BUDGET_REQUEST_PM_THRESHOLD: 5000000,      // IDR 5,000,000
     BUDGET_REQUEST_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
+    // Phase 3j — Field Ops cash advance (Supervisor always at rung 0).
+    //   Supervisor (always)
+    //     → PM     (≥ FIELD_OPS_PM_THRESHOLD)
+    //     → OM     (≥ FIELD_OPS_OM_THRESHOLD)
+    //     → Finance (always — money is leaving the company)
+    //     → Head of Ops (≥ FIELD_OPS_DIRECTOR_THRESHOLD)
+    //
+    // Thresholds mirror the Standard cash-advance ladder but shift PM
+    // upward so smaller field visits (under IDR 5M — the everyday
+    // engineer bensin+toll+parkir kind of visit) go straight from the
+    // Supervisor to Finance without waiting on a Manager On-site.
+    FIELD_OPS_PM_THRESHOLD: 5000000,       // IDR 5,000,000
+    FIELD_OPS_OM_THRESHOLD: 20000000,       // IDR 20,000,000
+    FIELD_OPS_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
   },
 
   /** Password hashing parameters. */

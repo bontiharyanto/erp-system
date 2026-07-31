@@ -47,6 +47,7 @@
     "src/03-repositories/ExpenseRepository.gs",
     "src/03-repositories/ExpenseAttachmentRepository.gs",
     "src/03-repositories/CashAdvanceRepository.gs",
+    "src/03-repositories/CashAdvanceLineItemRepository.gs",
     "src/03-repositories/CashAdvanceAttachmentRepository.gs",
     "src/03-repositories/ProjectIssueRepository.gs",
     "src/03-repositories/IssueAttachmentRepository.gs",

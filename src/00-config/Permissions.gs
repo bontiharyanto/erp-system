@@ -63,6 +63,7 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'cashAdvance', action: 'read', scope: 'all' },
     { resource: 'cashAdvance', action: 'create', scope: 'all' },
     { resource: 'cashAdvance', action: 'approve', scope: 'all' },
+    { resource: 'cashAdvance', action: 'approve.supervisor', scope: 'all' },
     { resource: 'cashAdvance', action: 'approve.pm', scope: 'all' },
     { resource: 'cashAdvance', action: 'approve.om', scope: 'all' },
     { resource: 'cashAdvance', action: 'approve.finance', scope: 'all' },
@@ -292,10 +293,11 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'expense', action: 'update', scope: 'own' },
     { resource: 'expense', action: 'delete', scope: 'own' },
     { resource: 'expense', action: 'read', scope: 'own' },
-    { resource: 'cashAdvance', action: 'read', scope: 'own' },
+    { resource: 'cashAdvance', action: 'read', scope: 'team' },
     { resource: 'cashAdvance', action: 'create', scope: 'own' },
     { resource: 'cashAdvance', action: 'update', scope: 'own' },
     { resource: 'cashAdvance', action: 'delete', scope: 'own' },
+    { resource: 'cashAdvance', action: 'approve.supervisor', scope: 'own' },
     { resource: 'issue', action: 'read', scope: 'team' },
     { resource: 'issue', action: 'create', scope: 'own' },
     { resource: 'issue', action: 'update', scope: 'own' },
@@ -361,6 +363,13 @@ const PERMISSION_MATRIX = Object.freeze({
     { resource: 'timesheet', action: 'create', scope: 'own' },
     { resource: 'timesheet', action: 'update', scope: 'own' },
     { resource: 'timesheet', action: 'submit', scope: 'own' },
+    // Phase 3j — Field Ops Cash Advance. Field engineers / juniors
+    // submit their own visit request; scoped to their own requests
+    // only (they see their submissions in a filtered list, not
+    // everyone else's). Approval routes through Supervisor upward.
+    { resource: 'cashAdvance', action: 'read', scope: 'own' },
+    { resource: 'cashAdvance', action: 'create', scope: 'own' },
+    { resource: 'cashAdvance', action: 'update', scope: 'own' },
   ],
 
   // Phase 3c-α — Client Portal role.

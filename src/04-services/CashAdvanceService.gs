@@ -164,6 +164,8 @@ const CashAdvanceService = (function () {
       && dueTs < now;
 
     const out = Object.assign({}, rec, {
+      // Phase 3j — normalise type. Legacy rows have null type → General.
+      type: rec.type || CASH_ADVANCE_TYPE.GENERAL,
       projectName: project ? project.name : null,
       projectNumber: project ? project.projectNumber : null,
       clientId: project ? project.clientId : null,
@@ -182,6 +184,26 @@ const CashAdvanceService = (function () {
       chain: decoratedChain,
       isOverdue: isOverdue,
     });
+
+    // Phase 3j — attach RAB line items for FieldOps requests.
+    if (out.type === CASH_ADVANCE_TYPE.FIELD_OPS) {
+      out.lineItems = CashAdvanceLineItemRepository.findByCashAdvance(rec.id).map(function (li) {
+        return {
+          id: li.id,
+          category: li.category,
+          detail: li.detail,
+          amount: Number(li.amount) || 0,
+          sortOrder: Number(li.sortOrder) || 0,
+        };
+      });
+      // Attach Drive URLs for the two field-ops attachment slots.
+      if (rec.gmapScreenshotId) {
+        try { out.gmapScreenshotUrl = DriveHelper.fileUrl(rec.gmapScreenshotId); } catch (_e) {}
+      }
+      if (rec.supportingDocId) {
+        try { out.supportingDocUrl = DriveHelper.fileUrl(rec.supportingDocId); } catch (_e) {}
+      }
+    }
 
     if (opts && opts.includeAttachments) {
       const files = CashAdvanceAttachmentRepository.findByCashAdvance(rec.id);
@@ -414,6 +436,204 @@ const CashAdvanceService = (function () {
         warnings: _softWarnings(record, resolved.detail, resolved.budget, ctx),
       });
     });
+  }
+
+  // -----------------------------------------------------------------
+  // Phase 3j — Field Ops Cash Advance
+  // -----------------------------------------------------------------
+
+  /**
+   * Create or edit a Field Ops cash advance request.
+   *
+   * Unlike the general `upsert`, this one:
+   *   - Does NOT require a budgetDetailId (field visits are often
+   *     ticket-based, not project-budget-based). `projectId` is
+   *     optional; when set, the approval chain resolves Supervisor/PM
+   *     from that project's assignments.
+   *   - Stores 20 extended metadata columns (site info, transport,
+   *     bank account) directly on the CashAdvance row.
+   *   - Persists RAB (Rincian Anggaran) child rows in one lock.
+   *   - Auto-computes `amount` as the sum of active RAB rows.
+   *
+   * Returned record includes `lineItems[]` in the expand.
+   */
+  function upsertFieldOps(payload, ctx) {
+    if (!payload) throw ValidationError('payload is required.');
+
+    return LockHelper.withLock(function () {
+      const isCreate = !payload.id;
+      if (isCreate) {
+        PermissionService.require(ctx, 'cashAdvance', 'create', 'own');
+      } else {
+        PermissionService.require(ctx, 'cashAdvance', 'update', 'own');
+      }
+
+      // Line items must total to > 0.
+      const rawItems = Array.isArray(payload.lineItems) ? payload.lineItems : [];
+      const cleanItems = rawItems
+        .map(function (it) {
+          return {
+            category: String((it && it.category) || '').trim(),
+            detail: String((it && it.detail) || '').trim().substring(0, 500),
+            amount: Math.max(0, Number(it && it.amount) || 0),
+          };
+        })
+        .filter(function (it) { return it.amount > 0; });
+
+      if (cleanItems.length === 0) {
+        throw ValidationError('At least one RAB line item with a positive amount is required.',
+          { lineItems: 'Empty' });
+      }
+      const totalAmount = cleanItems.reduce(function (s, it) { return s + it.amount; }, 0);
+
+      // Mandatory field-ops fields — enforce here rather than push all
+      // rules through the generic CashAdvanceValidator (this sub-type
+      // has a different required-field footprint).
+      const requiredFields = {
+        ticketRef:      payload.ticketRef,
+        justification:  payload.justification,
+        destination:    payload.destination,
+        picName:        payload.picName,
+        vehicleType:    payload.vehicleType,
+        bankAccountName: payload.bankAccountName,
+        bankName:       payload.bankName,
+        bankAccountNumber: payload.bankAccountNumber,
+      };
+      const missing = {};
+      Object.keys(requiredFields).forEach(function (k) {
+        if (!requiredFields[k] || !String(requiredFields[k]).trim()) missing[k] = 'Required.';
+      });
+      if (Object.keys(missing).length > 0) {
+        throw ValidationError('Missing required Field Ops fields.', missing);
+      }
+
+      const patchCore = {
+        type: CASH_ADVANCE_TYPE.FIELD_OPS,
+        projectId: payload.projectId || '',
+        // Field Ops requests are not tied to an MA line — kept blank.
+        budgetId: '',
+        budgetDetailId: '',
+        categoryId: payload.costCenterId || '',
+        maCode: '',
+        amount: totalAmount,
+        currency: payload.currency || Config.DEFAULT_CURRENCY || 'IDR',
+        purpose: String(payload.purpose || payload.justification || '').substring(0, 500),
+        expectedSettlementDate: payload.expectedSettlementDate || '',
+        notes: payload.notes || '',
+        // Extended metadata
+        unitPengajuId: payload.unitPengajuId || '',
+        costCenterId: payload.costCenterId || '',
+        ticketRef: String(payload.ticketRef || '').trim().substring(0, 100),
+        justification: payload.justification || '',
+        clientCid: String(payload.clientCid || '').trim().substring(0, 200),
+        areaRegional: String(payload.areaRegional || '').trim().substring(0, 100),
+        destination: String(payload.destination || '').trim().substring(0, 300),
+        picName: String(payload.picName || '').trim().substring(0, 100),
+        picPhone: String(payload.picPhone || '').trim().substring(0, 30),
+        btsKeyPickup: !!payload.btsKeyPickup,
+        vehicleType: payload.vehicleType || '',
+        distanceKm: Number(payload.distanceKm) || 0,
+        gmapDuration: String(payload.gmapDuration || '').trim().substring(0, 30),
+        driverPhone: String(payload.driverPhone || '').trim().substring(0, 30),
+        gmapScreenshotId: payload.gmapScreenshotId || '',
+        supportingDocId: payload.supportingDocId || '',
+        bankAccountName: String(payload.bankAccountName || '').trim().substring(0, 100),
+        bankName: String(payload.bankName || '').trim().substring(0, 50),
+        bankAccountNumber: String(payload.bankAccountNumber || '').trim().substring(0, 50),
+      };
+
+      let record;
+      if (isCreate) {
+        const advanceNumber = IdGenerator.nextSequential('CASH_ADVANCE', 'CA-{year}-{seq:4}');
+        record = CashAdvanceRepository.insert(Object.assign({}, patchCore, {
+          advanceNumber: advanceNumber,
+          requesterId: ctx.userId,
+          status: CASH_ADVANCE_STATUS.DRAFT,
+          approvalChain: '',
+        }), ctx);
+        // Handle inline uploads (base64) — done here so the fileIds
+        // land on the row we just inserted.
+        const uploadedGmap = _uploadFieldOpsAttachment(record, payload.gmapScreenshotFile, 'gmap');
+        const uploadedSupport = _uploadFieldOpsAttachment(record, payload.supportingDocFile, 'memo');
+        if (uploadedGmap || uploadedSupport) {
+          const uploadPatch = {};
+          if (uploadedGmap) uploadPatch.gmapScreenshotId = uploadedGmap;
+          if (uploadedSupport) uploadPatch.supportingDocId = uploadedSupport;
+          const uploadResult = CashAdvanceRepository.update(record.id, uploadPatch, ctx);
+          record = uploadResult.newRecord;
+        }
+        AuditService.log({
+          action: AUDIT_ACTION.CREATE,
+          module: AUDIT_MODULE.CASH_ADVANCE,
+          entityId: record.id,
+          newValue: record,
+        }, ctx);
+      } else {
+        const existing = CashAdvanceRepository.findById(payload.id);
+        if (!existing) throw NotFoundError('CashAdvance', payload.id);
+        if (!EDITABLE[existing.status]) {
+          throw StateTransitionError(existing.status, 'edit', 'CashAdvance');
+        }
+        if (existing.requesterId !== ctx.userId
+          && !PermissionService.can(ctx, 'cashAdvance', 'update', 'all')) {
+          throw PermissionError('cashAdvance', 'update');
+        }
+        const result = CashAdvanceRepository.update(existing.id, patchCore, ctx);
+        record = result.newRecord;
+        // Optional replacement uploads on edit.
+        const uploadedGmap = _uploadFieldOpsAttachment(record, payload.gmapScreenshotFile, 'gmap');
+        const uploadedSupport = _uploadFieldOpsAttachment(record, payload.supportingDocFile, 'memo');
+        if (uploadedGmap || uploadedSupport) {
+          const uploadPatch = {};
+          if (uploadedGmap) uploadPatch.gmapScreenshotId = uploadedGmap;
+          if (uploadedSupport) uploadPatch.supportingDocId = uploadedSupport;
+          const uploadResult = CashAdvanceRepository.update(record.id, uploadPatch, ctx);
+          record = uploadResult.newRecord;
+        }
+        AuditService.log({
+          action: AUDIT_ACTION.UPDATE,
+          module: AUDIT_MODULE.CASH_ADVANCE,
+          entityId: existing.id,
+          oldValue: existing,
+          newValue: record,
+        }, ctx);
+      }
+
+      // Replace RAB line items with the fresh set (bulk-replace is
+      // simpler than diffing; child rows are Draft-only anyway).
+      CashAdvanceLineItemRepository.replaceAll(record.id, cleanItems, ctx);
+
+      return Response.ok(_expand(record, { includeAttachments: true }));
+    });
+  }
+
+  /**
+   * Upload a base64-encoded attachment to the Cash Advance folder and
+   * return the Drive fileId. Silently returns null if `file` is falsy
+   * or malformed — the caller decides whether the field is required.
+   *
+   * `tag` is a stem prefix used in the stored filename (gmap/memo).
+   */
+  function _uploadFieldOpsAttachment(record, file, tag) {
+    if (!file || !file.dataBase64 || !file.filename) return null;
+    try {
+      const project = record.projectId ? ProjectRepository.findById(record.projectId) : null;
+      let projectFolder = null;
+      if (project && project.driveFolderId) {
+        try { projectFolder = DriveApp.getFolderById(project.driveFolderId); }
+        catch (_e) { projectFolder = null; }
+      }
+      const folder = DriveHelper.ensureCashAdvanceFolder(projectFolder, record.advanceNumber);
+      const uploaded = DriveHelper.uploadBase64(folder, {
+        filename: (tag || 'file') + '-' + file.filename,
+        mimeType: file.mimeType || 'application/octet-stream',
+        dataBase64: file.dataBase64,
+      });
+      return uploaded.fileId;
+    } catch (e) {
+      console.warn('_uploadFieldOpsAttachment failed (' + tag + '): ' + e.message);
+      return null;
+    }
   }
 
   function submit(payload, ctx) {
@@ -979,6 +1199,7 @@ const CashAdvanceService = (function () {
     list: list,
     get: get,
     upsert: upsert,
+    upsertFieldOps: upsertFieldOps,
     submit: submit,
     approve: approve,
     reject: reject,

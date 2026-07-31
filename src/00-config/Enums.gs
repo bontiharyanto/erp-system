@@ -139,6 +139,10 @@ const PAYMENT_METHOD = Object.freeze({
  */
 const CASH_ADVANCE_STATUS = Object.freeze({
   DRAFT: 'Draft',
+  // Phase 3j — Field Ops request. Supervisor is the first approver in
+  // the field-ops chain (site visits raised by engineers/juniors). For
+  // General cash advances this status is never used.
+  PENDING_SUPERVISOR: 'PendingSupervisor',
   PENDING_PM: 'PendingPM',
   // Phase 3i — auto-substituted for PendingPM when the project has ≥ 2
   // active ProjectManager assignments (co-PM).
@@ -150,6 +154,58 @@ const CASH_ADVANCE_STATUS = Object.freeze({
   DISBURSED: 'Disbursed',
   PENDING_SETTLEMENT: 'PendingSettlement',
   SETTLED: 'Settled',
+});
+
+/**
+ * Phase 3j — Cash Advance sub-type discriminator.
+ *
+ *   General  — plain request, existing chain (PM → Finance → HoO).
+ *   FieldOps — engineer/junior on-site visit request with extended
+ *              metadata (ticket ref, site, transport, RAB) and a
+ *              dedicated chain (Supervisor → PM → OM → Finance → HoO).
+ */
+const CASH_ADVANCE_TYPE = Object.freeze({
+  GENERAL: 'General',
+  FIELD_OPS: 'FieldOps',
+});
+
+/** Phase 3j — reason a field-ops visit is being requested. */
+const FIELD_OPS_JUSTIFICATION = Object.freeze({
+  MAINTENANCE: 'Maintenance',
+  INCIDENT: 'IncidentResponse',
+  PREVENTIVE: 'PreventiveMaintenance',
+  NEW_INSTALL: 'NewInstallation',
+  INVESTIGATION: 'Investigation',
+  SURVEY: 'SiteSurvey',
+  OTHER: 'Other',
+});
+
+/** Phase 3j — transport mode for the field visit. */
+const FIELD_OPS_VEHICLE_TYPE = Object.freeze({
+  MOBIL_RENTCAR: 'MobilRentcar',
+  MOBIL_KANTOR: 'MobilKantor',
+  MOTOR: 'Motor',
+  OJEK: 'Ojek',
+  TAKSI: 'Taksi',
+  PUBLIC: 'PublicTransport',
+  KAPAL: 'Kapal',
+  PESAWAT: 'Pesawat',
+  OTHER: 'Other',
+});
+
+/** Phase 3j — RAB line item category (kolom Kategori di rincian). */
+const RAB_CATEGORY = Object.freeze({
+  MOBIL: 'Mobil',
+  MOTOR: 'Motor',
+  TOLL: 'Toll',
+  PARKIR: 'Parkir',
+  BENSIN: 'Bensin',
+  MAKAN: 'Makan',
+  MENGINAP: 'Menginap',
+  KUNCI: 'Kunci',
+  KOMUNIKASI: 'Komunikasi',
+  MATERIAL: 'Material',
+  LAIN: 'LainLain',
 });
 
 /**
@@ -680,6 +736,10 @@ const ENUMS = Object.freeze({
   EXPENSE_STATUS,
   PAYMENT_METHOD,
   CASH_ADVANCE_STATUS,
+  CASH_ADVANCE_TYPE,
+  FIELD_OPS_JUSTIFICATION,
+  FIELD_OPS_VEHICLE_TYPE,
+  RAB_CATEGORY,
   ISSUE_STATUS,
   ISSUE_PRIORITY,
   ISSUE_RISK_LEVEL,

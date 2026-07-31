@@ -1,0 +1,333 @@
+<script>
+/**
+ * Field Ops Cash Advance form module (Phase 3j).
+ *
+ * Handles the "Form Pengajuan Dana Operasional Lapangan" — a specialised
+ * cash-advance form for engineers/juniors visiting a customer site.
+ *
+ * Routes:
+ *   #/cash-advance-fieldops/new       → new draft
+ *   #/cash-advance-fieldops/<id>      → edit draft
+ *
+ * Talks to RPC:
+ *   cashAdvance.upsertFieldOps  — save/update (also uploads attachments)
+ *   cashAdvance.submit           — send up the approval chain
+ *   cashAdvance.get              — load record for edit
+ */
+(function () {
+  var STATE = {
+    id: null,
+    record: null,
+    departments: [],
+    costCenters: [],
+    projects: [],
+    lineItems: [], // {category, detail, amount}
+  };
+
+  var RAB_CATEGORIES = [
+    ['Mobil',       'Mobil'],
+    ['Motor',       'Motor'],
+    ['Toll',        'Toll'],
+    ['Parkir',      'Parkir'],
+    ['Bensin',      'Bensin'],
+    ['Makan',       'Konsumsi'],
+    ['Menginap',    'Menginap'],
+    ['Kunci',       'Kunci BTS'],
+    ['Komunikasi',  'Komunikasi'],
+    ['Material',    'Material'],
+    ['LainLain',    'Lain-lain'],
+  ];
+
+  // -----------------------------------------------------------
+  // small helpers
+  // -----------------------------------------------------------
+  function idr(n) {
+    var v = Math.max(0, Number(n) || 0);
+    return new Intl.NumberFormat('id-ID').format(v);
+  }
+  function readAsBase64(file) {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () {
+        var s = String(r.result || '');
+        var idx = s.indexOf(',');
+        resolve(idx >= 0 ? s.slice(idx + 1) : s);
+      };
+      r.onerror = reject;
+      r.readAsDataURL(file);
+    });
+  }
+  function showAlert(kind, message) {
+    var el = document.getElementById('erp-fo-alert');
+    if (!el) return;
+    el.className = 'alert alert-' + kind;
+    el.innerHTML = message;
+    el.classList.remove('d-none');
+    if (kind === 'success' || kind === 'info') {
+      setTimeout(function () { el.classList.add('d-none'); }, 4000);
+    }
+  }
+  function rpcWithMeta(action, payload) {
+    var token = ERP.session.get();
+    return new Promise(function (resolve, reject) {
+      google.script.run
+        .withSuccessHandler(function (env) {
+          if (!env || env.ok !== true) reject((env && env.error) || { message: 'Request failed.' });
+          else resolve(env);
+        })
+        .withFailureHandler(function (err) { reject({ message: (err && err.message) || String(err) }); })
+        .api(action, payload || {}, token);
+    });
+  }
+
+  // -----------------------------------------------------------
+  // RAB (Rincian Anggaran) editor
+  // -----------------------------------------------------------
+  function renderRab() {
+    var body = document.getElementById('erp-fo-rab-body');
+    if (!body) return;
+    var html = STATE.lineItems.map(function (it, idx) {
+      var opts = RAB_CATEGORIES.map(function (c) {
+        var sel = c[0] === it.category ? 'selected' : '';
+        return '<option value="' + c[0] + '" ' + sel + '>' + ERP.escapeHtml(c[1]) + '</option>';
+      }).join('');
+      return '' +
+        '<tr data-idx="' + idx + '">' +
+          '<td>' +
+            '<select class="form-select form-select-sm rab-category">' +
+              '<option value="">Pilih...</option>' + opts +
+            '</select>' +
+          '</td>' +
+          '<td><input type="text" class="form-control form-control-sm rab-detail" maxlength="500" value="' + ERP.escapeHtml(it.detail || '') + '" placeholder="..."></td>' +
+          '<td><input type="number" min="0" step="1000" class="form-control form-control-sm rab-amount text-end" value="' + (Number(it.amount) || 0) + '"></td>' +
+          '<td class="text-center"><button type="button" class="btn btn-sm btn-outline-danger rab-remove">✕</button></td>' +
+        '</tr>';
+    }).join('');
+    body.innerHTML = html || '' +
+      '<tr class="text-center text-muted"><td colspan="4" class="py-3">Belum ada rincian. Klik "Tambah Rincian" untuk mulai.</td></tr>';
+
+    body.querySelectorAll('tr[data-idx]').forEach(function (tr) {
+      var idx = Number(tr.getAttribute('data-idx'));
+      tr.querySelector('.rab-category').addEventListener('change', function (e) {
+        STATE.lineItems[idx].category = e.target.value;
+      });
+      tr.querySelector('.rab-detail').addEventListener('input', function (e) {
+        STATE.lineItems[idx].detail = e.target.value;
+      });
+      tr.querySelector('.rab-amount').addEventListener('input', function (e) {
+        STATE.lineItems[idx].amount = Math.max(0, Number(e.target.value) || 0);
+        renderTotal();
+      });
+      tr.querySelector('.rab-remove').addEventListener('click', function () {
+        STATE.lineItems.splice(idx, 1);
+        renderRab();
+        renderTotal();
+      });
+    });
+
+    renderTotal();
+  }
+
+  function renderTotal() {
+    var total = STATE.lineItems.reduce(function (s, it) { return s + (Number(it.amount) || 0); }, 0);
+    var el = document.getElementById('erp-fo-total');
+    if (el) el.textContent = idr(total);
+  }
+
+  // -----------------------------------------------------------
+  // Ref-data loaders
+  // -----------------------------------------------------------
+  function loadRefData() {
+    return Promise.all([
+      ERP.api('department.list', {}).catch(function () { return []; }),
+      ERP.api('budgetCategory.list', {}).catch(function () { return []; }),
+      ERP.api('project.list', { pageSize: 200 }).catch(function () { return { rows: [] }; }),
+    ]).then(function (results) {
+      var deps = Array.isArray(results[0]) ? results[0] : (results[0] && results[0].rows) || [];
+      var ccs  = Array.isArray(results[1]) ? results[1] : (results[1] && results[1].rows) || [];
+      var pjs  = Array.isArray(results[2]) ? results[2] : (results[2] && results[2].rows) || [];
+      STATE.departments = deps;
+      STATE.costCenters = ccs;
+      STATE.projects = pjs;
+
+      populateSelect('unitPengajuId', deps.map(function (d) {
+        return { value: d.id, label: (d.code ? '[' + d.code + '] ' : '') + d.name };
+      }), 'Pilih Unit');
+      populateSelect('costCenterId', ccs.map(function (c) {
+        return { value: c.id, label: (c.code ? '[' + c.code + '] ' : '') + c.name };
+      }), 'Pilih CC');
+      populateSelect('projectId', pjs.filter(function (p) {
+        return p.status !== 'Cancelled';
+      }).map(function (p) {
+        return { value: p.id, label: (p.projectNumber ? '[' + p.projectNumber + '] ' : '') + p.name };
+      }), '— tanpa project (ticket-based) —');
+    });
+  }
+
+  function populateSelect(name, options, placeholder) {
+    var el = document.querySelector('[name="' + name + '"]');
+    if (!el) return;
+    var html = '<option value="">' + ERP.escapeHtml(placeholder) + '</option>';
+    options.forEach(function (o) {
+      html += '<option value="' + ERP.escapeHtml(o.value) + '">' + ERP.escapeHtml(o.label) + '</option>';
+    });
+    el.innerHTML = html;
+  }
+
+  // -----------------------------------------------------------
+  // Load existing record for edit
+  // -----------------------------------------------------------
+  function loadRecord(id) {
+    return ERP.api('cashAdvance.get', { id: id }).then(function (rec) {
+      if (!rec) throw new Error('Record not found.');
+      if (rec.type !== 'FieldOps') {
+        throw new Error('Cash advance ' + rec.advanceNumber + ' bukan tipe Field Ops.');
+      }
+      STATE.record = rec;
+      STATE.id = rec.id;
+      STATE.lineItems = (rec.lineItems || []).map(function (li) {
+        return { category: li.category, detail: li.detail, amount: Number(li.amount) || 0 };
+      });
+      hydrateFormFrom(rec);
+      renderRab();
+
+      // Show existing attachment references (read-only preview).
+      if (rec.gmapScreenshotUrl) {
+        document.getElementById('erp-fo-gmap-existing').innerHTML =
+          '<a href="' + rec.gmapScreenshotUrl + '" target="_blank">Lampiran Gmap saat ini →</a> (upload file baru untuk mengganti)';
+      }
+      if (rec.supportingDocUrl) {
+        document.getElementById('erp-fo-supporting-existing').innerHTML =
+          '<a href="' + rec.supportingDocUrl + '" target="_blank">Lampiran Memo saat ini →</a> (upload file baru untuk mengganti)';
+        var docInput = document.querySelector('[name="supportingDoc"]');
+        if (docInput) docInput.removeAttribute('required');
+      }
+    });
+  }
+
+  function hydrateFormFrom(rec) {
+    var fields = ['unitPengajuId','costCenterId','ticketRef','justification','clientCid',
+      'areaRegional','destination','picName','picPhone','vehicleType','distanceKm',
+      'gmapDuration','driverPhone','bankAccountName','bankName','bankAccountNumber',
+      'projectId'];
+    fields.forEach(function (f) {
+      var el = document.querySelector('[name="' + f + '"]');
+      if (el) el.value = rec[f] == null ? '' : rec[f];
+    });
+    var bts = document.querySelector('[name="btsKeyPickup"]');
+    if (bts) bts.value = rec.btsKeyPickup ? 'true' : 'false';
+  }
+
+  // -----------------------------------------------------------
+  // Submit
+  // -----------------------------------------------------------
+  function collectPayload() {
+    var form = document.getElementById('erp-fo-form');
+    var fd = new FormData(form);
+    var raw = {};
+    fd.forEach(function (v, k) {
+      if (typeof v === 'string') raw[k] = v;
+    });
+    // coerce specific fields
+    raw.btsKeyPickup = raw.btsKeyPickup === 'true';
+    raw.distanceKm = Number(raw.distanceKm) || 0;
+    raw.lineItems = STATE.lineItems.filter(function (it) {
+      return it.category && (Number(it.amount) || 0) > 0;
+    });
+    if (STATE.id) raw.id = STATE.id;
+    return raw;
+  }
+
+  function fileFromInput(name) {
+    var input = document.querySelector('[name="' + name + '"]');
+    if (!input || !input.files || !input.files[0]) return Promise.resolve(null);
+    var f = input.files[0];
+    return readAsBase64(f).then(function (b64) {
+      return { filename: f.name, mimeType: f.type, dataBase64: b64 };
+    });
+  }
+
+  function saveDraft(thenSubmit) {
+    showAlert('info', 'Menyimpan...');
+    var payload = collectPayload();
+    if (payload.lineItems.length === 0) {
+      showAlert('warning', 'RAB harus punya minimal 1 baris dengan nominal &gt; 0.');
+      return Promise.reject({ message: 'RAB kosong.' });
+    }
+
+    return Promise.all([
+      fileFromInput('gmapScreenshot'),
+      fileFromInput('supportingDoc'),
+    ]).then(function (files) {
+      if (files[0]) payload.gmapScreenshotFile = files[0];
+      if (files[1]) payload.supportingDocFile = files[1];
+      return rpcWithMeta('cashAdvance.upsertFieldOps', payload);
+    }).then(function (env) {
+      STATE.id = env.data.id;
+      STATE.record = env.data;
+      if (thenSubmit) {
+        return rpcWithMeta('cashAdvance.submit', { id: env.data.id }).then(function () {
+          showAlert('success', 'Pengajuan berhasil dikirim untuk approval.');
+          setTimeout(function () {
+            window.location.hash = '#/cash-advances/' + env.data.id;
+          }, 800);
+        });
+      }
+      showAlert('success', 'Draft tersimpan. Anda dapat kembali &amp; edit sebelum submit.');
+      history.replaceState(null, '', '#/cash-advance-fieldops/' + env.data.id);
+    }).catch(function (err) {
+      var msg = err && err.message ? err.message : 'Gagal menyimpan.';
+      var details = '';
+      if (err && err.details) {
+        details = '<ul class="mb-0">' + Object.keys(err.details).map(function (k) {
+          return '<li><strong>' + ERP.escapeHtml(k) + '</strong>: ' + ERP.escapeHtml(err.details[k]) + '</li>';
+        }).join('') + '</ul>';
+      }
+      showAlert('danger', ERP.escapeHtml(msg) + details);
+      throw err;
+    });
+  }
+
+  // -----------------------------------------------------------
+  // Route wiring
+  // -----------------------------------------------------------
+  ERP.registerRoute('cash-advance-fieldops', function (content, route) {
+    content.innerHTML = document.getElementById('erp-tpl-cash-advance-fieldops').innerHTML;
+
+    STATE.id = null;
+    STATE.record = null;
+    STATE.lineItems = [];
+
+    var params = route && route.params ? route.params : [];
+    var mode = params[0] || 'new';
+    var recId = (mode !== 'new') ? mode : null;
+
+    document.getElementById('erp-fo-rab-add').addEventListener('click', function () {
+      STATE.lineItems.push({ category: '', detail: '', amount: 0 });
+      renderRab();
+    });
+
+    document.getElementById('erp-fo-save-draft').addEventListener('click', function (e) {
+      e.preventDefault();
+      saveDraft(false).catch(function () {});
+    });
+
+    document.getElementById('erp-fo-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      saveDraft(true).catch(function () {});
+    });
+
+    loadRefData().then(function () {
+      if (recId) {
+        return loadRecord(recId);
+      }
+      if (STATE.lineItems.length === 0) {
+        STATE.lineItems.push({ category: '', detail: '', amount: 0 });
+      }
+      renderRab();
+    }).catch(function (err) {
+      showAlert('danger', ERP.escapeHtml((err && err.message) || 'Gagal memuat data.'));
+    });
+  });
+})();
+</script>

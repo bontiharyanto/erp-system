@@ -32,6 +32,7 @@
 
     var STATUS_BADGES = {
       Draft: 'secondary',
+      PendingSupervisor: 'info',
       PendingPM: 'info',
       PendingOM: 'info',
       PendingFinance: 'info',
@@ -45,6 +46,7 @@
 
     var STATUS_LABELS = {
       Draft: 'Draft',
+      PendingSupervisor: 'Pending Supervisor',
       PendingPM: 'Pending Manager On-site',
       PendingOM: 'Pending Lead Operation Manager',
       PendingFinance: 'Pending Finance',
@@ -56,7 +58,7 @@
       Rejected: 'Rejected',
     };
 
-    var STEP_LABEL = { PM: 'Manager On-site', FINANCE: 'Finance', DIRECTOR: 'Head of Operations', OM: 'Lead Operation Manager' };
+    var STEP_LABEL = { SUPERVISOR: 'Supervisor', PM: 'Manager On-site', FINANCE: 'Finance', DIRECTOR: 'Head of Operations', OM: 'Lead Operation Manager' };
     var STEP_ICON = {
       approved: { icon: 'check_circle', cls: 'text-success' },
       rejected: { icon: 'cancel', cls: 'text-danger' },
@@ -521,7 +523,7 @@
           if (confirm('Delete this draft advance?')) doAction('cashAdvance.delete', { id: rec.id }, 'Deleted', '#/cash-advances');
         });
       }
-      if ((status === 'PendingPM' || status === 'PendingOM' || status === 'PendingFinance' || status === 'PendingDirector')) {
+      if ((status === 'PendingSupervisor' || status === 'PendingPM' || status === 'PendingOM' || status === 'PendingFinance' || status === 'PendingDirector')) {
         btn('btn-success', 'check', 'Approve', function () { doAction('cashAdvance.approve', { id: rec.id }, 'Approved'); });
         btn('btn-outline-danger', 'cancel', 'Reject', function () { openRejectModal(rec); });
       }

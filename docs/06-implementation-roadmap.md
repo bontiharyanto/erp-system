@@ -857,6 +857,7 @@ Deliverables:
 - ✅ Notifications — Telegram + Google Chat (Phase 3g — DONE, see §12.11.g)
 - ✅ Role display rename (Phase 3h — DONE) — Director → Head of Operations, PM → Manager On-site, OM → Lead Operation Manager
 - ✅ PM handover + co-PM auto-substitute to OM (Phase 3i — DONE, see §12.11.i)
+- ✅ Field Ops Cash Advance (Phase 3j — DONE, see §12.11.j)
 - Invoice generation
 - Looker Studio dashboard
 - WhatsApp API integration
@@ -1245,6 +1246,76 @@ Deliverables:
 - **Docs**: this section, `09-user-manual` § 2.13 (Admin handover
   procedure) + § 4.6 (co-PM approval behavior), `panduan-role-rbac`
   §§ 3.3 – 3.4.
+
+#### 12.11.j Phase 3j — Field Ops Cash Advance ✅ DONE
+
+Field engineers / juniors dispatched for site/BTS/customer visits need
+a much richer intake than the plain Cash Advance can capture (ticket
+ref, site coordinates, transportation plan, bank details, itemised
+RAB). Phase 3j introduces a discriminated `type = 'FieldOps'` sub-type
+of Cash Advance with an extended form, RAB line items, and a distinct
+approval ladder that starts at the requester's Supervisor.
+
+**Motivation**:
+- Junior engineers historically raised paper memos / WhatsApp chats
+  for their site visit budgets. Moving this into the system produces
+  a paper trail, enables SLA metrics, and lets Finance settle the
+  advance through the same disburse/settle plumbing the rest of the
+  CA module already uses.
+- Approval must start at the Supervisor (org hierarchy) rather than
+  the PM, because a supervisor often has direct visibility on the
+  ticket and their team, whereas the PM only handles the escalations
+  and the budget guard-rails.
+
+**Implementation**:
+- **Data model**:
+  - `CashAdvances` sheet — 20 new columns for extended metadata plus
+    a `type` discriminator (legacy rows read as `'General'`).
+  - New sheet **`CashAdvanceLineItems`** — one row per RAB line
+    (category / detail / amount / sortOrder); parent-scoped bulk
+    replacement on each Draft save.
+  - Idempotent migration **`migrateFieldOpsCashAdvance()`** wired
+    into `migrateAll()`.
+- **Approval chain** (`ApprovalService.buildFieldOpsCashAdvanceChain`):
+  - Supervisor (always) → PM (≥ IDR 5,000,000) → OM (≥ IDR 20,000,000)
+    → Finance (always) → HoO (≥ IDR 50,000,000).
+  - Thresholds live in `Config.APPROVAL.FIELD_OPS_*`.
+  - Supervisor resolution walks in order: active SiteSupervisor on
+    the linked project → `Department.managerId` of the requester's
+    Department → any active SUPERVISOR-coded user.
+- **New enum values**: `CASH_ADVANCE_STATUS.PENDING_SUPERVISOR`,
+  `CASH_ADVANCE_TYPE` (General/FieldOps), `FIELD_OPS_JUSTIFICATION`,
+  `FIELD_OPS_VEHICLE_TYPE`, `RAB_CATEGORY`.
+- **Permissions**:
+  - `cashAdvance:approve.supervisor:all` — ADMIN, DIRECTOR (bypass).
+  - `cashAdvance:approve.supervisor:own` — SUPERVISOR, EMPLOYEE
+    (the latter only fires the auto-skip on self-approval).
+  - `cashAdvance:read|create|update:own` re-granted to EMPLOYEE so
+    they can raise + track their own field-visit requests. Cash
+    Advance module reappears in the EMPLOYEE sidebar as a result.
+- **RPC**: new route `cashAdvance.upsertFieldOps` (accepts extended
+  fields + `lineItems[]` + optional inline base64 uploads for the
+  Gmap screenshot and Memo/Proposal); existing `cashAdvance.submit`
+  reused for send-up-the-chain.
+- **UI**:
+  - New form template `CashAdvanceFieldOps.html` matching the
+    reference mock (4 sections + auto-total RAB grid).
+  - New JS module `CashAdvanceFieldOps.js.html` with routes
+    `#/cash-advance-fieldops/new` and `#/cash-advance-fieldops/<id>`.
+  - Cash Advances list gains a **Pengajuan Operasional** button
+    (perm-gated to `cashAdvance:create:own`).
+  - `PendingSupervisor` label and badge added to Report filters,
+    Advanced Filter enum, Cash Advance module, and the Dashboard.
+- **Migration & rollback**:
+  - `migrateFieldOpsCashAdvance()` is idempotent — safe to re-run.
+  - Re-run `seedPermissions()` after deploying to activate the new
+    permission grants (existing sessions must sign out to pick up
+    the refreshed permission list).
+  - Rollback: revert deployment. New enums become dead values; the
+    two new columns on `CashAdvances` stay populated but unread.
+- **Docs**: this section, `09-user-manual` § 4.7 (Field Ops flow),
+  `panduan-role-rbac` (mention new EMPLOYEE grant + Supervisor
+  chain step).
 
 ### 12.12 Testing Strategy
 

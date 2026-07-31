@@ -26,6 +26,9 @@ const SHEETS = Object.freeze({
   EXPENSE_ATTACHMENTS: 'ExpenseAttachments',
   CASH_ADVANCES: 'CashAdvances',
   CASH_ADVANCE_ATTACHMENTS: 'CashAdvanceAttachments',
+  // Phase 3j — Field Ops Cash Advance line items (RAB — Rincian Anggaran).
+  // Child rows of a CashAdvance where type = 'FieldOps'.
+  CASH_ADVANCE_LINE_ITEMS: 'CashAdvanceLineItems',
   PETTY_CASH_FUNDS: 'PettyCashFunds',
   PETTY_CASH_ENTRIES: 'PettyCashEntries',
   PETTY_CASH_ATTACHMENTS: 'PettyCashAttachments',
@@ -68,6 +71,7 @@ const ID_PREFIX = Object.freeze({
   EXPENSE_ATTACHMENT: 'EXA',
   CASH_ADVANCE: 'CA',
   CASH_ADVANCE_ATTACHMENT: 'CAA',
+  CASH_ADVANCE_LINE_ITEM: 'CAL', // Phase 3j
   PETTY_CASH_FUND: 'PCF',
   PETTY_CASH_ENTRY: 'PCE',
   PETTY_CASH_ATTACHMENT: 'PCA',

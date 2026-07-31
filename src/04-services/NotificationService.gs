@@ -1057,8 +1057,60 @@ const NotificationService = (function () {
       if (projectOms.length > 0) return projectOms;
       return _usersWithRoleCode(ROLE_CODES.OM);
     }
+    // Phase 3j — SUPERVISOR step (Field Ops CA). Prefer active site
+    // supervisors on the project; fall back to Department.managerId
+    // of the requester; then to any system SUPERVISOR user.
+    if (step.role === 'SUPERVISOR') {
+      const bag = [];
+      if (subject && subject.projectId) {
+        _siteSupervisorsFor(subject.projectId).forEach(function (uid) {
+          if (bag.indexOf(uid) === -1) bag.push(uid);
+        });
+      }
+      if (bag.length === 0 && step.requesterEmployeeId) {
+        const mgrUserId = _departmentManagerUserFor(step.requesterEmployeeId);
+        if (mgrUserId) bag.push(mgrUserId);
+      }
+      if (bag.length === 0) return _usersWithRoleCode(ROLE_CODES.SITE_SUPERVISOR);
+      return bag;
+    }
     // Finance and Director are role-wide.
     return _usersWithRoleCode(step.role);
+  }
+
+  function _siteSupervisorsFor(projectId) {
+    try {
+      const assignments = AssignmentRepository.findByProject(projectId).filter(function (a) {
+        return a.assignmentStatus === ASSIGNMENT_STATUS.ACTIVE
+          && a.role === ASSIGNMENT_ROLE.SITE_SUPERVISOR;
+      });
+      const employeeIds = assignments.map(function (a) { return a.employeeId; });
+      const users = UserRepository.findAll().filter(function (u) {
+        return u.employeeId && employeeIds.indexOf(u.employeeId) !== -1;
+      });
+      return users.map(function (u) { return u.id; });
+    } catch (e) {
+      console.warn('NotificationService: failed to resolve Supervisor for project ' + projectId + ': ' + e.message);
+      return [];
+    }
+  }
+
+  function _departmentManagerUserFor(employeeId) {
+    try {
+      const emp = EmployeeRepository.findById(employeeId);
+      if (!emp || !emp.departmentId) return null;
+      const dept = DepartmentRepository.findById(emp.departmentId);
+      if (!dept || !dept.managerId) return null;
+      const users = UserRepository.findAll().filter(function (u) {
+        return u.employeeId === dept.managerId
+          && u.status === USER_STATUS.ACTIVE
+          && !u.isDeleted;
+      });
+      return users.length ? users[0].id : null;
+    } catch (e) {
+      console.warn('NotificationService: dept-manager lookup failed for emp ' + employeeId + ': ' + e.message);
+      return null;
+    }
   }
 
   function _operationManagersFor(projectId) {

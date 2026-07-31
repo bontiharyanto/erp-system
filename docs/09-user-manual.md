@@ -1168,6 +1168,38 @@ approvals if two PMs race for the same row.
 
 ---
 
+## 4.7 Field Ops Cash Advance (Phase 3j)
+
+Engineers, field engineers, and juniors requesting money to travel to
+a site/BTS/customer submit a dedicated form — "Form Pengajuan Dana
+Operasional Lapangan" — instead of the plain Cash Advance.
+
+- **Access**: Cash Advances list → **Pengajuan Operasional** button
+  (visible to anyone with `cashAdvance:create:own`, including the
+  Employee role).
+- **Form sections**: Pekerjaan & Site, Transportasi & Lokasi,
+  Rekening Pencairan, and Rincian Anggaran (RAB, multi-row).
+- **Attachments**: Screenshot Gmap + Memo/Proposal (both uploaded to
+  the same Drive CA folder used by other CA attachments).
+- **Total amount**: computed as sum of RAB line-item nominals; the
+  `amount` field on the CashAdvance row is set to this sum.
+- **Approval chain** — threshold-gated:
+  - Supervisor (always) — active Site Supervisor on the linked
+    project, or the requester's Department manager, or any system
+    Supervisor user (fallback).
+  - Manager On-site — added when total ≥ IDR 5,000,000.
+  - Lead Operation Manager — added when total ≥ IDR 20,000,000.
+  - Finance (always).
+  - Head of Operations — added when total ≥ IDR 50,000,000.
+- **Draft & edit**: request stays Draft until submitted. Owner (or an
+  admin) can edit; each save replaces all RAB rows. Once submitted,
+  the record follows the standard CA lifecycle (Disburse → Settle).
+
+Thresholds live in `Config.APPROVAL.FIELD_OPS_*`; adjust and re-deploy
+if the ladder needs tuning.
+
+---
+
 ## 5. Finance manual
 
 You're the final gate on money out — approvals for every expense, and the

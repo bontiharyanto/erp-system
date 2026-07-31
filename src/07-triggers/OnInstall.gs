@@ -1704,6 +1704,46 @@ const OnInstall = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // migrateFieldOpsCashAdvance — Phase 3j retrofit.
+  //
+  // Adds the Field Ops discriminator + 20 extended metadata columns to
+  // CashAdvances and creates the CashAdvanceLineItems child sheet
+  // (RAB / Rincian Anggaran).
+  //
+  // Legacy rows are unaffected — existing General cash advances read
+  // `type` as null which the service defaults to 'General' at expand.
+  // Idempotent — safe to run repeatedly.
+  // -------------------------------------------------------------------------
+  function migrateFieldOpsCashAdvance() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = { sheetsCreated: [], columnsAdded: {} };
+
+    _ensureColumns(ss, SHEETS.CASH_ADVANCES, [
+      'type',
+      'unitPengajuId', 'costCenterId',
+      'ticketRef', 'justification',
+      'clientCid', 'areaRegional', 'destination',
+      'picName', 'picPhone', 'btsKeyPickup',
+      'vehicleType', 'distanceKm', 'gmapDuration', 'driverPhone',
+      'gmapScreenshotId', 'supportingDocId',
+      'bankAccountName', 'bankName', 'bankAccountNumber',
+    ], result);
+
+    _ensureSheet(ss, SHEETS.CASH_ADVANCE_LINE_ITEMS, [
+      'id', 'cashAdvanceId',
+      'category', 'detail', 'amount', 'sortOrder',
+      'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'isDeleted',
+    ], result);
+
+    console.log('FieldOpsCashAdvance migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
   // migrateProjectIssues — Phase 2c retrofit
   //
   // Ensures the ProjectIssues sheet has the expanded Phase-2c schema
@@ -2176,6 +2216,7 @@ const OnInstall = (function () {
       ['migrateClientPortal',    migrateClientPortal],
       ['migrateNotificationChannels', migrateNotificationChannels],
       ['migrateIssueEscalation', migrateIssueEscalation],
+      ['migrateFieldOpsCashAdvance', migrateFieldOpsCashAdvance],
     ];
     const summary = { ok: [], failed: [] };
     steps.forEach(function (pair) {
@@ -2294,6 +2335,7 @@ const OnInstall = (function () {
     migrateTimesheet: migrateTimesheet,
     migrateClientPortal: migrateClientPortal,
     migrateNotificationChannels: migrateNotificationChannels,
+    migrateFieldOpsCashAdvance: migrateFieldOpsCashAdvance,
     migrateAll: migrateAll,
     authorizeAllScopes: authorizeAllScopes,
     installNotificationTriggers: installNotificationTriggers,
@@ -2399,6 +2441,10 @@ function migrateProjectIssues() {
 
 function migrateIssueEscalation() {
   return OnInstall.migrateIssueEscalation();
+}
+
+function migrateFieldOpsCashAdvance() {
+  return OnInstall.migrateFieldOpsCashAdvance();
 }
 
 function migrateBudgetRequests() {
