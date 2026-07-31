@@ -50,9 +50,10 @@
       return '<span class="badge bg-warning-subtle text-warning-emphasis"><span class="material-icons small align-middle">savings</span> Budget</span>';
     }
     function stepLabel(role) {
-      if (role === 'PM') return 'Project Manager';
+      if (role === 'PM') return 'Manager On-site';
       if (role === 'FINANCE') return 'Finance';
       if (role === 'DIRECTOR') return 'Head of Operations';
+      if (role === 'OM') return 'Lead Operation Manager';
       return role || '—';
     }
     function progressDots(current, total) {

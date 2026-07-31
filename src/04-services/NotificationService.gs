@@ -1178,10 +1178,10 @@ const NotificationService = (function () {
 
   function _roleLabel(role) {
     return {
-      PM: 'Project Manager',
+      PM: 'Manager On-site',
       FINANCE: 'Finance',
       DIRECTOR: 'Head of Operations',
-      OM: 'Operation Manager',
+      OM: 'Lead Operation Manager',
     }[role] || role;
   }
 

@@ -35,9 +35,26 @@ const AuthService = (function () {
   function _publicUserView(user) {
     if (!user) return null;
     const role = user.roleId ? RoleRepository.findById(user.roleId) : null;
+    // Pull a friendly display name from the linked Employee row when
+    // available. Fallback: the part of the email before '@'. Used by
+    // the topbar user chip and the "Welcome …" toast — the UI already
+    // codes `user.displayName || user.name || user.email` so this is
+    // a pure enhancement (no client changes required to consume it).
+    let displayName = null;
+    if (user.employeeId) {
+      const emp = EmployeeRepository.findById(user.employeeId);
+      if (emp) {
+        const full = [emp.firstName, emp.lastName].filter(Boolean).join(' ').trim();
+        if (full) displayName = full;
+      }
+    }
+    if (!displayName && user.email) {
+      displayName = String(user.email).split('@')[0];
+    }
     return {
       id: user.id,
       email: user.email,
+      displayName: displayName,
       roleId: user.roleId,
       roleCode: role ? role.code : null,
       roleName: role ? role.name : null,

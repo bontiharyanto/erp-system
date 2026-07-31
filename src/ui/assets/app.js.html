@@ -703,6 +703,25 @@
 
       var email = document.getElementById('erp-user-email');
       if (email && user && user.email) email.textContent = user.email;
+
+      // Topbar user chip: friendly name + role badge, so a signed-in
+      // user can see at a glance who they are and what role they're
+      // acting under (helpful when admins temporarily switch accounts).
+      var nameEl = document.getElementById('erp-user-name');
+      var badgeEl = document.getElementById('erp-user-role-badge');
+      if (user) {
+        var displayName = user.displayName || user.name
+          || (user.email ? String(user.email).split('@')[0] : 'User');
+        if (nameEl) nameEl.textContent = displayName;
+        if (badgeEl) {
+          var label = user.roleName || user.roleCode || '—';
+          badgeEl.textContent = label;
+          badgeEl.title = user.email || '';
+        }
+      } else {
+        if (nameEl) nameEl.textContent = '';
+        if (badgeEl) badgeEl.textContent = '';
+      }
     }
 
     window.addEventListener('hashchange', render);
@@ -733,7 +752,11 @@
             ERP.session.setPermissions(data.permissions || []);
             window.location.hash = '#/dashboard';
             render();
-            ERP.toast('Signed in as ' + data.user.email, 'success');
+            var who = (data.user && (data.user.displayName || data.user.name))
+              || (data.user && data.user.email) || 'you';
+            var roleLabel = (data.user && (data.user.roleName || data.user.roleCode)) || null;
+            var greeting = 'Welcome, ' + who + (roleLabel ? ' · ' + roleLabel : '');
+            ERP.toast(greeting, 'success');
           })
           .catch(function (err) {
             if (err && err.details && err.details.fields) {
