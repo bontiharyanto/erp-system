@@ -1,0 +1,433 @@
+<script>
+  /**
+   * Bulk import client controller (Phase 2h).
+   *
+   *   #/import             → catalogue + upload form
+   *   #/import/<resource>  → same page, pre-selected resource
+   *
+   * Talks to the server via seven RPCs:
+   *   import.metadata / .template / .dryRun / .run / .listJobs /
+   *   .getJob / .downloadErrors
+   */
+  (function () {
+    'use strict';
+    if (!window.ERP) return;
+
+    var STATE = {
+      catalogue: [],
+      byKey: {},
+      selected: null,
+      csvText: '',
+      csvName: '',
+      lastPreview: null,
+      limits: null,
+      history: [],
+    };
+
+    function esc(v) { return ERP.escapeHtml(v == null ? '' : v); }
+    function rpc(action, payload) { return ERP.api(action, payload || {}); }
+
+    function fmtInt(n) {
+      var x = Number(n);
+      if (isNaN(x)) return '0';
+      return x.toLocaleString();
+    }
+
+    function fmtWhen(iso) {
+      if (!iso) return '';
+      try {
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return String(iso);
+        return d.toLocaleString();
+      } catch (_) {
+        return String(iso);
+      }
+    }
+
+    function statusBadge(status) {
+      var map = {
+        Pending: 'secondary',
+        Running: 'info',
+        Completed: 'success',
+        CompletedWithErrors: 'warning',
+        Failed: 'danger',
+        DryRun: 'light text-dark border',
+      };
+      var cls = map[status] || 'secondary';
+      return '<span class="badge bg-' + cls + '">' + esc(status) + '</span>';
+    }
+
+    function typeBadge(type, required) {
+      var color = required ? 'primary' : 'light text-dark';
+      return '<span class="badge bg-' + color + '">' + esc(type) + '</span>';
+    }
+
+    // ---- loading ----
+    function loadCatalogue() {
+      return rpc('import.metadata', {}).then(function (res) {
+        STATE.catalogue = (res && res.resources) || [];
+        STATE.limits = (res && res.limits) || null;
+        STATE.byKey = {};
+        STATE.catalogue.forEach(function (r) { STATE.byKey[r.key] = r; });
+        renderPicker();
+        renderRowCap();
+      }).catch(function (err) {
+        var el = document.getElementById('erp-import-picker');
+        if (el) el.innerHTML = '<li class="list-group-item text-danger small">Failed to load catalogue: ' + esc(err && err.message ? err.message : err) + '</li>';
+      });
+    }
+
+    function loadHistory() {
+      var body = document.getElementById('erp-import-history-body');
+      if (body) body.innerHTML = '<tr><td colspan="8" class="text-muted small text-center py-3">Loading history&hellip;</td></tr>';
+      return rpc('import.listJobs', { limit: 30 }).then(function (res) {
+        STATE.history = (res && res.jobs) || [];
+        renderHistory();
+      }).catch(function (err) {
+        if (body) body.innerHTML = '<tr><td colspan="8" class="text-danger small text-center py-3">' + esc(err && err.message ? err.message : err) + '</td></tr>';
+      });
+    }
+
+    // ---- rendering ----
+    function renderRowCap() {
+      var el = document.getElementById('erp-import-rowcap');
+      if (el && STATE.limits) {
+        el.textContent = fmtInt(STATE.limits.maxRowsPerFile) + ' rows/file · ' + Math.round(STATE.limits.maxFileSizeBytes / 1024 / 1024) + ' MB';
+      }
+    }
+
+    function renderPicker() {
+      var el = document.getElementById('erp-import-picker');
+      if (!el) return;
+      if (!STATE.catalogue.length) {
+        el.innerHTML = '<li class="list-group-item text-muted small">No importable resources for your role.</li>';
+        return;
+      }
+      var allowed = STATE.catalogue.filter(function (r) { return r.canImport; });
+      var forbidden = STATE.catalogue.filter(function (r) { return !r.canImport; });
+
+      var html = '';
+      allowed.forEach(function (r) {
+        var active = STATE.selected && STATE.selected.key === r.key ? ' active' : '';
+        html +=
+          '<li class="list-group-item list-group-item-action' + active + '" role="button" data-resource="' + esc(r.key) + '">' +
+            '<div class="d-flex justify-content-between align-items-center">' +
+              '<div>' +
+                '<div class="fw-semibold">' + esc(r.label) + '</div>' +
+                '<div class="small text-muted">' + esc(r.aggregateMode === 'per-group' ? 'One CSV = one grid' : 'One row per record') + '</div>' +
+              '</div>' +
+              '<span class="material-icons">chevron_right</span>' +
+            '</div>' +
+          '</li>';
+      });
+      if (forbidden.length) {
+        html += '<li class="list-group-item small text-muted"><em>Not available for your role: ' + esc(forbidden.map(function (r) { return r.label; }).join(', ')) + '</em></li>';
+      }
+      el.innerHTML = html;
+
+      el.querySelectorAll('[data-resource]').forEach(function (li) {
+        li.addEventListener('click', function () { selectResource(li.getAttribute('data-resource')); });
+      });
+    }
+
+    function selectResource(key) {
+      var rc = STATE.byKey[key];
+      if (!rc) return;
+      STATE.selected = rc;
+      STATE.csvText = '';
+      STATE.csvName = '';
+      STATE.lastPreview = null;
+
+      document.getElementById('erp-import-title').textContent = rc.label;
+      document.getElementById('erp-import-subtitle').textContent =
+        (rc.aggregateMode === 'per-group')
+          ? 'CSV represents one grid — grouped by ' + (rc.groupBy || []).join(' + ') + '.'
+          : 'One CSV row = one record.';
+      renderColumns(rc);
+      renderNotes(rc);
+
+      document.getElementById('erp-import-download-tpl').disabled = false;
+      document.getElementById('erp-import-upload-label').hidden = false;
+      document.getElementById('erp-import-file').value = '';
+      document.getElementById('erp-import-filename').textContent = '';
+
+      document.getElementById('erp-import-dryrun-btn').disabled = true;
+      document.getElementById('erp-import-run-btn').disabled = true;
+      document.getElementById('erp-import-status').textContent = '—';
+      document.getElementById('erp-import-preview').hidden = true;
+
+      history.replaceState({}, '', '#/import/' + rc.key);
+      renderPicker();
+    }
+
+    function renderColumns(rc) {
+      var wrap = document.getElementById('erp-import-columns');
+      var body = document.getElementById('erp-import-columns-body');
+      if (!wrap || !body) return;
+      wrap.hidden = false;
+      body.innerHTML = rc.columns.map(function (c) {
+        return '<tr>' +
+          '<td><code>' + esc(c.key) + '</code></td>' +
+          '<td>' + esc(c.label) + '</td>' +
+          '<td>' + typeBadge(c.type, c.required) + '</td>' +
+          '<td>' + (c.required ? '<span class="badge bg-danger-subtle text-danger">required</span>' : '<span class="text-muted small">optional</span>') + '</td>' +
+          '<td class="text-muted small">' + esc(c.example || '') + '</td>' +
+          '</tr>';
+      }).join('');
+    }
+
+    function renderNotes(rc) {
+      var el = document.getElementById('erp-import-notes');
+      if (!el) return;
+      if (!rc.notes || !rc.notes.length) {
+        el.hidden = true;
+        el.innerHTML = '';
+        return;
+      }
+      el.hidden = false;
+      el.innerHTML = '<ul class="mb-0 ps-3">' + rc.notes.map(function (n) {
+        return '<li>' + esc(n) + '</li>';
+      }).join('') + '</ul>';
+    }
+
+    // ---- template download ----
+    function downloadTemplate() {
+      if (!STATE.selected) return;
+      rpc('import.template', { resource: STATE.selected.key }).then(function (res) {
+        var blob = new Blob([res.csv], { type: 'text/csv;charset=utf-8;' });
+        triggerBlobDownload(blob, res.filename || (STATE.selected.key + '-template.csv'));
+      }).catch(function (err) {
+        showAlert(err && err.message ? err.message : 'Failed to load template.');
+      });
+    }
+
+    function triggerBlobDownload(blob, filename) {
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () {
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      }, 200);
+    }
+
+    // ---- file upload ----
+    function onFileChosen(evt) {
+      hideAlert();
+      var f = evt.target && evt.target.files && evt.target.files[0];
+      if (!f) return;
+      if (STATE.limits && f.size > STATE.limits.maxFileSizeBytes) {
+        showAlert('File is larger than the ' + Math.round(STATE.limits.maxFileSizeBytes / 1024 / 1024) + ' MB limit.');
+        return;
+      }
+      document.getElementById('erp-import-filename').textContent = f.name;
+      STATE.csvName = f.name;
+      var reader = new FileReader();
+      reader.onload = function () {
+        STATE.csvText = String(reader.result || '');
+        document.getElementById('erp-import-dryrun-btn').disabled = false;
+        document.getElementById('erp-import-run-btn').disabled = false;
+        document.getElementById('erp-import-status').textContent = 'Ready — click Dry-run preview to validate.';
+      };
+      reader.onerror = function () {
+        showAlert('Failed to read the file. Try re-saving it as UTF-8 CSV.');
+      };
+      reader.readAsText(f, 'UTF-8');
+    }
+
+    // ---- dry-run + run ----
+    function doDryRun() {
+      if (!STATE.selected || !STATE.csvText) return;
+      setBusy(true, 'Validating…');
+      rpc('import.dryRun', {
+        resource: STATE.selected.key,
+        csvText: STATE.csvText,
+        filename: STATE.csvName,
+      }).then(function (res) {
+        STATE.lastPreview = res;
+        renderPreview(res, false);
+        setBusy(false, describeSummary(res));
+        loadHistory();
+      }).catch(function (err) {
+        setBusy(false, '');
+        showAlert(err && err.message ? err.message : 'Dry-run failed.');
+      });
+    }
+
+    function doRun() {
+      if (!STATE.selected || !STATE.csvText) return;
+      var confirmMsg = 'Run import for "' + STATE.selected.label + '"? This will write rows to the database.';
+      if (!confirm(confirmMsg)) return;
+      setBusy(true, 'Running…');
+      rpc('import.run', {
+        resource: STATE.selected.key,
+        csvText: STATE.csvText,
+        filename: STATE.csvName,
+      }).then(function (res) {
+        STATE.lastPreview = res;
+        renderPreview(res, true);
+        setBusy(false, describeSummary(res));
+        if (res.errorRows === 0) {
+          ERP.toast('Import complete: ' + fmtInt(res.okRows) + ' rows.', 'success');
+        } else if (res.okRows > 0) {
+          ERP.toast('Import finished with ' + fmtInt(res.errorRows) + ' errors — download the errors CSV to fix them.', 'warning');
+        } else {
+          ERP.toast('Import failed — no rows were saved.', 'danger');
+        }
+        loadHistory();
+      }).catch(function (err) {
+        setBusy(false, '');
+        showAlert(err && err.message ? err.message : 'Import failed.');
+      });
+    }
+
+    function renderPreview(res, wasRun) {
+      var wrap = document.getElementById('erp-import-preview');
+      wrap.hidden = false;
+      document.getElementById('erp-import-preview-title').textContent = wasRun ? 'Import result' : 'Dry-run preview';
+      document.getElementById('erp-import-preview-subtitle').textContent = describeSummary(res);
+      document.getElementById('erp-import-preview-summary').textContent =
+        fmtInt(res.totalRows) + ' rows · ' + fmtInt(res.okRows) + ' ok · ' + fmtInt(res.errorRows) + ' errors';
+
+      var stats = document.getElementById('erp-import-preview-stats');
+      stats.innerHTML =
+        statCard('Total', fmtInt(res.totalRows), 'secondary') +
+        statCard('OK',    fmtInt(res.okRows),    res.okRows > 0 ? 'success' : 'secondary') +
+        statCard('Errors',fmtInt(res.errorRows), res.errorRows > 0 ? (wasRun ? 'warning' : 'danger') : 'secondary');
+
+      var table = document.getElementById('erp-import-preview-table');
+      var errors = res.errors || [];
+      var headerErrors = res.headerErrors || [];
+      if (headerErrors.length) {
+        table.innerHTML = '<div class="alert alert-danger mb-0"><strong>Header errors</strong><ul class="mb-0 ps-3">' +
+          headerErrors.map(function (e) { return '<li>' + esc(e.message) + '</li>'; }).join('') +
+          '</ul></div>';
+      } else if (!errors.length) {
+        table.innerHTML = '<div class="alert alert-success mb-0">No row-level errors. ' + (wasRun ? '' : 'Ready to run for real.') + '</div>';
+      } else {
+        var thead = '<thead class="table-light"><tr><th>Row</th><th>Stage</th><th>Column</th><th>Error</th></tr></thead>';
+        var rows = [];
+        errors.forEach(function (er) {
+          (er.errors || []).forEach(function (col) {
+            rows.push('<tr>' +
+              '<td class="text-nowrap">' + esc(er.rowNumber) + '</td>' +
+              '<td>' + esc(er.stage) + '</td>' +
+              '<td><code>' + esc(col.column || '') + '</code></td>' +
+              '<td>' + esc(col.message) + '</td>' +
+              '</tr>');
+          });
+        });
+        table.innerHTML =
+          '<table class="table table-sm table-striped mb-0">' + thead + '<tbody>' + rows.join('') + '</tbody></table>' +
+          (res.errorFile ? '<div class="mt-2"><a class="small" href="' + esc(res.errorFile.url) + '" target="_blank" rel="noopener">Open errors CSV in Drive</a></div>' : '');
+      }
+    }
+
+    function statCard(label, value, tone) {
+      return '<div class="col-4"><div class="border rounded p-2 text-center">' +
+        '<div class="small text-muted">' + esc(label) + '</div>' +
+        '<div class="fs-5 fw-semibold text-' + esc(tone) + '">' + esc(value) + '</div>' +
+        '</div></div>';
+    }
+
+    function describeSummary(res) {
+      if (!res) return '';
+      if (res.headerErrors && res.headerErrors.length) return 'Header check failed';
+      if (res.errorRows === 0) return 'Everything looks good.';
+      return fmtInt(res.errorRows) + ' row' + (res.errorRows === 1 ? '' : 's') + ' need attention.';
+    }
+
+    // ---- history ----
+    function renderHistory() {
+      var body = document.getElementById('erp-import-history-body');
+      if (!body) return;
+      if (!STATE.history.length) {
+        body.innerHTML = '<tr><td colspan="8" class="text-muted small text-center py-3">No imports yet. Run one above to populate history.</td></tr>';
+        return;
+      }
+      body.innerHTML = STATE.history.map(function (j) {
+        var errorLink = j.errorFileId
+          ? '<a href="' + esc(j.errorFileUrl || '#') + '" target="_blank" rel="noopener">Open in Drive</a> · <a href="#" data-job-id="' + esc(j.id) + '" class="erp-import-download-errors">download</a>'
+          : '<span class="text-muted small">—</span>';
+        return '<tr>' +
+          '<td class="text-nowrap small">' + esc(fmtWhen(j.startedAt)) + '</td>' +
+          '<td>' + esc((STATE.byKey[j.resource] && STATE.byKey[j.resource].label) || j.resource) + '</td>' +
+          '<td class="small">' + esc(j.filename || '—') + '</td>' +
+          '<td class="text-end">' + fmtInt(j.totalRows) + '</td>' +
+          '<td class="text-end text-success">' + fmtInt(j.okRows) + '</td>' +
+          '<td class="text-end ' + (j.errorRows > 0 ? 'text-danger' : 'text-muted') + '">' + fmtInt(j.errorRows) + '</td>' +
+          '<td>' + statusBadge(j.status) + '</td>' +
+          '<td class="text-end small">' + errorLink + '</td>' +
+          '</tr>';
+      }).join('');
+
+      body.querySelectorAll('.erp-import-download-errors').forEach(function (a) {
+        a.addEventListener('click', function (e) {
+          e.preventDefault();
+          var id = a.getAttribute('data-job-id');
+          downloadErrors(id);
+        });
+      });
+    }
+
+    function downloadErrors(jobId) {
+      rpc('import.downloadErrors', { id: jobId }).then(function (res) {
+        if (!res || !res.csv) {
+          ERP.toast('No errors CSV attached to this job.', 'info');
+          return;
+        }
+        var blob = new Blob([res.csv], { type: 'text/csv;charset=utf-8;' });
+        triggerBlobDownload(blob, res.filename || ('import-errors-' + jobId + '.csv'));
+      }).catch(function (err) {
+        ERP.toast((err && err.message) || 'Failed to fetch errors CSV.', 'danger');
+      });
+    }
+
+    // ---- utilities ----
+    function showAlert(msg) {
+      var el = document.getElementById('erp-import-alert');
+      el.textContent = msg;
+      el.classList.remove('d-none');
+    }
+    function hideAlert() {
+      var el = document.getElementById('erp-import-alert');
+      el.classList.add('d-none');
+      el.textContent = '';
+    }
+    function setBusy(busy, statusText) {
+      document.getElementById('erp-import-dryrun-btn').disabled = busy || !STATE.csvText;
+      document.getElementById('erp-import-run-btn').disabled = busy || !STATE.csvText;
+      document.getElementById('erp-import-status').textContent = statusText || '';
+    }
+
+    function bindActions() {
+      document.getElementById('erp-import-download-tpl').addEventListener('click', downloadTemplate);
+      document.getElementById('erp-import-file').addEventListener('change', onFileChosen);
+      document.getElementById('erp-import-dryrun-btn').addEventListener('click', doDryRun);
+      document.getElementById('erp-import-run-btn').addEventListener('click', doRun);
+      document.getElementById('erp-import-refresh-history').addEventListener('click', loadHistory);
+    }
+
+    // ---- route ----
+    ERP.registerRoute('import', function (content, route) {
+      content.innerHTML = document.getElementById('erp-tpl-import').innerHTML;
+      STATE.selected = null;
+      STATE.csvText = '';
+      STATE.csvName = '';
+      STATE.lastPreview = null;
+      bindActions();
+
+      loadCatalogue().then(function () {
+        var params = (route && route.params) || [];
+        var hint = params.length && params[0] ? String(params[0]) : null;
+        if (hint && STATE.byKey[hint] && STATE.byKey[hint].canImport) {
+          selectResource(hint);
+        }
+      });
+      loadHistory();
+    });
+  })();
+</script>

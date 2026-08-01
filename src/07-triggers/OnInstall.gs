@@ -264,6 +264,55 @@ const OnInstall = (function () {
       'isDeleted',
     ],
 
+    // Phase 2h — Bulk import CSV.
+    //
+    // One row per import invocation (`import.run` OR `import.dryRun`)
+    // with a summary of the outcome. Rows are NEVER deleted so the
+    // history table on the Import page can walk them chronologically.
+    //
+    // `status` values live in the IMPORT_STATUS enum (Pending / Running /
+    // Completed / CompletedWithErrors / Failed / DryRun). `DryRun` is a
+    // terminal status — no rows were persisted, but the parse/validate
+    // pass is recorded so the caller can compare an actual run to its
+    // dry-run precursor.
+    //
+    // `resource` matches a key in `ImportRegistry.RESOURCES` (employee,
+    // client, project, budget, expense, pettyCash). The value must be
+    // stable — the UI reads it back to render the resource label.
+    //
+    // `params` holds the JSON-stringified additional parameters the
+    // caller supplied (for budget imports: the target `(projectNumber,
+    // fiscalYear)` context; for petty cash: the target `fundNumber`).
+    // Kept as text so we can extend the shape without a migration.
+    //
+    // `errorFileId` / `errorFileUrl` point to the per-job errors CSV
+    // written to `<DRIVE_ROOT>/imports/<YYYY-MM>/`. Empty when there
+    // were no errors.
+    //
+    // `startedAt` / `completedAt` are ISO timestamps; `elapsedMs` is a
+    // pre-computed integer for the history table's sort/filter.
+    [SHEETS.IMPORT_JOBS]: [
+      'id',
+      'userId',
+      'resource',
+      'filename',
+      'params',
+      'totalRows',
+      'okRows',
+      'errorRows',
+      'skippedRows',
+      'status',
+      'errorFileId',
+      'errorFileUrl',
+      'errorMessage',
+      'startedAt',
+      'completedAt',
+      'elapsedMs',
+      'createdAt', 'createdBy',
+      'updatedAt', 'updatedBy',
+      'isDeleted',
+    ],
+
     [SHEETS.NOTIFICATIONS]: [
       'id', 'userId', 'category', 'type',
       'title', 'body', 'link',
@@ -1486,6 +1535,35 @@ const OnInstall = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // migrateImportJobs — Phase 2h retrofit
+  //
+  // Creates the single ImportJobs sheet if missing and backfills every
+  // Phase-2h column onto existing sheets (belt-and-braces for workspaces
+  // that pre-date the release). Idempotent — safe to re-run.
+  //
+  // No row-level mutation. History rows written by ImportService accrete
+  // over time and are only touched via `softDelete` when an admin cleans
+  // out ancient runs.
+  // -------------------------------------------------------------------------
+  function migrateImportJobs() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.IMPORT_JOBS, SCHEMA[SHEETS.IMPORT_JOBS], result);
+    _ensureColumns(ss, SHEETS.IMPORT_JOBS, SCHEMA[SHEETS.IMPORT_JOBS], result);
+
+    console.log('ImportJob migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
   // migrateAll — one-shot upgrade for existing workspaces.
   //
   // Runs every per-phase migration in chronological order. Every step is
@@ -1508,6 +1586,7 @@ const OnInstall = (function () {
       ['migratePettyCash',       migratePettyCash],
       ['migrateBudgetRequests',  migrateBudgetRequests],
       ['migrateSavedFilters',    migrateSavedFilters],
+      ['migrateImportJobs',      migrateImportJobs],
     ];
     const summary = { ok: [], failed: [] };
     steps.forEach(function (pair) {
@@ -1551,6 +1630,7 @@ const OnInstall = (function () {
     migratePettyCash: migratePettyCash,
     migrateBudgetRequests: migrateBudgetRequests,
     migrateSavedFilters: migrateSavedFilters,
+    migrateImportJobs: migrateImportJobs,
     migrateAll: migrateAll,
     installNotificationTriggers: installNotificationTriggers,
     uninstallNotificationTriggers: uninstallNotificationTriggers,
@@ -1655,6 +1735,10 @@ function migrateSavedFilters() {
 
 function migratePettyCash() {
   return OnInstall.migratePettyCash();
+}
+
+function migrateImportJobs() {
+  return OnInstall.migrateImportJobs();
 }
 
 function migrateAll() {

@@ -562,6 +562,40 @@ Retention: never (user preference).
 
 **Per-user, per-resource cap**: `Config.FILTERS.MAX_FILTERS_PER_USER_PER_RESOURCE` (default 20). Creating the 21st filter throws `ValidationError` — user must delete an existing filter first.
 
+#### 3.4.17g `ImportJobs` (Phase 2h)
+
+One row per bulk-import invocation (`import.run` or `import.dryRun`). Rows are never mutated after `Completed` / `CompletedWithErrors` / `Failed` — they accrete over time and back the Import page's "Recent imports" strip. `params` is JSON-stringified for schema-free evolution.
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `IMP_*` |
+| userId | string | FK → Users.id (invoker); NOT NULL |
+| resource | string | one of `employee` \| `client` \| `project` \| `budget` \| `expense` \| `pettyCash` |
+| filename | string | source filename recorded verbatim; may be empty |
+| params | text | JSON-stringified per-batch context (reserved for future) |
+| totalRows | number | count of CSV data rows after parsing |
+| okRows | number | rows that were persisted successfully |
+| errorRows | number | rows that failed validation OR failed at apply-time |
+| skippedRows | number | rows omitted (blank rows / unsupported); currently always 0 |
+| status | enum | `Pending` \| `Running` \| `Completed` \| `CompletedWithErrors` \| `Failed` \| `DryRun` |
+| errorFileId | string | Drive file id of the per-job errors CSV (empty when none) |
+| errorFileUrl | string | Drive view URL for the errors CSV |
+| errorMessage | text | fatal error message when `status = Failed` (empty otherwise) |
+| startedAt | datetime | ISO timestamp; NOT NULL |
+| completedAt | datetime | ISO timestamp; empty while `Running` |
+| elapsedMs | number | pre-computed for the history strip's sort/filter |
+| audit fields | | createdAt / createdBy / updatedAt / updatedBy / isDeleted |
+
+**Invariants** (enforced by `ImportService`):
+- Header-check failures write a terminal row directly to `Failed` (never `Running`) so the history strip reflects the outcome truthfully.
+- Dry-runs write exactly one row with `status = DryRun` — no `Running` intermediate. Callers can identify dry-runs from real runs at a glance.
+- `errorRows` covers both **validation-time** failures (bad cell coercion, unresolved FK, missing required column) and **apply-time** failures (target service throws). The per-row status column in the errors CSV distinguishes them via `__stage = validation | apply`.
+- `okRows` in `per-group` imports (currently `budget`) counts every CSV row whose group succeeded — because the whole grid is replaced atomically, a group either succeeds entirely or fails entirely.
+
+Retention: errors CSVs in Drive are trashed after `Config.IMPORT.RETENTION_DAYS` (default 30) by the nightly backup sweep; `ImportJobs` rows themselves are never trashed automatically (admins can soft-delete via the repo if needed).
+
+**Per-file caps**: `Config.IMPORT.MAX_ROWS_PER_FILE` (default 500) rejects oversized uploads before applying; `Config.IMPORT.MAX_FILE_SIZE_BYTES` (default 5 MB) rejects them at the RPC boundary.
+
 #### 3.4.18 `Notifications`
 | Column | Type | Constraint |
 |---|---|---|

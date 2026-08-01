@@ -785,11 +785,34 @@ Deliverables:
 - **Feature flag**: `Config.FEATURES.ADVANCED_FILTER` set to `true`.
 - **Docs**: this section, `02-db-design` (SavedFilters sheet + JSON DSL notes), `04-architecture-and-api` (`FilterEngine`, `FilterFieldRegistry`, `SavedFilterService`, RPC catalog), `05-security` (RBAC + audit + injection-safety notes), `07-e2e` §7G test checklist, `09-user-manual` sections for every role.
 
-##### 12.10.h Remaining Phase 2 features (one PR each)
+##### 12.10.h Phase 2h — Bulk import CSV ✅ DONE
 
-1. **Phase 2h — Bulk import CSV**
-2. **Phase 2i — Google Calendar sync** for milestones
-3. **Phase 2j — Dark mode**
+Deliverables:
+- **New sheet**: `ImportJobs` (20 columns) — one row per bulk-import invocation (`import.run` or `import.dryRun`) with a summary of the outcome. History rows are never mutated by end users; they accrete over time and are read back by the Import page's "Recent imports" strip. Fields: `id`, `userId`, `resource`, `filename`, `params` (JSON), `totalRows`, `okRows`, `errorRows`, `skippedRows`, `status`, `errorFileId`, `errorFileUrl`, `errorMessage`, `startedAt`, `completedAt`, `elapsedMs`, plus standard audit columns. `IMPORT_STATUS` enum: `Pending` / `Running` / `Completed` / `CompletedWithErrors` / `Failed` / `DryRun`.
+- **CsvParser** (`src/02-utilities/CsvParser.gs`): wraps `Utilities.parseCsv` with UTF-8 BOM strip, trailing-blank-row removal, header trim/lowercase for lookup, duplicate/blank-header detection, and an RFC-4180-safe `stringify` used by the template download + error report writer. Pure and side-effect-free.
+- **ImportRegistry** (`src/02-utilities/ImportRegistry.gs`): per-resource whitelist of importable columns with type + required + FK resolver + apply fn. Six resources shipped: `employee`, `client`, `project`, `budget` (per-group), `expense`, `pettyCash`. Adding a new resource is a **single-file diff**. FK resolvers are named strings (`department.byCode`, `employee.byNumber`, `client.byCode`, `project.byNumber`, `user.byEmail`, `pettyCashFund.byNumber`, `budgetCategory.byCode`) mapped to the matching repository lookups.
+- **ImportValidator** (`src/05-validators/ImportValidator.gs`): header check + per-cell coercion (`string`/`email`/`phone`/`number`/`currency`/`integer`/`date`/`enum`/`ref`/`refOpt`/`boolean`/`json`) + FK resolution against the registry. Enum values are matched case-insensitively and coerced to canonical casing. Pure — never touches Sheets.
+- **ImportService** (`src/04-services/ImportService.gs`): CRUD-adjacent orchestrator. `metadata`, `template`, `dryRun` (parse + validate, no writes), `run` (parse + validate + apply per row via the target service's own `create`/`upsert` path so validation + audit + notifications stay intact), `listJobs`, `getJob`, `downloadErrors`. Every `run` writes a `Running` history row first, then updates it to `Completed` / `CompletedWithErrors` / `Failed`. When any row fails, a per-job `<resource>-errors-<jobId>.csv` file is uploaded to `<DRIVE_ROOT>/imports/<YYYY-MM>/` and linked from the history row.
+- **ImportController** RPCs: `import.metadata`, `import.template`, `import.dryRun`, `import.run`, `import.listJobs`, `import.getJob`, `import.downloadErrors`.
+- **RBAC**: new `import` resource with per-target actions. Grants shipped:
+  - **Admin**: wildcard (all imports).
+  - **OM**: `import.employee`, `import.client`, `import.project`, `import.pettyCash` + `import.history.read` (all).
+  - **Finance**: `import.budget`, `import.expense`, `import.pettyCash` + `import.history.read` (all).
+  - **PM**: `import.project` + `import.history.read` (own).
+  - **Director**: `import.history.read` (all).
+  - **Supervisor / Employee**: `import.history.read` (own).
+- **Audit**: `import.CREATE` on job start (`Running`), `import.UPDATE` on completion with per-run tallies.
+- **Retention**: nightly `BackupService.runDailyBackup()` invokes `DriveHelper.sweepImportExports()` to trash error reports older than `Config.IMPORT.RETENTION_DAYS` (default 30). Set to 0 to keep forever.
+- **Guardrails**: `Config.IMPORT.MAX_ROWS_PER_FILE` (500 default) caps a single upload so a per-row service call stays inside the 6-minute deadline; `MAX_FILE_SIZE_BYTES` (5 MB) rejects oversized uploads at the RPC boundary; `MAX_ERRORS_TO_REPORT` (100) trims the preview payload; the Drive-side error CSV is uncapped.
+- **UI** (`src/ui/modules/import/`): new `#/import` (and `#/import/<resource>` deep-link) page with a resource picker on the left, template download + file upload + column reference on the right, dry-run preview panel below, and a "Recent imports" history strip with per-row error CSV download. Client base64-encodes the file, ships raw CSV text over the RPC, and never hits Drive directly.
+- **Migration**: `migrateImportJobs()` idempotently creates the sheet and ensures every column exists on pre-existing workspaces. Wired into `migrateAll()` so upgraders catch up with a single click.
+- **Feature flag**: `Config.FEATURES.BULK_IMPORT` set to `true`.
+- **Docs**: this section, `02-db-design` (ImportJobs sheet + notes), `04-architecture-and-api` (`CsvParser`, `ImportRegistry`, `ImportService`, RPC catalog), `05-security` (RBAC + audit + injection-safety notes), `07-e2e` §7H test checklist, `09-user-manual` sections for OM, Finance, PM, Admin.
+
+##### 12.10.i Remaining Phase 2 features (one PR each)
+
+1. **Phase 2i — Google Calendar sync** for milestones
+2. **Phase 2j — Dark mode**
 
 ### 12.11 Phase 3 — Future (On Demand)
 

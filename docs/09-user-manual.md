@@ -129,6 +129,41 @@ Once a week:
   sheet: a growing `failed` count means the daily quota is being exhausted
   or an SMTP-side issue.
 
+### 2.7 Bulk import (Phase 2h)
+
+The Admin role can bulk-import every resource: **Employees**, **Clients**,
+**Projects**, **Budget line items**, **Expenses**, and **Petty Cash
+entries**. The workflow is the same for every resource:
+
+1. Sidebar → **Bulk import**.
+2. Pick the resource on the left. The right pane shows the required
+   columns, types, and per-resource caveats.
+3. Click **Download template** to get a CSV with the correct headers and
+   one example row. Edit in Google Sheets / Excel and **Save As CSV UTF-8**.
+4. Click **Choose CSV file** and select your file. The row cap per file
+   is 500 (`Config.IMPORT.MAX_ROWS_PER_FILE`).
+5. Click **Dry-run preview**. The preview panel shows Total / OK / Errors.
+   Any per-cell validation failures are listed with row number, stage,
+   column, and message. Nothing is written yet.
+6. Fix the file (a common workflow: download the errors CSV from the
+   history strip, correct the flagged rows, re-upload) and re-run the
+   dry-run until it comes back clean.
+7. Click **Run import**. Each row invokes the exact same create/upsert
+   path as the corresponding module's UI, so validation, audit logging,
+   and notifications all fire per row. On completion the history strip
+   updates with `Completed` / `CompletedWithErrors` / `Failed`, and any
+   per-job errors CSV is linked from the row.
+
+Tips:
+- Every import writes at least two audit-log rows (`CREATE` on start,
+  `UPDATE` on completion) — useful for post-hoc review.
+- Errors CSVs auto-delete from Drive after 30 days
+  (`Config.IMPORT.RETENTION_DAYS`); the `ImportJobs` history rows themselves
+  are kept forever.
+- Import history is visible to Admin, Finance, OM, Director, and PM
+  (`import.history.read.all`); Employees and Supervisors can only see
+  their own imports.
+
 ---
 
 ## 3. Director manual
@@ -271,6 +306,23 @@ when the built-in quick filters are not enough:
 Filters are private to your account. Directors typically save queries
 like "Projects with utilisation > 90%" or "Approved budget requests
 this quarter" for at-a-glance monitoring.
+
+### 3.10 Bulk import (Phase 2h)
+
+Directors do not usually import CSV files themselves — that's typically
+done by OM (master data), Finance (financial data), or PM (own projects).
+Directors have **read access to the import history** so they can audit
+who imported what and when:
+
+1. Sidebar → **Bulk import**
+2. Scroll to **Recent imports** — see every user's job with row counts,
+   status, and links to the errors CSV where applicable.
+3. Click the errors CSV link to see which rows failed and why — useful
+   when reviewing whether a large data load ran cleanly.
+
+If Finance or OM asks Directors to review a bulk load before it goes
+live, they run a **Dry-run preview** first; the history strip will show
+the row with status `DryRun` and no data is written yet.
 
 ---
 
@@ -455,6 +507,33 @@ the built-in project/status filters. As a PM you will use it most on:
 
 Saved filters live per-user; only you see the ones you create. Set one
 as the **Default** so opening the list picks up where you left off.
+
+### 4.12 Bulk import for projects (Phase 2h)
+
+You can onboard a batch of new **Projects** without clicking through the
+wizard for each one:
+
+1. Sidebar → **Bulk import** → pick **Projects** on the left.
+2. Click **Download template** to get a starter CSV with the required
+   headers and one example row. Fill in your rows in Google Sheets or
+   Excel; keep the `clientCode` and `managerNumber` columns aligned
+   with existing records.
+3. **Save As CSV UTF-8** and use **Choose CSV file** to upload it.
+4. Click **Dry-run preview** first — the preview panel shows how many
+   rows will be created and lists any errors (missing client code,
+   invalid manager number, wrong date format, etc.). Nothing is written.
+5. Fix the file, re-upload, and repeat step 4 until the preview is
+   clean.
+6. Click **Run import** to write the rows for real. Each new project
+   goes through the exact same validation as the create wizard, so
+   client + manager references are checked and Drive folders are
+   auto-created per project.
+
+Tips:
+- Leave `projectNumber` blank — the server assigns `PRJ-<year>-<seq>`.
+- Milestones cannot be imported inline; use the project detail page's
+  Milestones tab after import.
+- The row cap per file is 500. Split larger files into batches.
 
 ---
 
@@ -770,6 +849,52 @@ so the **Advanced filter** button is designed for you:
 Filters combine (AND) with the built-in quick filters (project /
 status / date range), so you can layer them without losing the simple
 controls. Only you see the filters you create.
+
+### 5.12 Bulk import for financial data (Phase 2h)
+
+Finance can bulk-import three resources: **Budget line items**,
+**Expenses**, and **Petty Cash entries**. All three land as Draft/Editable
+rows so the normal approval chain still applies — the importer only saves
+you the click work.
+
+**Budget line items** (per-group import)
+
+1. Sidebar → **Bulk import** → pick **Budget line items**.
+2. Each CSV represents ONE budget grid: one project + one fiscal year,
+   with N line items. The whole grid is replaced on import.
+3. The parent budget must be in **Draft** or **Revised** status. To bulk-
+   edit an Approved budget's line items, use **Budget Requests** instead.
+4. MA codes can be left blank — the server auto-assigns
+   (`MA-01`, `MA-02`, …) stably per (project, category).
+5. Category codes must exist (Settings → Budget Categories).
+
+**Expenses** (per-row import)
+
+1. Sidebar → **Bulk import** → pick **Expenses**.
+2. Each row is one expense. Required references: `projectNumber` +
+   `fiscalYear` + `maCode` — the trio resolves to the target BudgetDetail.
+3. Imported expenses land in **Draft** with the importer as requester.
+   Submit them through the normal Expense list (bulk multi-select or
+   individually) so the approval chain fires normally.
+4. Receipt attachments cannot be imported via CSV — attach them from
+   the expense detail page after import.
+
+**Petty Cash entries** (per-row import)
+
+1. Sidebar → **Bulk import** → pick **Petty Cash entries**.
+2. `fundNumber` must reference an **Active** fund.
+3. Type = `Spend` / `Replenishment` / `Adjustment`. For Adjustment, also
+   supply `signedAmount` (positive or negative). For Spend and
+   Replenishment, the sign is derived automatically.
+4. Budget triad is optional: either supply `projectNumber` + `fiscalYear` +
+   `maCode` together (for project-linked spend) or leave all three blank.
+5. Entries land in **Draft**. Submit them through the normal Petty Cash
+   flow so the balance moves only on Post.
+
+Always run a **Dry-run preview** first — the preview shows how many rows
+will succeed and lists every failing row with a per-cell error message.
+Fix the file and re-upload until the preview is clean before clicking
+Run import.
 
 ---
 

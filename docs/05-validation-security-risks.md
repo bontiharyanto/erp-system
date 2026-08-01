@@ -324,6 +324,13 @@ Semua transition ilegal → `INVALID_STATE_TRANSITION` error.
 | savedFilter.create | ✓ | ✓ own | ✓ own | ✓ own | ✓ own | ✓ own |
 | savedFilter.update | ✓ | ✓ own | ✓ own | ✓ own | ✓ own | ✓ own |
 | savedFilter.delete | ✓ | ✓ own | ✓ own | ✓ own | ✓ own | ✓ own |
+| import.employee | ✓ | ✗ | ✗ | ✗ | ✓ | ✗ |
+| import.client | ✓ | ✗ | ✗ | ✗ | ✓ | ✗ |
+| import.project | ✓ | ✗ | ✗ | ✓ own | ✓ | ✗ |
+| import.budget | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| import.expense | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| import.pettyCash | ✓ | ✗ | ✓ | ✗ | ✓ | ✗ |
+| import.history.read | ✓ | ✓ all | ✓ all | ✓ all | ✓ all | ✓ own |
 | auditLog.read | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
 | dashboard.* | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ own |
 
@@ -348,6 +355,16 @@ Scope:
   - `dateWithin` values MUST be one of the fixed `FILTER_DATE_WINDOW` tokens; the actual date range is computed server-side against the ERP timezone.
   - `FilterEngine.apply()` runs AFTER the calling service's row-level ACL/visibility scope — a saved filter can never widen visibility, only narrow it.
   - Unknown fields (present in a stale saved filter but no longer in the registry) fail-closed: the condition evaluates `false` for every row.
+- **Bulk import CSV (Phase 2h)**: user-supplied CSV is treated as untrusted input. The `ImportService` pipeline enforces the following before ANY row is applied:
+  - **Field allow-list** — `ImportRegistry.RESOURCES[resource].columns` is a code-controlled whitelist. Columns absent from the registry are ignored (not written); columns present but non-required may be blank. A crafted CSV cannot smuggle in fields like `passwordHash`, `approvalChain`, `chain`, `createdBy`, or `isSystem` — those columns simply aren't in the registry.
+  - **Per-cell coercion** — every value is coerced to its declared type (`string` / `email` / `phone` / `number` / `currency` / `integer` / `date` / `enum` / `ref` / `boolean` / `json`). Malformed cells become row-level errors, never partial writes.
+  - **Enum canonicalisation** — enum values are matched case-insensitively against the server-side enum table and coerced to canonical casing; unknown values fail with the full allowed list surfaced back.
+  - **FK resolution via named resolvers** — every reference (department code, client code, project number, employee number, category code, fund number, user email) is looked up through `ImportRegistry.RESOLVERS` at validation time. Unresolved refs become row-level errors; the target service is never called.
+  - **Row cap** — `Config.IMPORT.MAX_ROWS_PER_FILE` (default 500) rejects oversized files before applying.
+  - **File-size cap** — `Config.IMPORT.MAX_FILE_SIZE_BYTES` (default 5 MB) rejects the RPC payload at the boundary.
+  - **Service-path preservation** — every row invokes the target service's own `create` / `upsert` (`EmployeeService.create`, `ClientService.create`, `ProjectService.create`, `BudgetService.upsert`, `ExpenseService.upsert`, `PettyCashService.upsertEntry`). Every server-side rule (`PermissionService.require`, validators, referential integrity, state-machine constraints, audit logging, notifications) still fires **per row**. The importer cannot bypass validation by writing directly to the repo.
+  - **Formula-injection safety** — `Utilities.parseCsv` returns cell values as raw strings; there is no `Range.setFormula` call anywhere in the import pipeline, so a cell starting with `=`, `+`, `-`, or `@` cannot become an executable formula on any sheet.
+  - **Audit** — every `import.run` writes `AUDIT_ACTION.CREATE` on start and `AUDIT_ACTION.UPDATE` on completion with `{ status, okRows, errorRows, elapsedMs }`.
 
 ### 10.4 Sensitive Data Handling
 
@@ -385,6 +402,7 @@ Wajib log setiap kejadian:
 | Budget request create/update/submit/approve/reject/revise/apply/delete | budgetRequest | Apply captures source (and Transfer target) planned before/after in `appliedBudgetDetailBefore/After` + `appliedTargetDetailBefore/After` |
 | Report export | report | `entityId` = report type, `newValue` = `{ type, format, params, rowCount, fileId, fileUrl, filename }` |
 | Saved filter create/update/delete/setDefault | savedFilter | `entityId` = filter id; `newValue` includes the resource + full DSL — useful for auditing which crafted queries a user pinned |
+| Bulk import start / complete | import | `entityId` = job id; start writes `{ resource, totalRows, status: Running }`; completion writes `{ status, okRows, errorRows, elapsedMs }` |
 | User role change | user | |
 | Setting change | setting | |
 

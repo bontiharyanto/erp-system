@@ -64,12 +64,25 @@ const BackupService = (function () {
       Log.warn('backup.reports_sweep_failed', { error: String(e) });
     }
 
+    // Phase 2h — reap expired bulk-import error reports on the same
+    // nightly window. Best-effort; a failure never fails the backup.
+    let importSweep = null;
+    try {
+      if (typeof DriveHelper !== 'undefined' && DriveHelper.sweepImportExports) {
+        importSweep = DriveHelper.sweepImportExports();
+        Log.info('backup.imports_export_sweep', importSweep);
+      }
+    } catch (e) {
+      Log.warn('backup.imports_sweep_failed', { error: String(e) });
+    }
+
     return {
       copyId: copy.getId(),
       copyName: name,
       copyUrl: copy.getUrl(),
       prunedIds: prunedIds,
       reportSweep: reportSweep,
+      importSweep: importSweep,
     };
   }
 
