@@ -248,6 +248,30 @@ with which stakeholders. Files land in Drive under `<ERP root>/reports/`
 and auto-delete after 30 days — download and archive anything you need
 to keep long-term.
 
+### 3.9 Advanced filters and saved views (Phase 2g)
+
+Every list view (Expenses, Cash Advances, Budget Requests, Projects,
+Employees) has an **Advanced filter** button above the table. Use it
+when the built-in quick filters are not enough:
+
+- Click **Advanced filter** to open the builder. Pick a field
+  (e.g. "Amount", "Status", "Project"), pick an operator (`>`, `is any of`,
+  `in the LAST_30D`, ...), enter the value, and add more conditions.
+  Choose **All (AND)** if every condition must match or **Any (OR)** if
+  matching any one is enough.
+- Click **Preview count** to see how many rows match without applying
+  yet.
+- Click **Save & apply** with a name to add the filter to your **Saved
+  filters** drawer for one-click reuse.
+- Tick **Set as default for this list** and every future visit to that
+  list opens with the filter already applied.
+- The **Starter** filters shown at the top of the drawer are
+  organisation-wide presets — you can apply them but not edit them.
+
+Filters are private to your account. Directors typically save queries
+like "Projects with utilisation > 90%" or "Approved budget requests
+this quarter" for at-a-glance monitoring.
+
 ---
 
 ## 4. Project Manager (PM) manual
@@ -415,6 +439,22 @@ or are assigned to. Common flows:
 
 Every export is saved in Drive under `<ERP root>/reports/<YYYY>-<MM>/`
 so you can attach the file straight into email or Slack.
+
+### 4.11 Advanced filters and saved views (Phase 2g)
+
+The **Advanced filter** button on every list view lets you go beyond
+the built-in project/status filters. As a PM you will use it most on:
+
+- **Expenses** — save "My project expenses awaiting my approval"
+  (`project = <your project>` AND `status = PendingPM`) as your default
+  and land straight on the approval queue.
+- **Budget requests** — save "Applied this quarter" for board-prep or
+  "Awaiting my approval" as your daily driver.
+- **Projects** — save "Critical or high priority" if you juggle multiple
+  portfolios.
+
+Saved filters live per-user; only you see the ones you create. Set one
+as the **Default** so opening the list picks up where you left off.
 
 ---
 
@@ -710,6 +750,27 @@ reports (list is scoped by your permissions):
 - Exports are auto-deleted from Drive after 30 days (`Config.REPORT.RETENTION_DAYS`);
   save a copy yourself if you need long-term retention.
 
+### 5.11 Advanced filters and saved views (Phase 2g)
+
+Finance lives in the Expenses / Cash Advances / Budget Requests lists,
+so the **Advanced filter** button is designed for you:
+
+- Save **"Awaiting Finance"** (`status = PendingFinance`) as your
+  default on both Expenses and Cash Advances — the list opens
+  pre-filtered every time.
+- Save **"Overdue > 30 days"** for chasing outstanding CAs (`status =
+  Disbursed` AND `expectedSettlementDate < today` — the built-in
+  Overdue toggle covers the common case, but the advanced filter lets
+  you tune the threshold).
+- Save **"Paid this month"** for reconciliation with the bank
+  statement.
+- Save **"MA code starts with SAL"** to slice by category prefix
+  without adding a category filter.
+
+Filters combine (AND) with the built-in quick filters (project /
+status / date range), so you can layer them without losing the simple
+controls. Only you see the filters you create.
+
 ---
 
 ## 6. Employee manual
@@ -966,7 +1027,26 @@ records:
 Files land in Google Drive under `<ERP root>/reports/` — CSV also
 downloads directly through your browser.
 
-### 6.10 Notifications
+### 6.10 Advanced filters and saved views (Phase 2g)
+
+Every list you can see has an **Advanced filter** button above the
+table. Common employee uses:
+
+- **My drafts** — one of the built-in starter filters. Applies
+  `status = Draft`. Set it as default on the Expenses list and land
+  straight on your unfinished submissions.
+- **My paid expenses this year** — save
+  `status = Paid` AND `expenseDate in the THIS_YEAR` on Expenses;
+  handy for tax filings.
+- **My unsettled CAs** — save `status in [Disbursed, PendingSettlement]`
+  on Cash Advances so you don't lose track of open advances.
+
+Click **Advanced filter**, build the query, and either **Apply once**
+(one-off) or **Save & apply** with a name to keep it in your **Saved
+filters** drawer. Filters are private — nobody else sees the ones you
+create.
+
+### 6.11 Notifications
 
 The bell (top-right) shows updates on:
 - Your expenses moving through approval / rejection / payment

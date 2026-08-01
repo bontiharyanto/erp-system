@@ -48,6 +48,10 @@ const EmployeeService = (function () {
     if (payload && payload.employmentStatus) {
       filtered = filtered.filter(function (e) { return e.employmentStatus === payload.employmentStatus; });
     }
+    // Phase 2g — Advanced Filter builder (AND with the simple filters).
+    if (payload && payload.advancedFilter) {
+      filtered = FilterEngine.apply(filtered, payload.advancedFilter, 'employee');
+    }
     // Sort by joinDate descending (newest first) then last name.
     filtered.sort(function (a, b) {
       const jd = String(b.joinDate || '').localeCompare(String(a.joinDate || ''));

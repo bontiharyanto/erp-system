@@ -267,6 +267,11 @@ const BudgetRequestService = (function () {
           return ApprovalService.canActOnCurrent(chain, ctx);
         });
       }
+
+      // Phase 2g — Advanced Filter builder (AND with the simple filters).
+      if (payload.advancedFilter) {
+        rows = FilterEngine.apply(rows, payload.advancedFilter, 'budgetRequest');
+      }
     }
 
     // Same sort scheme as Cash Advance — active work first, then draft,

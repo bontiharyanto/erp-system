@@ -377,7 +377,80 @@ const AUDIT_MODULE = Object.freeze({
   PETTY_CASH: 'pettyCash',
   BUDGET_REQUEST: 'budgetRequest',
   REPORT: 'report',
+  SAVED_FILTER: 'savedFilter',
   SETTING: 'setting',
+});
+
+/**
+ * Advanced Filter builder (Phase 2g).
+ *
+ * The saved-filter JSON persisted in `SavedFilters.filter` has shape:
+ *
+ *   {
+ *     combinator: 'AND' | 'OR',
+ *     conditions: [
+ *       { field: 'status',    operator: 'in',    value: ['Draft', 'Submitted'] },
+ *       { field: 'amount',    operator: 'gte',   value: 1000000 },
+ *       { field: 'createdAt', operator: 'dateWithin', value: 'LAST_30D' }
+ *     ]
+ *   }
+ *
+ * `FilterEngine.apply(rows, filter, fields, ctx)` walks that structure and
+ * returns the subset that matches. Fields the caller is not authorised to
+ * see never reach the engine because it runs AFTER the service's own
+ * visibility scope (assignments / PM'd projects / requesterId).
+ *
+ * Adding a new operator requires:
+ *   1. Add the string here.
+ *   2. Add the eval branch in `FilterEngine._testCondition`.
+ *   3. Register it against the compatible field types in
+ *      `FILTER_TYPE_OPERATORS`.
+ *   4. (Optional) Expose it as a picker option in the client UI.
+ */
+const FILTER_COMBINATOR = Object.freeze({
+  AND: 'AND',
+  OR: 'OR',
+});
+
+const FILTER_OPERATOR = Object.freeze({
+  EQ: 'eq',
+  NEQ: 'neq',
+  IN: 'in',
+  NOT_IN: 'notIn',
+  CONTAINS: 'contains',
+  NOT_CONTAINS: 'notContains',
+  STARTS_WITH: 'startsWith',
+  ENDS_WITH: 'endsWith',
+  GT: 'gt',
+  GTE: 'gte',
+  LT: 'lt',
+  LTE: 'lte',
+  BETWEEN: 'between',
+  IS_EMPTY: 'isEmpty',
+  IS_NOT_EMPTY: 'isNotEmpty',
+  DATE_WITHIN: 'dateWithin',
+});
+
+/**
+ * Relative date windows resolved server-side (never client-side) so a
+ * "Last 30 days" filter always evaluates against the ERP's timezone.
+ */
+const FILTER_DATE_WINDOW = Object.freeze({
+  TODAY: 'TODAY',
+  YESTERDAY: 'YESTERDAY',
+  LAST_7D: 'LAST_7D',
+  LAST_30D: 'LAST_30D',
+  LAST_90D: 'LAST_90D',
+  THIS_MONTH: 'THIS_MONTH',
+  LAST_MONTH: 'LAST_MONTH',
+  THIS_QUARTER: 'THIS_QUARTER',
+  THIS_YEAR: 'THIS_YEAR',
+  LAST_YEAR: 'LAST_YEAR',
+});
+
+const FILTER_SHARE_SCOPE = Object.freeze({
+  PRIVATE: 'private',
+  ORG: 'org',
 });
 
 /**
@@ -436,6 +509,10 @@ const ENUMS = Object.freeze({
   BUDGET_REQUEST_TYPE,
   REPORT_TYPE,
   REPORT_FORMAT,
+  FILTER_COMBINATOR,
+  FILTER_OPERATOR,
+  FILTER_DATE_WINDOW,
+  FILTER_SHARE_SCOPE,
   NOTIFICATION_CATEGORY,
   NOTIFICATION_TYPE,
   NOTIFICATION_EMAIL_STATUS,

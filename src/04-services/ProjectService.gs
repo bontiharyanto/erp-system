@@ -77,6 +77,11 @@ const ProjectService = (function () {
       if (payload.status) rows = rows.filter(function (p) { return p.status === payload.status; });
       if (payload.priority) rows = rows.filter(function (p) { return p.priority === payload.priority; });
       if (payload.projectType) rows = rows.filter(function (p) { return p.projectType === payload.projectType; });
+
+      // Phase 2g — Advanced Filter builder (AND with the simple filters).
+      if (payload.advancedFilter) {
+        rows = FilterEngine.apply(rows, payload.advancedFilter, 'project');
+      }
     }
 
     rows.sort(function (a, b) {

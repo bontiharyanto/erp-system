@@ -296,6 +296,12 @@ const CashAdvanceService = (function () {
           return !isNaN(t) && t < now;
         });
       }
+
+      // Phase 2g — Advanced Filter builder. Applied after built-in
+      // simple filters so the two compose with AND semantics.
+      if (payload.advancedFilter) {
+        rows = FilterEngine.apply(rows, payload.advancedFilter, 'cashAdvance');
+      }
     }
 
     // Sort: chain-active first, then Disbursed/PendingSettlement, then

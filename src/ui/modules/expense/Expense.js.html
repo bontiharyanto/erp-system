@@ -26,6 +26,8 @@
       pendingUploads: [],    // queued receipt files staged before Save Draft
       existingAttachments: [], // attachments loaded when editing an existing expense
       filters: { projectId: '', status: '', from: '', to: '', mine: false },
+      advancedFilter: null,  // Phase 2g — filter DSL applied on top of simple filters
+      afHandle: null,        // Phase 2g — handle returned by ERP.advancedFilter.mount
       formModal: null,
       rejectModal: null,
       payModal: null,
@@ -257,6 +259,7 @@
       if (STATE.filters.from) payload.dateFrom = STATE.filters.from;
       if (STATE.filters.to) payload.dateTo = STATE.filters.to;
       if (STATE.filters.mine) payload.mine = true;
+      if (STATE.advancedFilter) payload.advancedFilter = STATE.advancedFilter;
 
       return ERP.api('expense.list', payload)
         .then(function (rows) {
@@ -960,6 +963,22 @@
       var exportLink = document.getElementById('erp-exp-export-link');
       if (exportLink && ERP.can && ERP.can('report', 'read', 'own')) {
         exportLink.hidden = false;
+      }
+
+      // Phase 2g — mount Advanced Filter toolbar. `onChange` re-runs the list.
+      var afMount = document.getElementById('erp-exp-af-mount');
+      if (afMount && ERP.advancedFilter) {
+        // Idempotent: clear any previous toolbar (route may re-render).
+        afMount.innerHTML = '';
+        STATE.advancedFilter = null;
+        STATE.afHandle = ERP.advancedFilter.mount({
+          resource: 'expense',
+          container: afMount,
+          onChange: function (filter) {
+            STATE.advancedFilter = filter;
+            loadRows();
+          },
+        });
       }
       bindListFilters();
       bindFormOnce();

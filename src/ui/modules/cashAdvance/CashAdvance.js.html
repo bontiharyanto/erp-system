@@ -21,6 +21,8 @@
       maByProject: {},        // projectId → detail[] (memoised aggregate)
       current: null,
       filters: { projectId: '', status: '', mine: false, overdue: false },
+      advancedFilter: null,  // Phase 2g
+      afHandle: null,        // Phase 2g
       formModal: null,
       rejectModal: null,
       disburseModal: null,
@@ -195,6 +197,7 @@
       if (f.status) payload.status = f.status;
       if (f.mine) payload.mine = true;
       if (f.overdue) payload.overdue = true;
+      if (STATE.advancedFilter) payload.advancedFilter = STATE.advancedFilter;
       var tbody = document.getElementById('erp-ca-tbody');
       if (tbody) tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted py-5">Loading…</td></tr>';
       return ERP.api('cashAdvance.list', payload).then(function (rows) {
@@ -706,6 +709,21 @@
       document.getElementById('erp-ca-new-btn').addEventListener('click', function () { openFormModal(null); });
       var caExport = document.getElementById('erp-ca-export-link');
       if (caExport && ERP.can && ERP.can('report', 'read', 'own')) caExport.hidden = false;
+
+      // Phase 2g — mount Advanced Filter toolbar.
+      var afMount = document.getElementById('erp-ca-af-mount');
+      if (afMount && ERP.advancedFilter) {
+        afMount.innerHTML = '';
+        STATE.advancedFilter = null;
+        STATE.afHandle = ERP.advancedFilter.mount({
+          resource: 'cashAdvance',
+          container: afMount,
+          onChange: function (filter) {
+            STATE.advancedFilter = filter;
+            loadRows();
+          },
+        });
+      }
 
       loadRefData().then(function () {
         bindListFilters();
