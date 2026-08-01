@@ -18,25 +18,25 @@ const EmailService = (function () {
     const expiryMinutes = Math.round(params.expiryMs / 60000);
     return (
       '<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;color:#212529;">' +
-      '<h2 style="color:#0d6efd;margin-top:0;">Password reset requested</h2>' +
-      '<p>Hello,</p>' +
-      '<p>We received a request to reset the password for your ' +
+      '<h2 style="color:#0d6efd;margin-top:0;">Permintaan reset password</h2>' +
+      '<p>Halo,</p>' +
+      '<p>Kami menerima permintaan reset password untuk akun ' +
       StringUtil.escapeHtml(Config.COMPANY_NAME) +
-      ' ERP account (' +
+      ' ERP Anda (' +
       StringUtil.escapeHtml(params.email) +
-      '). If this was you, click the button below to choose a new password. ' +
-      'The link expires in ' +
+      '). Apabila permintaan ini berasal dari Anda, silakan klik tombol di bawah untuk membuat password baru. ' +
+      'Tautan ini berlaku selama ' +
       expiryMinutes +
-      ' minutes.</p>' +
+      ' menit.</p>' +
       '<p style="text-align:center;margin:32px 0;">' +
-      '<a href="' + link + '" style="display:inline-block;background:#0d6efd;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none;font-weight:500;">Reset password</a>' +
+      '<a href="' + link + '" style="display:inline-block;background:#0d6efd;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none;font-weight:500;">Reset Password</a>' +
       '</p>' +
-      '<p style="color:#6c757d;font-size:0.9em;">If the button does not work, copy this URL into your browser:</p>' +
+      '<p style="color:#6c757d;font-size:0.9em;">Jika tombol di atas tidak berfungsi, silakan salin URL berikut ke browser Anda:</p>' +
       '<p style="word-break:break-all;color:#6c757d;font-size:0.85em;">' +
       StringUtil.escapeHtml(link) +
       '</p>' +
       '<hr style="border:none;border-top:1px solid #dee2e6;margin:24px 0;" />' +
-      '<p style="color:#6c757d;font-size:0.85em;">If you did not request this, you can safely ignore this email. Your password will remain unchanged.</p>' +
+      '<p style="color:#6c757d;font-size:0.85em;">Apabila Anda tidak merasa mengirim permintaan ini, mohon abaikan email ini — password Anda akan tetap tidak berubah. Mohon tidak membalas email ini.</p>' +
       '</div>'
     );
   }
@@ -47,7 +47,7 @@ const EmailService = (function () {
     }
     MailApp.sendEmail({
       to: params.email,
-      subject: Config.COMPANY_NAME + ' ERP — Password reset',
+      subject: Config.COMPANY_NAME + ' ERP — Reset Password',
       htmlBody: _renderResetEmail(params),
       name: Config.COMPANY_NAME + ' ERP',
       noReply: true,
@@ -58,11 +58,13 @@ const EmailService = (function () {
     if (!email) return;
     MailApp.sendEmail({
       to: email,
-      subject: Config.COMPANY_NAME + ' ERP — Password changed',
+      subject: Config.COMPANY_NAME + ' ERP — Password Berhasil Diubah',
       htmlBody:
         '<div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;color:#212529;">' +
-        '<p>Your ' + StringUtil.escapeHtml(Config.COMPANY_NAME) + ' ERP password was just changed. ' +
-        'If this was not you, please contact ' + StringUtil.escapeHtml(Config.SUPPORT_EMAIL) + ' immediately.</p>' +
+        '<p>Password akun ' + StringUtil.escapeHtml(Config.COMPANY_NAME) + ' ERP Anda baru saja diubah. ' +
+        'Apabila perubahan ini bukan Anda yang melakukan, mohon segera hubungi ' +
+        StringUtil.escapeHtml(Config.SUPPORT_EMAIL) + '.</p>' +
+        '<p style="color:#6c757d;font-size:0.85em;margin-top:24px;">Mohon tidak membalas email ini.</p>' +
         '</div>',
       name: Config.COMPANY_NAME + ' ERP',
       noReply: true,
@@ -124,18 +126,54 @@ const EmailService = (function () {
     AssignmentEndingToday: '#dc3545',
   };
 
+  // CTA labels — hybrid style: kata kerja Bahasa Indonesia + entity
+  // English (konsisten dengan sidebar & label modul). Fallback CTA
+  // di render function pakai "Buka".
   const _TYPE_CTA = {
-    ExpenseStepPending: 'Review and approve',
-    BudgetStepPending: 'Review and approve',
-    ExpenseApproved: 'Open expense',
-    ExpenseRejected: 'Open expense',
-    ExpensePaid: 'View payment',
-    BudgetApproved: 'Open budget',
-    BudgetRejected: 'Open budget',
-    MilestoneUpcoming: 'Open project',
-    MilestoneOverdue: 'Open project',
-    AssignmentEndingSoon: 'Open assignment',
-    AssignmentEndingToday: 'Open assignment',
+    ExpenseStepPending: 'Tinjau & Setujui',
+    BudgetStepPending: 'Tinjau & Setujui',
+    BudgetRequestStepPending: 'Tinjau & Setujui',
+    CashAdvanceStepPending: 'Tinjau & Setujui',
+    ExpenseApproved: 'Buka Expense',
+    ExpenseRejected: 'Buka Expense',
+    ExpensePaid: 'Lihat Pembayaran',
+    BudgetApproved: 'Buka Budget',
+    BudgetRejected: 'Buka Budget',
+    BudgetRequestApproved: 'Buka Budget Request',
+    BudgetRequestRejected: 'Buka Budget Request',
+    BudgetRequestApplied: 'Buka Budget',
+    CashAdvanceApproved: 'Buka Cash Advance',
+    CashAdvanceRejected: 'Buka Cash Advance',
+    CashAdvanceDisbursed: 'Buka Cash Advance',
+    CashAdvanceSettlementSubmitted: 'Buka Cash Advance',
+    CashAdvanceSettlementApproved: 'Buka Cash Advance',
+    CashAdvanceSettlementRejected: 'Buka Cash Advance',
+    CashAdvanceSettlementReminder: 'Buka Cash Advance',
+    CashAdvanceSettled: 'Buka Cash Advance',
+    CashAdvanceOverdue: 'Buka Cash Advance',
+    MilestoneUpcoming: 'Buka Project',
+    MilestoneOverdue: 'Buka Project',
+    AssignmentEndingSoon: 'Buka Assignment',
+    AssignmentEndingToday: 'Buka Assignment',
+    IssueReported: 'Buka Issue',
+    IssueAssigned: 'Buka Issue',
+    IssueResolved: 'Buka Issue',
+    IssueClosed: 'Buka Issue',
+    IssueEscalated: 'Buka Issue',
+    PettyCashEntrySubmitted: 'Buka Petty Cash',
+    PettyCashEntryApproved: 'Buka Petty Cash',
+    PettyCashEntryRejected: 'Buka Petty Cash',
+    PettyCashEntryPosted: 'Buka Petty Cash',
+    PettyCashReplenishNeeded: 'Buka Petty Cash',
+    PettyCashReconSubmitted: 'Buka Petty Cash',
+    PettyCashReconApproved: 'Buka Petty Cash',
+    PettyCashReconOverdue: 'Buka Petty Cash',
+    TimesheetSubmitted: 'Buka Timesheet',
+    TimesheetApproved: 'Buka Timesheet',
+    TimesheetRejected: 'Buka Timesheet',
+    TimesheetLocked: 'Buka Timesheet',
+    TimesheetReminder: 'Buka Timesheet',
+    ProjectHandover: 'Buka Project',
   };
 
   /**
@@ -145,7 +183,7 @@ const EmailService = (function () {
    */
   function _renderNotificationEmail(notif) {
     const accent = _TYPE_ACCENT[notif.type] || '#0d6efd';
-    const cta = _TYPE_CTA[notif.type] || 'Open';
+    const cta = _TYPE_CTA[notif.type] || 'Buka';
     const link = _absoluteLinkFor(notif.link);
     const bodyHtml = StringUtil.escapeHtml(notif.body || '')
       .replace(/\n/g, '<br />');
@@ -170,10 +208,10 @@ const EmailService = (function () {
         : '') +
         '<hr style="border:none;border-top:1px solid #dee2e6;margin:24px 0;" />' +
         '<p style="color:#6c757d;font-size:0.85em;">' +
-          'This email was sent by ' + StringUtil.escapeHtml(Config.COMPANY_NAME) +
-          ' ERP. You can turn off emails for this category in ' +
+          'Email ini dikirim otomatis oleh ' + StringUtil.escapeHtml(Config.COMPANY_NAME) +
+          ' ERP. Anda dapat mematikan notifikasi email untuk kategori ini di ' +
           '<a href="' + _absoluteLinkFor('#/preferences') +
-          '" style="color:#6c757d;">Notification preferences</a>.' +
+          '" style="color:#6c757d;">Notification Preferences</a>. Mohon tidak membalas email ini.' +
         '</p>' +
       '</div>'
     );
@@ -190,7 +228,7 @@ const EmailService = (function () {
     }
     MailApp.sendEmail({
       to: user.email,
-      subject: Config.COMPANY_NAME + ' ERP — ' + (notif.title || 'Notification'),
+      subject: Config.COMPANY_NAME + ' ERP — ' + (notif.title || 'Notifikasi'),
       htmlBody: _renderNotificationEmail(notif),
       name: Config.COMPANY_NAME + ' ERP',
       noReply: true,

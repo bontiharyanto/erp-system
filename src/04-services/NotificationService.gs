@@ -48,10 +48,11 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.APPROVAL,
         type: NOTIFICATION_TYPE.EXPENSE_STEP_PENDING,
-        title: 'Expense awaiting your approval',
-        body: _requesterLabel(ctx) + ' submitted ' + expense.expenseNumber +
-          ' (' + _amount(expense) + '). Step ' + (chain.currentIndex + 1) +
-          ' of ' + chain.steps.length + ' — ' + _roleLabel(step.role) + '.',
+        title: 'Expense menunggu approval Anda',
+        body: _requesterLabel(ctx) + ' mengajukan ' + expense.expenseNumber +
+          ' (' + _amount(expense) + '). Tahap ' + (chain.currentIndex + 1) +
+          ' dari ' + chain.steps.length + ' — ' + _roleLabel(step.role) +
+          '. Mohon ditinjau dan diberikan keputusan.',
         link: '#/expenses/' + expense.id,
         relatedType: 'expense',
         relatedId: expense.id,
@@ -72,10 +73,10 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.APPROVAL,
         type: NOTIFICATION_TYPE.EXPENSE_STEP_PENDING,
-        title: 'Expense awaiting your approval',
-        body: _actorLabel(ctx) + ' approved ' + expense.expenseNumber +
-          '. Now waiting on ' + _roleLabel(step.role) + ' — step ' +
-          (chain.currentIndex + 1) + ' of ' + chain.steps.length + '.',
+        title: 'Expense menunggu approval Anda',
+        body: _actorLabel(ctx) + ' telah menyetujui ' + expense.expenseNumber +
+          '. Saat ini menunggu ' + _roleLabel(step.role) + ' — tahap ' +
+          (chain.currentIndex + 1) + ' dari ' + chain.steps.length + '.',
         link: '#/expenses/' + expense.id,
         relatedType: 'expense',
         relatedId: expense.id,
@@ -94,9 +95,9 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.APPROVAL,
         type: NOTIFICATION_TYPE.EXPENSE_APPROVED,
-        title: 'Your expense was approved',
-        body: expense.expenseNumber + ' (' + _amount(expense) +
-          ') is fully approved and ready for payment by Finance.',
+        title: 'Expense Anda telah disetujui',
+        body: 'Expense ' + expense.expenseNumber + ' (' + _amount(expense) +
+          ') telah disetujui sepenuhnya dan siap diproses pembayarannya oleh Finance.',
         link: '#/expenses/' + expense.id,
         relatedType: 'expense',
         relatedId: expense.id,
@@ -111,9 +112,10 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.APPROVAL,
         type: NOTIFICATION_TYPE.EXPENSE_REJECTED,
-        title: 'Your expense was rejected',
-        body: expense.expenseNumber + ' was rejected by ' + _actorLabel(ctx) +
-          '. Reason: ' + (reason || '(no reason given)') + '. You can revise and re-submit.',
+        title: 'Expense Anda ditolak',
+        body: 'Expense ' + expense.expenseNumber + ' ditolak oleh ' + _actorLabel(ctx) +
+          '. Alasan: ' + (reason || '(tidak ada alasan yang dicantumkan)') +
+          '. Silakan lakukan revisi lalu ajukan ulang.',
         link: '#/expenses/' + expense.id,
         relatedType: 'expense',
         relatedId: expense.id,
@@ -128,9 +130,9 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.APPROVAL,
         type: NOTIFICATION_TYPE.EXPENSE_PAID,
-        title: 'Expense marked as paid',
-        body: expense.expenseNumber + ' (' + _amount(expense) +
-          ') was marked paid by Finance' +
+        title: 'Expense telah dibayar',
+        body: 'Expense ' + expense.expenseNumber + ' (' + _amount(expense) +
+          ') telah ditandai lunas oleh Finance' +
           (expense.paymentReference ? ' — ref: ' + expense.paymentReference : '') + '.',
         link: '#/expenses/' + expense.id,
         relatedType: 'expense',
@@ -152,10 +154,12 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.BUDGET,
         type: NOTIFICATION_TYPE.BUDGET_STEP_PENDING,
-        title: 'Budget awaiting your approval',
-        body: 'Budget FY ' + budget.fiscalYear + ' (' + _amount({ amount: budget.totalPlanned }) +
-          ') was submitted. Step ' + (chain.currentIndex + 1) + ' of ' + chain.steps.length +
-          ' — ' + _roleLabel(step.role) + '.',
+        title: 'Budget menunggu approval Anda',
+        body: 'Budget tahun anggaran ' + budget.fiscalYear +
+          ' (' + _amount({ amount: budget.totalPlanned }) +
+          ') telah diajukan. Tahap ' + (chain.currentIndex + 1) +
+          ' dari ' + chain.steps.length + ' — ' + _roleLabel(step.role) +
+          '. Mohon ditinjau dan diberikan keputusan.',
         link: '#/budgets/' + budget.id,
         relatedType: 'budget',
         relatedId: budget.id,
@@ -172,9 +176,9 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.BUDGET,
         type: NOTIFICATION_TYPE.BUDGET_STEP_PENDING,
-        title: 'Budget awaiting your approval',
-        body: _actorLabel(ctx) + ' approved Budget FY ' + budget.fiscalYear +
-          '. Now waiting on ' + _roleLabel(step.role) + '.',
+        title: 'Budget menunggu approval Anda',
+        body: _actorLabel(ctx) + ' telah menyetujui Budget tahun anggaran ' +
+          budget.fiscalYear + '. Saat ini menunggu ' + _roleLabel(step.role) + '.',
         link: '#/budgets/' + budget.id,
         relatedType: 'budget',
         relatedId: budget.id,
@@ -189,9 +193,10 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.BUDGET,
         type: NOTIFICATION_TYPE.BUDGET_APPROVED,
-        title: 'Budget approved',
-        body: 'Budget FY ' + budget.fiscalYear + ' (' + _amount({ amount: budget.totalPlanned }) +
-          ') is fully approved. Expenses can now be booked against it.',
+        title: 'Budget telah disetujui',
+        body: 'Budget tahun anggaran ' + budget.fiscalYear +
+          ' (' + _amount({ amount: budget.totalPlanned }) +
+          ') telah disetujui sepenuhnya. Expense sekarang dapat dibukukan terhadap budget ini.',
         link: '#/budgets/' + budget.id,
         relatedType: 'budget',
         relatedId: budget.id,
@@ -214,13 +219,13 @@ const NotificationService = (function () {
         category: NOTIFICATION_CATEGORY.MILESTONE,
         type: isOverdue ? NOTIFICATION_TYPE.MILESTONE_OVERDUE : NOTIFICATION_TYPE.MILESTONE_UPCOMING,
         title: isOverdue
-          ? 'Milestone overdue: ' + (milestone.name || 'unnamed')
-          : 'Milestone due soon: ' + (milestone.name || 'unnamed'),
+          ? 'Milestone lewat jatuh tempo: ' + (milestone.name || 'tanpa nama')
+          : 'Milestone mendekati jatuh tempo: ' + (milestone.name || 'tanpa nama'),
         body: (project ? project.name + ' — ' : '') +
-          (milestone.name || 'unnamed') +
+          (milestone.name || 'tanpa nama') +
           (isOverdue
-            ? ' was due on ' + dueLabel + ' and has not been marked completed.'
-            : ' is due on ' + dueLabel + '.'),
+            ? ' seharusnya selesai pada ' + dueLabel + ' namun belum ditandai selesai. Mohon segera ditindaklanjuti.'
+            : ' dijadwalkan selesai pada ' + dueLabel + '.'),
         link: project ? '#/projects/' + project.id : '#/projects',
         relatedType: 'milestone',
         relatedId: milestone.id,
@@ -241,13 +246,13 @@ const NotificationService = (function () {
         category: NOTIFICATION_CATEGORY.ASSIGNMENT,
         type: today ? NOTIFICATION_TYPE.ASSIGNMENT_ENDING_TODAY : NOTIFICATION_TYPE.ASSIGNMENT_ENDING_SOON,
         title: today
-          ? 'Assignment ends today'
-          : 'Assignment ends in 7 days',
+          ? 'Assignment berakhir hari ini'
+          : 'Assignment berakhir dalam 7 hari',
         body: (project ? project.name + ' — ' : '') +
           (assignment.role || 'assignment') +
           (today
-            ? ' ends today (' + (assignment.endDate || '') + ').'
-            : ' ends on ' + (assignment.endDate || '') + '. Extend if the resource is still needed.'),
+            ? ' berakhir hari ini (' + (assignment.endDate || '') + ').'
+            : ' berakhir pada ' + (assignment.endDate || '') + '. Mohon diperpanjang jika resource masih dibutuhkan.'),
         link: '#/assignments',
         relatedType: 'assignment',
         relatedId: assignment.id,
@@ -275,10 +280,11 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
         type: NOTIFICATION_TYPE.CASH_ADVANCE_STEP_PENDING,
-        title: 'Cash advance awaiting your approval',
-        body: _requesterLabel(ctx) + ' requested ' + advance.advanceNumber +
-          ' (' + _amount(advance) + '). Step ' + (chain.currentIndex + 1) +
-          ' of ' + chain.steps.length + ' — ' + _roleLabel(step.role) + '.',
+        title: 'Cash Advance menunggu approval Anda',
+        body: _requesterLabel(ctx) + ' mengajukan Cash Advance ' + advance.advanceNumber +
+          ' (' + _amount(advance) + '). Tahap ' + (chain.currentIndex + 1) +
+          ' dari ' + chain.steps.length + ' — ' + _roleLabel(step.role) +
+          '. Mohon ditinjau dan diberikan keputusan.',
         link: '#/cash-advances/' + advance.id,
         relatedType: 'cashAdvance',
         relatedId: advance.id,
@@ -295,10 +301,10 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
         type: NOTIFICATION_TYPE.CASH_ADVANCE_STEP_PENDING,
-        title: 'Cash advance awaiting your approval',
-        body: _actorLabel(ctx) + ' approved ' + advance.advanceNumber +
-          '. Now waiting on ' + _roleLabel(step.role) + ' — step ' +
-          (chain.currentIndex + 1) + ' of ' + chain.steps.length + '.',
+        title: 'Cash Advance menunggu approval Anda',
+        body: _actorLabel(ctx) + ' telah menyetujui ' + advance.advanceNumber +
+          '. Saat ini menunggu ' + _roleLabel(step.role) + ' — tahap ' +
+          (chain.currentIndex + 1) + ' dari ' + chain.steps.length + '.',
         link: '#/cash-advances/' + advance.id,
         relatedType: 'cashAdvance',
         relatedId: advance.id,
@@ -313,9 +319,9 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
         type: NOTIFICATION_TYPE.CASH_ADVANCE_APPROVED,
-        title: 'Your cash advance was approved',
-        body: advance.advanceNumber + ' (' + _amount(advance) +
-          ') is fully approved. Finance will disburse shortly.',
+        title: 'Cash Advance Anda telah disetujui',
+        body: 'Cash Advance ' + advance.advanceNumber + ' (' + _amount(advance) +
+          ') telah disetujui sepenuhnya. Finance akan segera memproses pencairan dana.',
         link: '#/cash-advances/' + advance.id,
         relatedType: 'cashAdvance',
         relatedId: advance.id,
@@ -330,9 +336,10 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
         type: NOTIFICATION_TYPE.CASH_ADVANCE_REJECTED,
-        title: 'Your cash advance was rejected',
-        body: advance.advanceNumber + ' was rejected by ' + _actorLabel(ctx) +
-          '. Reason: ' + (reason || '(no reason given)') + '. You can revise and re-submit.',
+        title: 'Cash Advance Anda ditolak',
+        body: 'Cash Advance ' + advance.advanceNumber + ' ditolak oleh ' + _actorLabel(ctx) +
+          '. Alasan: ' + (reason || '(tidak ada alasan yang dicantumkan)') +
+          '. Silakan lakukan revisi lalu ajukan ulang.',
         link: '#/cash-advances/' + advance.id,
         relatedType: 'cashAdvance',
         relatedId: advance.id,
@@ -347,11 +354,12 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
         type: NOTIFICATION_TYPE.CASH_ADVANCE_DISBURSED,
-        title: 'Cash advance disbursed',
-        body: advance.advanceNumber + ' (' + _amount(advance) +
-          ') was disbursed by Finance' +
+        title: 'Cash Advance telah dicairkan',
+        body: 'Cash Advance ' + advance.advanceNumber + ' (' + _amount(advance) +
+          ') telah dicairkan oleh Finance' +
           (advance.paymentReference ? ' — ref: ' + advance.paymentReference : '') +
-          '. Please settle with receipts by ' + (advance.expectedSettlementDate || 'the agreed date') + '.',
+          '. Mohon melakukan settlement dengan melampirkan nota/bukti selambatnya ' +
+          (advance.expectedSettlementDate || 'sesuai batas waktu yang disepakati') + '.',
         link: '#/cash-advances/' + advance.id,
         relatedType: 'cashAdvance',
         relatedId: advance.id,
@@ -376,10 +384,11 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
         type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_SUBMITTED,
-        title: 'Cash advance settlement submitted',
-        body: _actorLabel(ctx) + ' submitted settlement for ' + advance.advanceNumber +
+        title: 'Settlement Cash Advance telah diajukan',
+        body: _actorLabel(ctx) + ' telah mengajukan settlement untuk Cash Advance ' + advance.advanceNumber +
           ' (advance ' + _amount(advance) +
-          ', actual ' + _amount({ amount: advance.settlementActualAmount, currency: advance.currency }) + ').',
+          ', aktual ' + _amount({ amount: advance.settlementActualAmount, currency: advance.currency }) + ').' +
+          ' Mohon ditinjau bukti nota dan foto pekerjaan sebelum melanjutkan ke tahap berikutnya.',
         link: '#/cash-advances/' + advance.id,
         relatedType: 'cashAdvance',
         relatedId: advance.id,
@@ -412,9 +421,10 @@ const NotificationService = (function () {
           _emitToMany(recipients, {
             category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
             type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_APPROVED,
-            title: 'Settlement approved — your turn',
-            body: 'Settlement for ' + advance.advanceNumber + ' approved by ' +
-              _actorLabel(ctx) + '. Please review.',
+            title: 'Settlement disetujui — giliran Anda meninjau',
+            body: 'Settlement untuk Cash Advance ' + advance.advanceNumber +
+              ' telah disetujui oleh ' + _actorLabel(ctx) +
+              '. Mohon dilakukan review pada tahap Anda.',
             link: '#/cash-advances/' + advance.id,
             relatedType: 'cashAdvance',
             relatedId: advance.id,
@@ -429,9 +439,10 @@ const NotificationService = (function () {
           _emitToMany(combined, {
             category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
             type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_APPROVED,
-            title: 'Settlement ready for Finance',
-            body: 'Settlement for ' + advance.advanceNumber +
-              ' cleared Supervisor + OM review. Finance to finalize.',
+            title: 'Settlement siap difinalisasi oleh Finance',
+            body: 'Settlement untuk Cash Advance ' + advance.advanceNumber +
+              ' telah lolos review Supervisor dan Lead Operation Manager. ' +
+              'Mohon Finance melakukan finalisasi.',
             link: '#/cash-advances/' + advance.id,
             relatedType: 'cashAdvance',
             relatedId: advance.id,
@@ -444,9 +455,11 @@ const NotificationService = (function () {
       _emitToMany([advance.requesterId].filter(Boolean), {
         category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
         type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_REJECTED,
-        title: 'Settlement rejected — please revise',
-        body: 'Settlement for ' + advance.advanceNumber + ' was rejected by ' +
-          _actorLabel(ctx) + '. Reason: ' + reason,
+        title: 'Settlement ditolak — mohon direvisi',
+        body: 'Settlement untuk Cash Advance ' + advance.advanceNumber +
+          ' ditolak oleh ' + _actorLabel(ctx) +
+          '. Alasan: ' + (reason || '(tidak ada alasan yang dicantumkan)') +
+          '. Silakan lengkapi/perbaiki bukti nota lalu ajukan ulang.',
         link: '#/cash-advances/' + advance.id,
         relatedType: 'cashAdvance',
         relatedId: advance.id,
@@ -490,18 +503,19 @@ const NotificationService = (function () {
       const off = Number(info.offset);
       const days = Number(info.daysFromDue);
       const label = off < 0
-        ? 'Reminder: settlement due in ' + Math.abs(off) + ' day(s)'
+        ? 'Pengingat: settlement jatuh tempo dalam ' + Math.abs(off) + ' hari'
         : off === 0
-          ? 'Settlement due TODAY'
-          : 'OVERDUE: settlement ' + off + ' day(s) past due';
+          ? 'Settlement jatuh tempo HARI INI'
+          : 'TERLAMBAT: settlement lewat ' + off + ' hari dari batas waktu';
       _emitToMany(bag, {
         category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
         type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLEMENT_REMINDER,
         title: label + ' — ' + advance.advanceNumber,
-        body: 'Field visit CA ' + advance.advanceNumber +
-          ' (' + _amount(advance) + ') was disbursed on ' +
-          (advance.disbursedAt || 'unknown') +
-          '. Employee must upload nota + submit settlement within 10 days. Days from due: ' + days + '.',
+        body: 'Cash Advance kunjungan lapangan ' + advance.advanceNumber +
+          ' (' + _amount(advance) + ') telah dicairkan pada ' +
+          (advance.disbursedAt || 'tanggal tidak diketahui') +
+          '. Employee wajib mengunggah nota dan mengajukan settlement dalam 10 hari. ' +
+          'Hari dari jatuh tempo: ' + days + '. Mohon segera ditindaklanjuti.',
         link: '#/cash-advances/' + advance.id,
         relatedType: 'cashAdvance',
         relatedId: advance.id,
@@ -516,13 +530,21 @@ const NotificationService = (function () {
       const excess = Number(advance.settlementExcessAmount) || 0;
       const shortAmt = Number(advance.settlementShortAmount) || 0;
       let tail = '';
-      if (excess > 0) tail = ' Please return the excess ' + _amount({ amount: excess, currency: advance.currency }) + '.';
-      else if (shortAmt > 0) tail = ' A reimbursement expense (' + _amount({ amount: shortAmt, currency: advance.currency }) + ') was drafted for the overage — submit it to get reimbursed.';
+      if (excess > 0) {
+        tail = ' Mohon kembalikan kelebihan sebesar ' +
+          _amount({ amount: excess, currency: advance.currency }) +
+          ' ke rekening Finance.';
+      } else if (shortAmt > 0) {
+        tail = ' Draft Expense reimbursement sebesar ' +
+          _amount({ amount: shortAmt, currency: advance.currency }) +
+          ' telah dibuat otomatis untuk selisih kekurangan. Silakan lengkapi lalu ajukan untuk mendapatkan penggantian.';
+      }
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
         type: NOTIFICATION_TYPE.CASH_ADVANCE_SETTLED,
-        title: 'Cash advance settled',
-        body: advance.advanceNumber + ' has been settled by Finance.' + tail,
+        title: 'Cash Advance telah diselesaikan',
+        body: 'Cash Advance ' + advance.advanceNumber +
+          ' telah diselesaikan oleh Finance.' + tail,
         link: '#/cash-advances/' + advance.id,
         relatedType: 'cashAdvance',
         relatedId: advance.id,
@@ -550,10 +572,10 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.CASH_ADVANCE,
         type: NOTIFICATION_TYPE.CASH_ADVANCE_OVERDUE,
-        title: 'Cash advance overdue',
-        body: advance.advanceNumber + ' (' + _amount(advance) +
-          ') was expected to be settled by ' + (advance.expectedSettlementDate || 'the agreed date') +
-          ' and is still outstanding. Please submit receipts to close it.',
+        title: 'Cash Advance melewati batas waktu settlement',
+        body: 'Cash Advance ' + advance.advanceNumber + ' (' + _amount(advance) +
+          ') seharusnya sudah di-settle pada ' + (advance.expectedSettlementDate || 'tanggal yang disepakati') +
+          ' namun masih outstanding. Mohon segera unggah nota dan ajukan settlement untuk menutup CA ini.',
         link: '#/cash-advances/' + advance.id,
         relatedType: 'cashAdvance',
         relatedId: advance.id,
@@ -576,11 +598,11 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.ISSUE,
         type: NOTIFICATION_TYPE.ISSUE_REPORTED,
-        title: 'New ' + (issue.priority || 'issue') + ' issue reported',
-        body: _actorLabel(ctx) + ' reported "' + (issue.title || 'issue') +
+        title: 'Issue baru dengan prioritas ' + (issue.priority || '—') + ' telah dilaporkan',
+        body: _actorLabel(ctx) + ' melaporkan "' + (issue.title || 'issue') +
           '" (' + (issue.issueNumber || issue.id) + '). ' +
-          'Category: ' + (issue.category || '—') +
-          ', Priority: ' + (issue.priority || '—') + '.',
+          'Kategori: ' + (issue.category || '—') +
+          ', Prioritas: ' + (issue.priority || '—') + '. Mohon segera ditindaklanjuti.',
         link: '#/issues/' + issue.id,
         relatedType: 'issue',
         relatedId: issue.id,
@@ -594,10 +616,10 @@ const NotificationService = (function () {
       _emitToMany([issue.assignedTo], {
         category: NOTIFICATION_CATEGORY.ISSUE,
         type: NOTIFICATION_TYPE.ISSUE_ASSIGNED,
-        title: 'You were assigned an issue',
+        title: 'Anda mendapat penugasan issue baru',
         body: (issue.issueNumber || issue.id) + ' — "' + (issue.title || 'issue') +
-          '" was assigned to you by ' + _actorLabel(ctx) +
-          '. Priority: ' + (issue.priority || '—') + '.',
+          '" telah ditugaskan kepada Anda oleh ' + _actorLabel(ctx) +
+          '. Prioritas: ' + (issue.priority || '—') + '. Mohon segera ditindaklanjuti.',
         link: '#/issues/' + issue.id,
         relatedType: 'issue',
         relatedId: issue.id,
@@ -615,10 +637,10 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.ISSUE,
         type: NOTIFICATION_TYPE.ISSUE_RESOLVED,
-        title: 'Issue resolved — please verify',
+        title: 'Issue telah diselesaikan — mohon verifikasi',
         body: (issue.issueNumber || issue.id) + ' — "' + (issue.title || 'issue') +
-          '" was marked resolved by ' + _actorLabel(ctx) +
-          '. Verify the fix then close it, or reopen if it isn\u2019t right.',
+          '" telah ditandai selesai oleh ' + _actorLabel(ctx) +
+          '. Mohon verifikasi hasil perbaikannya lalu klik Close, atau reopen jika belum sesuai.',
         link: '#/issues/' + issue.id,
         relatedType: 'issue',
         relatedId: issue.id,
@@ -636,9 +658,9 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.ISSUE,
         type: NOTIFICATION_TYPE.ISSUE_CLOSED,
-        title: 'Issue closed',
+        title: 'Issue telah ditutup',
         body: (issue.issueNumber || issue.id) + ' — "' + (issue.title || 'issue') +
-          '" was closed by ' + _actorLabel(ctx) + '.',
+          '" telah ditutup oleh ' + _actorLabel(ctx) + '.',
         link: '#/issues/' + issue.id,
         relatedType: 'issue',
         relatedId: issue.id,
@@ -665,11 +687,12 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.ISSUE,
         type: NOTIFICATION_TYPE.ISSUE_ESCALATED,
-        title: isSla ? 'Issue escalated — SLA breached' : 'Issue escalated',
+        title: isSla ? 'Issue di-eskalasi — SLA terlewati' : 'Issue di-eskalasi',
         body: (issue.issueNumber || issue.id) + ' — "' + (issue.title || 'issue') +
-          '" (' + (issue.priority || '—') + ') was escalated' +
-          (isSla ? ' automatically after exceeding its SLA.' : ' by ' + _actorLabel(ctx) + '.') +
-          (issue.escalationReason ? ' Reason: ' + issue.escalationReason + '.' : ''),
+          '" (Prioritas ' + (issue.priority || '—') + ') di-eskalasi' +
+          (isSla ? ' secara otomatis oleh sistem karena melewati SLA.' : ' oleh ' + _actorLabel(ctx) + '.') +
+          (issue.escalationReason ? ' Alasan: ' + issue.escalationReason + '.' : '') +
+          ' Mohon segera ditindaklanjuti.',
         link: '#/issues/' + issue.id,
         relatedType: 'issue',
         relatedId: issue.id,
@@ -688,11 +711,12 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.PETTY_CASH,
         type: NOTIFICATION_TYPE.PETTY_CASH_ENTRY_SUBMITTED,
-        title: 'Petty cash entry awaiting review',
-        body: (entry.entryNumber || entry.id) + ' — ' + (entry.type || 'entry') +
-          ' of ' + _amount(entry) +
-          ' submitted by ' + _actorLabel(ctx) +
-          (entry.description ? ' — "' + entry.description + '"' : '') + '.',
+        title: 'Petty Cash menunggu review',
+        body: 'Petty Cash ' + (entry.entryNumber || entry.id) + ' — ' + (entry.type || 'entry') +
+          ' sebesar ' + _amount(entry) +
+          ' diajukan oleh ' + _actorLabel(ctx) +
+          (entry.description ? ' — "' + entry.description + '"' : '') +
+          '. Mohon ditinjau untuk approval.',
         link: '#/petty-cash/entries/' + entry.id,
         relatedType: 'pettyCashEntry',
         relatedId: entry.id,
@@ -706,9 +730,9 @@ const NotificationService = (function () {
       _emitToMany([entry.submittedBy], {
         category: NOTIFICATION_CATEGORY.PETTY_CASH,
         type: NOTIFICATION_TYPE.PETTY_CASH_ENTRY_APPROVED,
-        title: 'Petty cash entry approved',
-        body: (entry.entryNumber || entry.id) + ' — ' + _amount(entry) +
-          ' approved by ' + _actorLabel(ctx) + '. Waiting for Post.',
+        title: 'Petty Cash telah disetujui',
+        body: 'Petty Cash ' + (entry.entryNumber || entry.id) + ' — ' + _amount(entry) +
+          ' telah disetujui oleh ' + _actorLabel(ctx) + '. Menunggu proses Post oleh custodian.',
         link: '#/petty-cash/entries/' + entry.id,
         relatedType: 'pettyCashEntry',
         relatedId: entry.id,
@@ -722,10 +746,10 @@ const NotificationService = (function () {
       _emitToMany([entry.submittedBy], {
         category: NOTIFICATION_CATEGORY.PETTY_CASH,
         type: NOTIFICATION_TYPE.PETTY_CASH_ENTRY_REJECTED,
-        title: 'Petty cash entry rejected',
-        body: (entry.entryNumber || entry.id) + ' — ' + _amount(entry) +
-          ' rejected by ' + _actorLabel(ctx) +
-          '. Reason: ' + (entry.rejectReason || '(no reason given)') + '.',
+        title: 'Petty Cash ditolak',
+        body: 'Petty Cash ' + (entry.entryNumber || entry.id) + ' — ' + _amount(entry) +
+          ' ditolak oleh ' + _actorLabel(ctx) +
+          '. Alasan: ' + (entry.rejectReason || '(tidak ada alasan yang dicantumkan)') + '.',
         link: '#/petty-cash/entries/' + entry.id,
         relatedType: 'pettyCashEntry',
         relatedId: entry.id,
@@ -743,10 +767,10 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.PETTY_CASH,
         type: NOTIFICATION_TYPE.PETTY_CASH_ENTRY_POSTED,
-        title: 'Petty cash entry posted',
-        body: (entry.entryNumber || entry.id) + ' — ' + _amount(entry) +
-          ' posted by ' + _actorLabel(ctx) +
-          (fund ? '. ' + fund.name + ' balance now ' +
+        title: 'Petty Cash telah di-Post',
+        body: 'Petty Cash ' + (entry.entryNumber || entry.id) + ' — ' + _amount(entry) +
+          ' telah di-post oleh ' + _actorLabel(ctx) +
+          (fund ? '. Saldo ' + fund.name + ' saat ini ' +
             FormatUtil.currency(entry.balanceAfter || 0) + '.' : '.'),
         link: '#/petty-cash/entries/' + entry.id,
         relatedType: 'pettyCashEntry',
@@ -768,10 +792,10 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.PETTY_CASH,
         type: NOTIFICATION_TYPE.PETTY_CASH_REPLENISH_NEEDED,
-        title: fund.name + ' — replenishment needed',
-        body: 'Balance dropped to ' + FormatUtil.currency(fund.currentBalance || 0) +
-          ', below the ' + FormatUtil.currency(fund.replenishThreshold || 0) +
-          ' threshold. Please top up.',
+        title: fund.name + ' — perlu replenishment',
+        body: 'Saldo turun ke ' + FormatUtil.currency(fund.currentBalance || 0) +
+          ', di bawah threshold ' + FormatUtil.currency(fund.replenishThreshold || 0) +
+          '. Mohon segera dilakukan top-up.',
         link: '#/petty-cash/funds/' + fund.id,
         relatedType: 'pettyCashFund',
         relatedId: fund.id,
@@ -786,11 +810,11 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.PETTY_CASH,
         type: NOTIFICATION_TYPE.PETTY_CASH_RECON_SUBMITTED,
-        title: 'Reconciliation submitted',
-        body: (recon.reconciliationNumber || recon.id) + ' for ' +
-          (fund ? fund.name : 'fund') +
-          ' (' + recon.periodStart + ' → ' + recon.periodEnd +
-          ') — variance ' + FormatUtil.currency(recon.variance || 0) + '.',
+        title: 'Rekonsiliasi Petty Cash telah diajukan',
+        body: 'Rekonsiliasi ' + (recon.reconciliationNumber || recon.id) + ' untuk ' +
+          (fund ? fund.name : 'petty cash fund') +
+          ' periode (' + recon.periodStart + ' → ' + recon.periodEnd +
+          ') — selisih ' + FormatUtil.currency(recon.variance || 0) + '. Mohon Finance meninjau.',
         link: '#/petty-cash/reconciliations/' + recon.id,
         relatedType: 'pettyCashRecon',
         relatedId: recon.id,
@@ -804,10 +828,10 @@ const NotificationService = (function () {
       _emitToMany([recon.submittedBy], {
         category: NOTIFICATION_CATEGORY.PETTY_CASH,
         type: NOTIFICATION_TYPE.PETTY_CASH_RECON_APPROVED,
-        title: 'Reconciliation approved',
-        body: (recon.reconciliationNumber || recon.id) + ' for ' +
-          (fund ? fund.name : 'fund') +
-          ' was approved by ' + _actorLabel(ctx) + '.',
+        title: 'Rekonsiliasi Petty Cash telah disetujui',
+        body: 'Rekonsiliasi ' + (recon.reconciliationNumber || recon.id) + ' untuk ' +
+          (fund ? fund.name : 'petty cash fund') +
+          ' telah disetujui oleh ' + _actorLabel(ctx) + '.',
         link: '#/petty-cash/reconciliations/' + recon.id,
         relatedType: 'pettyCashRecon',
         relatedId: recon.id,
@@ -828,10 +852,10 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.PETTY_CASH,
         type: NOTIFICATION_TYPE.PETTY_CASH_RECON_OVERDUE,
-        title: fund.name + ' — reconciliation overdue',
-        body: 'No reconciliation on file past ' +
-          Config.PETTY_CASH.RECON_OVERDUE_DAYS + ' days of the last period. ' +
-          'Please count cash and submit a reconciliation.',
+        title: fund.name + ' — rekonsiliasi terlambat',
+        body: 'Belum ada rekonsiliasi dalam ' +
+          Config.PETTY_CASH.RECON_OVERDUE_DAYS + ' hari sejak periode terakhir. ' +
+          'Mohon custodian melakukan hitung fisik kas dan mengajukan rekonsiliasi.',
         link: '#/petty-cash/funds/' + fund.id,
         relatedType: 'pettyCashFund',
         relatedId: fund.id,
@@ -856,12 +880,12 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.BUDGET,
         type: NOTIFICATION_TYPE.BUDGET_REQUEST_STEP_PENDING,
-        title: 'Budget request awaiting your approval',
-        body: _requesterLabel(ctx) + ' submitted ' + (request.requestNumber || request.id) +
+        title: 'Budget Request menunggu approval Anda',
+        body: _requesterLabel(ctx) + ' mengajukan ' + (request.requestNumber || request.id) +
           ' — ' + (request.type || 'request') + ' ' + _amount(request) +
-          (request.maCode ? ' on ' + request.maCode : '') +
-          '. Step ' + (chain.currentIndex + 1) + ' of ' + chain.steps.length +
-          ' — ' + _roleLabel(step.role) + '.',
+          (request.maCode ? ' pada MA ' + request.maCode : '') +
+          '. Tahap ' + (chain.currentIndex + 1) + ' dari ' + chain.steps.length +
+          ' — ' + _roleLabel(step.role) + '. Mohon ditinjau dan diberikan keputusan.',
         link: '#/budget-requests/' + request.id,
         relatedType: 'budgetRequest',
         relatedId: request.id,
@@ -878,10 +902,10 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.BUDGET,
         type: NOTIFICATION_TYPE.BUDGET_REQUEST_STEP_PENDING,
-        title: 'Budget request awaiting your approval',
-        body: _actorLabel(ctx) + ' approved ' + (request.requestNumber || request.id) +
-          '. Now waiting on ' + _roleLabel(step.role) + ' — step ' +
-          (chain.currentIndex + 1) + ' of ' + chain.steps.length + '.',
+        title: 'Budget Request menunggu approval Anda',
+        body: _actorLabel(ctx) + ' telah menyetujui ' + (request.requestNumber || request.id) +
+          '. Saat ini menunggu ' + _roleLabel(step.role) + ' — tahap ' +
+          (chain.currentIndex + 1) + ' dari ' + chain.steps.length + '.',
         link: '#/budget-requests/' + request.id,
         relatedType: 'budgetRequest',
         relatedId: request.id,
@@ -900,10 +924,11 @@ const NotificationService = (function () {
       _emitToMany([request.requesterId], {
         category: NOTIFICATION_CATEGORY.BUDGET,
         type: NOTIFICATION_TYPE.BUDGET_REQUEST_APPROVED,
-        title: 'Your budget request was approved',
-        body: (request.requestNumber || request.id) + ' — ' + (request.type || 'request') + ' ' +
-          _amount(request) +
-          (request.maCode ? ' on ' + request.maCode : '') + ' — is fully approved.',
+        title: 'Budget Request Anda telah disetujui',
+        body: 'Budget Request ' + (request.requestNumber || request.id) +
+          ' — ' + (request.type || 'request') + ' ' + _amount(request) +
+          (request.maCode ? ' pada MA ' + request.maCode : '') +
+          ' — telah disetujui sepenuhnya.',
         link: '#/budget-requests/' + request.id,
         relatedType: 'budgetRequest',
         relatedId: request.id,
@@ -917,9 +942,11 @@ const NotificationService = (function () {
       _emitToMany([request.requesterId], {
         category: NOTIFICATION_CATEGORY.BUDGET,
         type: NOTIFICATION_TYPE.BUDGET_REQUEST_REJECTED,
-        title: 'Your budget request was rejected',
-        body: (request.requestNumber || request.id) + ' was rejected by ' + _actorLabel(ctx) +
-          '. Reason: ' + (reason || '(no reason given)') + '. Revise and re-submit.',
+        title: 'Budget Request Anda ditolak',
+        body: 'Budget Request ' + (request.requestNumber || request.id) +
+          ' ditolak oleh ' + _actorLabel(ctx) +
+          '. Alasan: ' + (reason || '(tidak ada alasan yang dicantumkan)') +
+          '. Silakan lakukan revisi lalu ajukan ulang.',
         link: '#/budget-requests/' + request.id,
         relatedType: 'budgetRequest',
         relatedId: request.id,
@@ -941,23 +968,24 @@ const NotificationService = (function () {
       const before = Number((snapshot && snapshot.appliedBudgetDetailBefore) || 0);
       const after = Number((snapshot && snapshot.appliedBudgetDetailAfter) || 0);
       const bodyBits = [
-        (request.requestNumber || request.id) + ' — ' + (request.type || 'request') + ' ' +
-          _amount(request) + ' applied.',
+        'Budget Request ' + (request.requestNumber || request.id) +
+          ' — ' + (request.type || 'request') + ' ' + _amount(request) +
+          ' telah diterapkan ke Budget.',
       ];
       if (request.maCode) {
-        bodyBits.push(request.maCode + ' planned: ' +
+        bodyBits.push('MA ' + request.maCode + ' Planned: ' +
           FormatUtil.currency(before) + ' → ' + FormatUtil.currency(after) + '.');
       }
       if (request.type === BUDGET_REQUEST_TYPE.TRANSFER && request.targetMaCode) {
         const t1 = Number((snapshot && snapshot.appliedTargetDetailBefore) || 0);
         const t2 = Number((snapshot && snapshot.appliedTargetDetailAfter) || 0);
-        bodyBits.push(request.targetMaCode + ' planned: ' +
+        bodyBits.push('MA ' + request.targetMaCode + ' Planned: ' +
           FormatUtil.currency(t1) + ' → ' + FormatUtil.currency(t2) + '.');
       }
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.BUDGET,
         type: NOTIFICATION_TYPE.BUDGET_REQUEST_APPLIED,
-        title: 'Budget request applied',
+        title: 'Budget Request telah diterapkan ke Budget',
         body: bodyBits.join(' '),
         link: '#/budget-requests/' + request.id,
         relatedType: 'budgetRequest',
@@ -983,12 +1011,13 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.BUDGET,
         type: NOTIFICATION_TYPE.BUDGET_REQUEST_STALE,
-        title: 'Budget request awaiting action',
-        body: (request.requestNumber || request.id) + ' — ' + (request.type || 'request') + ' ' +
-          _amount(request) +
-          (request.maCode ? ' on ' + request.maCode : '') +
-          ' has been at ' + (request.status || 'Pending') + ' for more than ' +
-          ((Config.BUDGET_REQUEST && Config.BUDGET_REQUEST.STALE_DAYS) || 5) + ' days.',
+        title: 'Budget Request menunggu tindak lanjut',
+        body: 'Budget Request ' + (request.requestNumber || request.id) +
+          ' — ' + (request.type || 'request') + ' ' + _amount(request) +
+          (request.maCode ? ' pada MA ' + request.maCode : '') +
+          ' sudah berstatus ' + (request.status || 'Pending') + ' lebih dari ' +
+          ((Config.BUDGET_REQUEST && Config.BUDGET_REQUEST.STALE_DAYS) || 5) +
+          ' hari. Mohon segera diberikan keputusan.',
         link: '#/budget-requests/' + request.id,
         relatedType: 'budgetRequest',
         relatedId: request.id,
@@ -1003,9 +1032,11 @@ const NotificationService = (function () {
       _emitToMany(recipients, {
         category: NOTIFICATION_CATEGORY.BUDGET,
         type: NOTIFICATION_TYPE.BUDGET_REJECTED,
-        title: 'Budget rejected',
-        body: 'Budget FY ' + budget.fiscalYear + ' was rejected by ' + _actorLabel(ctx) +
-          '. Reason: ' + (reason || '(no reason given)') + '. Revise and re-submit.',
+        title: 'Budget ditolak',
+        body: 'Budget tahun anggaran ' + budget.fiscalYear +
+          ' ditolak oleh ' + _actorLabel(ctx) +
+          '. Alasan: ' + (reason || '(tidak ada alasan yang dicantumkan)') +
+          '. Silakan lakukan revisi lalu ajukan ulang.',
         link: '#/budgets/' + budget.id,
         relatedType: 'budget',
         relatedId: budget.id,
@@ -1033,9 +1064,10 @@ const NotificationService = (function () {
       _emitToMany(recipientUserIds || [], {
         category: NOTIFICATION_CATEGORY.TIMESHEET,
         type: NOTIFICATION_TYPE.TIMESHEET_SUBMITTED,
-        title: 'Timesheet submitted',
-        body: _timesheetTitle(record) + ' submitted by ' + _actorLabel(ctx) + ' — ' +
-          (record.totalHours || 0) + ' h total (' + (record.totalBillableHours || 0) + ' h billable). Review in the Approval Inbox.',
+        title: 'Timesheet menunggu review',
+        body: 'Timesheet ' + _timesheetTitle(record) + ' diajukan oleh ' + _actorLabel(ctx) + ' — ' +
+          (record.totalHours || 0) + ' jam total (' + (record.totalBillableHours || 0) +
+          ' jam billable). Mohon ditinjau di Approval Inbox.',
         link: '#/timesheets/' + record.id,
         relatedType: 'timesheet',
         relatedId: record.id,
@@ -1049,8 +1081,8 @@ const NotificationService = (function () {
       _emitToMany(recipientUserIds || [], {
         category: NOTIFICATION_CATEGORY.TIMESHEET,
         type: NOTIFICATION_TYPE.TIMESHEET_APPROVED,
-        title: 'Timesheet approved',
-        body: _timesheetTitle(record) + ' was approved by ' + _actorLabel(ctx) + '.',
+        title: 'Timesheet telah disetujui',
+        body: 'Timesheet ' + _timesheetTitle(record) + ' telah disetujui oleh ' + _actorLabel(ctx) + '.',
         link: '#/timesheets/' + record.id,
         relatedType: 'timesheet',
         relatedId: record.id,
@@ -1064,9 +1096,10 @@ const NotificationService = (function () {
       _emitToMany(recipientUserIds || [], {
         category: NOTIFICATION_CATEGORY.TIMESHEET,
         type: NOTIFICATION_TYPE.TIMESHEET_REJECTED,
-        title: 'Timesheet rejected',
-        body: _timesheetTitle(record) + ' was rejected by ' + _actorLabel(ctx) +
-          '. Reason: ' + (reason || '(no reason given)') + '. Edit and re-submit.',
+        title: 'Timesheet ditolak',
+        body: 'Timesheet ' + _timesheetTitle(record) + ' ditolak oleh ' + _actorLabel(ctx) +
+          '. Alasan: ' + (reason || '(tidak ada alasan yang dicantumkan)') +
+          '. Silakan diperbaiki lalu ajukan ulang.',
         link: '#/timesheets/' + record.id,
         relatedType: 'timesheet',
         relatedId: record.id,
@@ -1080,8 +1113,9 @@ const NotificationService = (function () {
       _emitToMany(recipientUserIds || [], {
         category: NOTIFICATION_CATEGORY.TIMESHEET,
         type: NOTIFICATION_TYPE.TIMESHEET_LOCKED,
-        title: 'Timesheet locked',
-        body: _timesheetTitle(record) + ' has been locked. Contact your OM or Admin if a change is needed.',
+        title: 'Timesheet telah dikunci',
+        body: 'Timesheet ' + _timesheetTitle(record) +
+          ' telah dikunci. Silakan hubungi Lead Operation Manager atau Admin jika ada perubahan yang diperlukan.',
         link: '#/timesheets/' + record.id,
         relatedType: 'timesheet',
         relatedId: record.id,
@@ -1100,9 +1134,9 @@ const NotificationService = (function () {
       _emitToMany(recipientUserIds || [], {
         category: NOTIFICATION_CATEGORY.TIMESHEET,
         type: NOTIFICATION_TYPE.TIMESHEET_WEEKLY_REMINDER,
-        title: 'Timesheet due today',
-        body: 'Your timesheet for ' + (record.weekLabel || 'this week') +
-          ' is still in Draft. Submit it before end-of-day so approvals stay on schedule.',
+        title: 'Pengingat: Timesheet jatuh tempo hari ini',
+        body: 'Timesheet Anda untuk ' + (record.weekLabel || 'minggu ini') +
+          ' masih berstatus Draft. Mohon diajukan hari ini agar proses approval tetap sesuai jadwal.',
         link: '#/timesheets/' + record.id,
         relatedType: 'timesheet',
         relatedId: record.id,
@@ -1386,6 +1420,7 @@ const NotificationService = (function () {
 
   function _roleLabel(role) {
     return {
+      SUPERVISOR: 'Supervisor',
       PM: 'Manager On-site',
       FINANCE: 'Finance',
       DIRECTOR: 'Head of Operations',
@@ -1394,8 +1429,8 @@ const NotificationService = (function () {
   }
 
   function _actorLabel(ctx) {
-    if (!ctx) return 'Someone';
-    return ctx.userLabel || ctx.userEmail || 'Someone';
+    if (!ctx) return 'Seseorang';
+    return ctx.userLabel || ctx.userEmail || 'Seseorang';
   }
 
   function _requesterLabel(ctx) {
@@ -1420,10 +1455,10 @@ const NotificationService = (function () {
     if (isNaN(t)) return '';
     const diff = Date.now() - t;
     const s = Math.floor(diff / 1000);
-    if (s < 60) return 'just now';
-    if (s < 3600) return Math.floor(s / 60) + 'm ago';
-    if (s < 86400) return Math.floor(s / 3600) + 'h ago';
-    if (s < 7 * 86400) return Math.floor(s / 86400) + 'd ago';
+    if (s < 60) return 'baru saja';
+    if (s < 3600) return Math.floor(s / 60) + ' menit lalu';
+    if (s < 86400) return Math.floor(s / 3600) + ' jam lalu';
+    if (s < 7 * 86400) return Math.floor(s / 86400) + ' hari lalu';
     return new Date(t).toISOString().substring(0, 10);
   }
 
@@ -1467,29 +1502,29 @@ const NotificationService = (function () {
         relatedId: project.id,
       };
       const effective = input.effectiveDate || DateUtil.todayIso();
-      const reasonPart = input.reason ? ' Reason: ' + input.reason + '.' : '';
+      const reasonPart = input.reason ? ' Alasan: ' + input.reason + '.' : '';
 
       _emitToMany(fromUserIds, Object.assign({}, shared, {
-        title: 'Project handover — you transferred a project',
-        body: 'You transferred ' + (project.projectCode || project.name) +
-          ' to ' + toLabel + ' effective ' + effective + '.' + reasonPart,
+        title: 'Project Handover — Anda telah menyerahkan project',
+        body: 'Anda telah menyerahkan project ' + (project.projectCode || project.name) +
+          ' kepada ' + toLabel + ' terhitung sejak ' + effective + '.' + reasonPart,
       }), input.actor);
 
       _emitToMany(toUserIds, Object.assign({}, shared, {
-        title: 'You are the new Manager On-site',
-        body: 'You were assigned as the incoming PM for ' +
+        title: 'Anda ditunjuk sebagai Manager On-site baru',
+        body: 'Anda telah ditugaskan sebagai Manager On-site baru untuk project ' +
           (project.projectCode || project.name) +
-          ' (from ' + fromLabel + ') effective ' + effective +
-          '. Any pending approvals for this project are now in your inbox.' + reasonPart,
+          ' (menggantikan ' + fromLabel + ') terhitung sejak ' + effective +
+          '. Seluruh approval pending untuk project ini kini masuk ke inbox Anda.' + reasonPart,
       }), input.actor);
 
       const oversight = projectOms.concat(hoo).filter(function (id) {
         return fromUserIds.indexOf(id) === -1 && toUserIds.indexOf(id) === -1;
       });
       _emitToMany(oversight, Object.assign({}, shared, {
-        title: 'PM handover on ' + (project.projectCode || project.name),
-        body: fromLabel + ' handed over ' + (project.projectCode || project.name) +
-          ' to ' + toLabel + ' effective ' + effective + '.' + reasonPart,
+        title: 'PM Handover pada project ' + (project.projectCode || project.name),
+        body: fromLabel + ' telah menyerahkan project ' + (project.projectCode || project.name) +
+          ' kepada ' + toLabel + ' terhitung sejak ' + effective + '.' + reasonPart,
       }), input.actor);
     });
   }
