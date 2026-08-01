@@ -63,6 +63,7 @@ const Config = Object.freeze({
     BUDGET_DIRECTOR_THRESHOLD: 50000000, // IDR 50,000,000
     CASH_ADVANCE_PM_THRESHOLD: 2000000,       // IDR 2,000,000
     CASH_ADVANCE_DIRECTOR_THRESHOLD: 20000000, // IDR 20,000,000
+    PETTY_CASH_APPROVAL_THRESHOLD: 200000,     // IDR 200,000 — spends below auto-approve
   },
 
   /** Password hashing parameters. */
@@ -171,6 +172,36 @@ const Config = Object.freeze({
   },
 
   /**
+   * Petty Cash (Phase 2d).
+   *
+   * `MAX_SPEND_AMOUNT` is the hard ceiling per single Spend entry — the
+   * point of a petty-cash float is small values; anything larger belongs
+   * on an Expense with proper approval. Enforced by validator.
+   * `RECEIPT_REQUIRED_ABOVE` — spends over this amount MUST attach a
+   *   receipt before Submit. Below it, receipt is nice-to-have.
+   * `LOW_BALANCE_RATIO` — daily sweep flags `PETTY_CASH_REPLENISH_NEEDED`
+   *   when `currentBalance < openingBalance × ratio`.
+   * `RECON_OVERDUE_DAYS` — days after `periodEnd` a submitted-or-later
+   *   reconciliation is expected; the daily sweep pings the custodian
+   *   + Finance if unreconciled past this.
+   * `VARIANCE_TOLERANCE` — absolute IDR delta between counted-physical
+   *   and ledger balance below which reconciliation auto-passes without
+   *   a written explanation. Above, `varianceReason` is mandatory.
+   *
+   * Attachment caps mirror Expense on purpose.
+   */
+  PETTY_CASH: {
+    MAX_SPEND_AMOUNT: 2000000,           // IDR 2,000,000 hard ceiling per Spend entry
+    RECEIPT_REQUIRED_ABOVE: 100000,      // IDR 100,000
+    LOW_BALANCE_RATIO: 0.2,              // trip at 20 % of opening float
+    RECON_OVERDUE_DAYS: 3,               // days past periodEnd before overdue notification
+    VARIANCE_TOLERANCE: 5000,            // IDR 5,000 auto-pass window
+    MAX_ATTACHMENT_BYTES: 15 * 1024 * 1024,       // 15 MB — receipts, not scans of contracts
+    MAX_UPLOAD_PAYLOAD_BYTES: 20 * 1024 * 1024,   // ~15 MB × 1.33 (base64)
+    MAX_ATTACHMENTS_PER_ENTRY: 5,
+  },
+
+  /**
    * Daily backup policy — Phase 1g-α.
    *
    * `runDailyBackup()` copies the primary spreadsheet into a "Backups"
@@ -207,7 +238,7 @@ const Config = Object.freeze({
     DASHBOARD: true,
     NOTIFICATION: true,
     ISSUES: true, // Phase 2c
-    PETTY_CASH: false, // Phase 2
+    PETTY_CASH: true, // Phase 2d
     REPORT_EXPORT: false, // Phase 2
     DARK_MODE: false, // Phase 2
   },

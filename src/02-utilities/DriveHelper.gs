@@ -117,6 +117,23 @@ const DriveHelper = (function () {
   }
 
   /**
+   * Per-entry evidence folder for petty cash. Receipts and adjustment
+   * memos land under `<root>/petty-cash/<PCF number>/<PCE number>/`.
+   * Petty cash funds are org-wide (not always tied to a project) so we
+   * keep them under a dedicated `petty-cash/` root subfolder rather
+   * than nesting under a project.
+   *
+   * @param {string} fundNumber e.g. "PCF-2026-001"
+   * @param {string} entryNumber e.g. "PCE-2026-0001"
+   */
+  function ensurePettyCashEntryFolder(fundNumber, entryNumber) {
+    const root = getDriveRoot();
+    const bucket = getOrCreateChild(root, 'petty-cash');
+    const fundFolder = getOrCreateChild(bucket, fundNumber || 'orphan-fund');
+    return getOrCreateChild(fundFolder, entryNumber);
+  }
+
+  /**
    * Upload a receipt file from a base64-encoded payload. Meant to be
    * called from an RPC handler; the browser encodes File objects with
    * FileReader before shipping them over `google.script.run`.
@@ -177,6 +194,7 @@ const DriveHelper = (function () {
     ensureExpenseFolder: ensureExpenseFolder,
     ensureCashAdvanceFolder: ensureCashAdvanceFolder,
     ensureIssueFolder: ensureIssueFolder,
+    ensurePettyCashEntryFolder: ensurePettyCashEntryFolder,
     uploadBase64: uploadBase64,
     trashFile: trashFile,
     getFile: getFile,

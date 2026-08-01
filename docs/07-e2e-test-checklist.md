@@ -353,6 +353,93 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 
 ---
 
+## 7D. Petty Cash (Phase 2d)
+
+### 7D.1 Fund lifecycle
+| # | Step | Expected |
+|---|---|---|
+| 7D.1.1 | Login as Employee -> attempt `pettyCash.openFund` via console | PERMISSION_DENIED |
+| 7D.1.2 | Login as Finance -> Petty cash nav -> Open fund -> openingBalance = 0 | Blocked (VALIDATION_ERROR: openingBalance must be > 0) |
+| 7D.1.3 | Open fund: name "Test Site", custodian = Fajar, project = Sinar Jaya, openingBalance = 3,000,000 | Row appears with status=Active, currentBalance = openingBalance, replenishThreshold auto-set to 30% |
+| 7D.1.4 | Open a second Active fund for the same custodian+project | Blocked (VALIDATION_ERROR: only one Active fund per custodian+project) |
+| 7D.1.5 | Suspend fund with 3-char reason | Blocked (VALIDATION_ERROR) |
+| 7D.1.6 | Suspend fund with 20-char reason | status -> Suspended; audit log records old/new |
+| 7D.1.7 | Attempt to post a new entry against Suspended fund | Blocked (INVALID_STATE) |
+| 7D.1.8 | Resume the fund | status -> Active |
+| 7D.1.9 | Close fund while balance > 0 | Blocked (VALIDATION_ERROR: balance must be 0) |
+
+### 7D.2 Entry lifecycle - sub-threshold auto-approve
+| # | Step | Expected |
+|---|---|---|
+| 7D.2.1 | Custodian (Fajar) -> New entry -> Spend 200,000, description "Site refreshments" | Draft row appears with entryNumber |
+| 7D.2.2 | Submit the entry | Auto-advances to Approved (under IDR 500K threshold); Finance gets `PETTY_CASH_ENTRY_APPROVED` notification |
+| 7D.2.3 | Post the entry | status -> Posted; fund.currentBalance decreases by 200,000; `balanceAfter` recorded on entry |
+| 7D.2.4 | Attempt to edit a Posted entry | Blocked (INVALID_STATE) |
+
+### 7D.3 Entry lifecycle - over-threshold Finance review
+| # | Step | Expected |
+|---|---|---|
+| 7D.3.1 | Custodian -> Spend 900,000, description "Emergency parts" without receipt | Blocked on Submit (Config.PETTY_CASH.RECEIPT_REQUIRED_ABOVE 100K -> receipt required) |
+| 7D.3.2 | Attach PDF receipt, re-submit | status -> Submitted; Finance notified `PETTY_CASH_ENTRY_SUBMITTED` |
+| 7D.3.3 | Finance clicks Approve | status -> Approved; submitter notified `PETTY_CASH_ENTRY_APPROVED` |
+| 7D.3.4 | Finance/custodian clicks Post | Fund balance decreases; notified `PETTY_CASH_ENTRY_POSTED` |
+| 7D.3.5 | Finance clicks Reject with 3-char reason | Blocked (VALIDATION_ERROR) |
+| 7D.3.6 | Finance clicks Reject with valid reason | status -> Rejected; submitter notified `PETTY_CASH_ENTRY_REJECTED`; fund balance unchanged |
+
+### 7D.4 Spend hard cap
+| # | Step | Expected |
+|---|---|---|
+| 7D.4.1 | Custodian -> Spend 6,000,000 | Blocked on save (Config.PETTY_CASH.MAX_SPEND_AMOUNT default IDR 5M) |
+| 7D.4.2 | Adjust the amount to exactly MAX_SPEND_AMOUNT | Allowed |
+
+### 7D.5 Project-scoped budget realization
+| # | Step | Expected |
+|---|---|---|
+| 7D.5.1 | Spend on a project-linked fund without budgetDetailId | Blocked (VALIDATION_ERROR: budget triad required) |
+| 7D.5.2 | Spend on project-linked fund -> Approved -> Post | `BudgetDetails.realizedAmount` on the target line increases by the spend amount; budget dashboard updates |
+
+### 7D.6 Replenishment + low-balance sweep
+| # | Step | Expected |
+|---|---|---|
+| 7D.6.1 | Post spends until currentBalance drops below replenishThreshold | Fund flagged low; on `runDailyReminders()` custodian + Finance get `PETTY_CASH_REPLENISH_NEEDED` |
+| 7D.6.2 | Re-run `runDailyReminders()` same day | No duplicate notify (freshness filter) |
+| 7D.6.3 | Custodian creates Replenishment entry for 2,000,000 -> Submit -> Approve -> Post | Fund.currentBalance INCREASES by 2,000,000; entry.balanceAfter recorded |
+
+### 7D.7 Attachments
+| # | Step | Expected |
+|---|---|---|
+| 7D.7.1 | Attach a PDF receipt on a Draft entry | Row appears; audit log records `attachmentAdded` |
+| 7D.7.2 | Attach `.exe` file | Rejected (MIME allow-list) |
+| 7D.7.3 | Attach 6th file | Rejected (Config.PETTY_CASH.MAX_ATTACHMENTS_PER_ENTRY = 5) |
+| 7D.7.4 | Attach an 11 MB PDF | Rejected (size cap 10 MB) |
+| 7D.7.5 | Remove an attachment | Drive file trashed; row soft-deleted |
+
+### 7D.8 Reconciliation
+| # | Step | Expected |
+|---|---|---|
+| 7D.8.1 | Custodian -> Fund detail -> Reconcile -> periodEnd < periodStart | Blocked (VALIDATION_ERROR) |
+| 7D.8.2 | Reconcile with physicalBalance = ledgerBalance | Draft recon created; variance = 0 |
+| 7D.8.3 | Submit; Finance clicks Approve | status -> Approved; fund.lastReconciledAt updated |
+| 7D.8.4 | Reconcile with physicalBalance = ledgerBalance - 50,000 (outside tolerance) with no varianceReason | Blocked on save (VALIDATION_ERROR) |
+| 7D.8.5 | Add varianceReason -> Submit -> Approve | Approved; an Adjustment entry auto-posts against the fund for the variance amount; balanceAfter updated |
+| 7D.8.6 | Set fund.lastReconciledAt to 45d ago via sheet, run `runDailyReminders()` | Custodian + Finance get `PETTY_CASH_RECON_OVERDUE`; re-run same day = no duplicate |
+
+### 7D.9 Dashboards
+| # | Step | Expected |
+|---|---|---|
+| 7D.9.1 | Director dashboard | "Petty cash on hand" KPI shows sum of all fund currentBalance |
+| 7D.9.2 | Finance dashboard | "Petty cash to action" (pending approve + pending post) KPI + "Funds below threshold" table + full funds table |
+| 7D.9.3 | Employee (custodian) dashboard | "Petty cash I hold" KPI + funds-I-hold table |
+
+### 7D.10 RBAC guards
+| # | Step | Expected |
+|---|---|---|
+| 7D.10.1 | Employee attempts to Approve their own entry | PERMISSION_DENIED |
+| 7D.10.2 | PM attempts `pettyCash.fund.open` | PERMISSION_DENIED |
+| 7D.10.3 | Non-custodian Employee tries to see a fund not linked to their project | Filtered out of listFunds; direct getFund returns PERMISSION_DENIED |
+
+---
+
 ## 8. Approval Inbox
 
 | # | Step | ✅ Expected |
@@ -360,7 +447,7 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 | 8.1 | Login as Finance → Approvals nav | Inbox lists all items where current step = user's role |
 | 8.2 | Click item → opens detail modal with approve/reject buttons | Both actions work; row leaves inbox |
 | 8.3 | Bell badge shows unread count | Updates on refresh |
-| 8.4 | Filter by module (Budget vs Expense vs Cash Advance) | Correct subset shown |
+| 8.4 | Filter by module (Budget vs Expense vs Cash Advance vs Petty Cash) | Correct subset shown |
 | 8.5 | Empty state | "Nothing to approve" with inbox icon |
 
 ---
@@ -375,6 +462,7 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 | 9.1.3 | Chart 2: monthly expense trend (line) | Renders |
 | 9.1.4 | Table: top 5 over-budget projects | Renders with No. column |
 | 9.1.5 | Table: escalated issues (Phase 2c) | Rows for `escalated=true` items with priority + age |
+| 9.1.6 | KPI: Petty cash on hand (Phase 2d) | Sum of currentBalance across all Active funds |
 
 ### 9.2 PM
 | # | Step | ✅ Expected |
@@ -391,6 +479,8 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 | 9.3.2 | Chart: expense by category | Renders |
 | 9.3.3 | Table: pending expenses | Rows |
 | 9.3.4 | Table: outstanding cash advances (Phase 2b) | Rows with days-since-disburse + overdue badge for advances past `expectedSettlementDate` |
+| 9.3.5 | KPI: Petty cash to action (Phase 2d) | Count of entries in Submitted + Approved-pending-Post statuses |
+| 9.3.6 | Table: Funds below threshold (Phase 2d) | Only funds where currentBalance <= replenishThreshold |
 
 ### 9.4 Employee
 | # | Step | ✅ Expected |
@@ -399,6 +489,8 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 | 9.4.2 | Table: my current assignments | Shows only own |
 | 9.4.3 | Table: my cash advances awaiting settlement (Phase 2b) | Rows with expected-settlement date + overdue flag |
 | 9.4.4 | Table: my issues (Phase 2c) | Rows for assigned-to-me + reported-and-awaiting-my-verify |
+| 9.4.5 | KPI: Petty cash I hold (Phase 2d) | Sum of currentBalance for funds where user is custodian |
+| 9.4.6 | Table: funds I hold (Phase 2d) | Row per fund with balance vs. threshold |
 | 9.4.5 | 🔒 No pending-approvals tile shown (Employee has no approval scope) |
 
 ---

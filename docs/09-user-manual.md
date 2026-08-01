@@ -454,7 +454,105 @@ you'll want to see it *before* the change-request expense arrives at your
 inbox. Sidebar → **Issues**, filter by "escalated only" to focus on the
 ones that already jumped the SLA.
 
-### 5.8 Reports
+### 5.8 Petty cash (Phase 2d)
+
+Petty cash is a **standing float** you hand to a designated custodian
+(site supervisor, front-desk employee) so they can pay small,
+out-of-band expenses on the spot. It sits between full-blown Expense
+approvals (multi-step, PM/Director involved) and Cash Advance (money
+handed out for a specific trip). Two people own the workflow: the
+**custodian** operates the float; **Finance** governs it.
+
+#### 5.8.1 Opening a fund
+
+Sidebar → **Petty cash** → **Open fund**. Only Finance and Admin see
+this button.
+
+1. **Name** — human-readable label, e.g. "Sinar Jaya Site Petty Cash".
+2. **Custodian** — the user who will physically hold the cash.
+3. **Project** — optional. Leave blank for a general HQ float; set it
+   to scope the fund to a specific project (spends then also realize
+   against that project's budget on Post).
+4. **Opening balance** — how much cash you're seeding.
+5. **Replenishment threshold** — the app defaults to 30% of opening;
+   raise it if you want earlier top-up nudges.
+6. **Notes** — optional.
+
+The system enforces **one Active fund per (custodian, project)** pair —
+if the same person needs two funds, use two different projects (or one
+project + one HQ fund).
+
+#### 5.8.2 Approving entries
+
+Custodians file entries as they spend. Two flows:
+
+- **Under IDR 500K** (configurable via `Config.APPROVAL.PETTY_CASH_APPROVAL_THRESHOLD`):
+  auto-approved on Submit; you'll see them in the "Approved awaiting
+  Post" queue. Nothing needed unless you want to audit them.
+- **IDR 500K – IDR 5M**: shows up in your Approvals inbox filtered
+  by *Petty cash*. Verify receipt (required for spends > IDR 100K),
+  approve or reject with a reason (5–500 chars).
+- **> IDR 5M** — hard-blocked at Submit; the custodian must route
+  those through the normal Expense workflow instead. This is by
+  design — petty cash is for small stuff.
+
+#### 5.8.3 Posting entries
+
+Approving is only the second-to-last step. **Posting** is when the
+money actually moves the ledger. Either you post (via the Approvals
+inbox → the fund detail → **Post**) or the custodian posts from their
+end. On Post:
+
+- Fund `currentBalance` moves atomically by the signed amount.
+- If the fund is project-linked and the entry is a Spend, the
+  target `BudgetDetails.realizedAmount` line also increases.
+- Entry gets a `balanceAfter` snapshot and is immutable.
+
+To reverse a mistakenly Posted entry, create a new **Adjustment**
+entry against the same fund with the opposite sign — do not delete.
+
+#### 5.8.4 Replenishment
+
+When a fund's balance drops below its threshold, custodian + Finance
+get a **PETTY_CASH_REPLENISH_NEEDED** notification (daily sweep,
+idempotent). Two ways to top up:
+
+- **Recommended**: custodian files a **Replenishment** entry for the
+  amount you handed them; you approve + post it. The ledger stays
+  clean and the top-up appears in the fund history.
+- **Alternative**: hand cash without an entry — but then the recon
+  variance will flag the gap and you'll have to explain it. Don't.
+
+#### 5.8.5 Reconciliation
+
+Every fund needs an **Approved** reconciliation within
+`Config.PETTY_CASH.RECON_OVERDUE_DAYS` (default 30 days). Overdue funds
+raise `PETTY_CASH_RECON_OVERDUE` to custodian + Finance.
+
+Custodians draft the recon (they know the physical count); Finance
+approves. On Approve:
+
+- Fund's `lastReconciledAt` is updated.
+- If `|variance| > Config.PETTY_CASH.VARIANCE_TOLERANCE` (default IDR
+  5,000), an **Adjustment** entry is auto-posted to align the ledger
+  with the physical count.
+
+If the variance is unexplained, **reject** the recon — that forces
+the custodian to investigate rather than paper over the gap.
+
+#### 5.8.6 Closing a fund
+
+When a project ends or a custodian leaves, close the fund:
+
+1. Custodian returns any remaining cash physically to Finance.
+2. Finance posts a Spend (or Adjustment) that brings `currentBalance`
+   to zero.
+3. Approve the final reconciliation.
+4. Click **Close fund** (reason required).
+
+Closing is terminal — the fund becomes read-only.
+
+### 5.9 Reports
 
 For reporting, Finance can:
 - Filter Expenses list by date range + status
@@ -580,7 +678,90 @@ auto-escalate it after 1 day of inactivity.
   `InProgress`, then **Resolve** when the fix is done (resolution
   ≥ 10 chars).
 
-### 6.6 Editing / resubmitting
+### 6.6 Petty cash — you're a custodian (Phase 2d)
+
+If Finance designated you as the **custodian** of a petty-cash fund
+(site supervisor, front-desk owner, etc.), the **Petty cash** module
+appears in your sidebar. If you don't see it, you're not on any fund.
+
+#### 6.6.1 Your dashboard cards
+
+- **Petty cash I hold** — sum of `currentBalance` across every fund
+  where you're the custodian.
+- **Funds I hold** — one row per fund with balance vs. threshold and a
+  quick link to the fund detail.
+
+#### 6.6.2 Filing an entry (spend)
+
+You paid for something out of the fund. File it **the same day** so
+the ledger stays honest.
+
+1. Sidebar → **Petty cash** → **Entries** tab → **New entry**.
+2. Fund → pick the fund the money came from.
+3. Type → **Spend**.
+4. Amount, entry date, description (5–500 chars), vendor.
+5. If the fund is **project-linked**: pick the MA (budget line) —
+   dropdown shows approved lines with remaining balance.
+6. **Attach receipt** — PDF or image. Required for spends
+   over IDR 100K; without one you cannot Submit.
+7. **Save Draft** while you gather info, or **Submit** to send it to
+   Finance.
+
+Rules to know:
+- **Hard cap IDR 5M** per Spend entry. Larger items go through the
+  regular Expense workflow, not petty cash.
+- Spends **under IDR 500K** auto-approve on Submit (Finance still
+  reviews the audit trail, but you don't wait).
+- Spends **IDR 500K – 5M** wait for Finance approval.
+
+#### 6.6.3 Posting
+
+Approved doesn't yet touch the balance — **Posting** does. Depending
+on how your Finance team works, either you post yourself (from the
+entry detail → **Post**) or they do. Post is irreversible: reversing
+a mistake means filing an **Adjustment** entry with the opposite
+sign, not deleting.
+
+After Post, the entry gets a `balanceAfter` snapshot and the fund
+balance moves accordingly.
+
+#### 6.6.4 Replenishment (topping up)
+
+When the fund runs low, you'll get an in-app + email
+**PETTY_CASH_REPLENISH_NEEDED** notification (Finance gets one too).
+Ask Finance for cash; when they hand it over, file a
+**Replenishment** entry:
+
+1. **New entry** → Type = **Replenishment**.
+2. Amount = what Finance handed you.
+3. Description = what date/why (e.g. "Weekly top-up from Ekaputri").
+4. Submit → Approve → Post; balance goes back up.
+
+Don't just take cash without an entry — the next reconciliation
+variance will surface it and you'll have to explain.
+
+#### 6.6.5 Reconciliation (monthly count)
+
+Every fund needs a monthly reconciliation. Fund detail →
+**Reconciliations** tab → **New reconciliation**.
+
+1. **Period start / end** — usually the calendar month.
+2. **Physical balance** — count the actual cash in your tin/wallet.
+   The system shows you the ledger balance for the period; enter
+   what's physically there.
+3. **Variance reason** — required whenever physical ≠ ledger by more
+   than IDR 5,000 (tolerance is configurable).
+4. Submit.
+
+Finance reviews and either **approves** (fund's
+`lastReconciledAt` updates; if variance > tolerance an Adjustment
+entry auto-posts to align the ledger) or **rejects** (fix, then
+resubmit).
+
+If you skip a month, the app will nag you daily via
+`PETTY_CASH_RECON_OVERDUE` — and Finance too.
+
+### 6.7 Editing / resubmitting
 
 If your expense **or cash advance** is `Rejected`:
 1. Sidebar → **Expenses** / **Cash advances** → find the row → open
@@ -588,7 +769,7 @@ If your expense **or cash advance** is `Rejected`:
 3. **Edit** the fields that were wrong (or attach a better receipt)
 4. **Resubmit** — the chain starts over
 
-### 6.7 Notifications
+### 6.8 Notifications
 
 The bell (top-right) shows updates on:
 - Your expenses moving through approval / rejection / payment
@@ -596,6 +777,9 @@ The bell (top-right) shows updates on:
 - Milestones on your projects (nice-to-know, not action items)
 - Issues assigned to you, resolved on your reported items, or escalated
   on your projects (Phase 2c)
+- Petty cash: your entries moving through Approve / Reject / Post,
+  and low-balance / overdue-recon reminders when you're a custodian
+  (Phase 2d)
 
 Turn off email delivery per category under **Preferences** (user menu →
 Preferences).

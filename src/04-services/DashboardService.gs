@@ -75,6 +75,12 @@ const DashboardService = (function () {
       issues: (typeof ProjectIssueRepository !== 'undefined')
         ? ProjectIssueRepository.findAll()
         : [],
+      pettyCashFunds: (typeof PettyCashFundRepository !== 'undefined')
+        ? PettyCashFundRepository.findAll()
+        : [],
+      pettyCashEntries: (typeof PettyCashEntryRepository !== 'undefined')
+        ? PettyCashEntryRepository.findAll()
+        : [],
     };
   }
 
@@ -155,6 +161,23 @@ const DashboardService = (function () {
         status: i.status,
       };
     });
+
+    // Phase 2d — Petty Cash surface for Director oversight.
+    const pcFunds = (s.pettyCashFunds || []).filter(function (f) { return !f.isDeleted; });
+    const pcActiveFunds = pcFunds.filter(function (f) { return f.status === PETTY_CASH_FUND_STATUS.ACTIVE; });
+    const pcLowFunds = pcActiveFunds.filter(function (f) {
+      const threshold = Number(f.replenishThreshold) || 0;
+      const balance = Number(f.currentBalance) || 0;
+      return threshold > 0 && balance < threshold;
+    });
+    const pcBalanceTotal = pcActiveFunds.reduce(function (a, f) {
+      return a + (Number(f.currentBalance) || 0);
+    }, 0);
+    view.cards.push(
+      _card('petty_cash_balance', 'Petty cash on hand', pcBalanceTotal, 'payments',
+        pcActiveFunds.length + ' funds · ' + pcLowFunds.length + ' below threshold',
+        '#/petty-cash', 'currency')
+    );
 
     view.charts.expenseByMonth = _expenseByMonth(s.expenses, 6);
     view.charts.projectStatus = _projectStatusBreakdown(s.projects);
@@ -303,6 +326,54 @@ const DashboardService = (function () {
           amount: Number(e.amount) || 0,
           approvedAt: e.approvedAt,
           maCode: e.maCode,
+        };
+      });
+
+    // Phase 2d — Petty Cash Finance surface.
+    const pcFunds = (s.pettyCashFunds || []).filter(function (f) { return !f.isDeleted; });
+    const pcActive = pcFunds.filter(function (f) { return f.status === PETTY_CASH_FUND_STATUS.ACTIVE; });
+    const pcLow = pcActive.filter(function (f) {
+      const threshold = Number(f.replenishThreshold) || 0;
+      const balance = Number(f.currentBalance) || 0;
+      return threshold > 0 && balance < threshold;
+    });
+    const pcEntries = (s.pettyCashEntries || []).filter(function (e) { return !e.isDeleted; });
+    const pcPendingApprove = pcEntries.filter(function (e) {
+      return e.status === PETTY_CASH_ENTRY_STATUS.SUBMITTED;
+    });
+    const pcPendingPost = pcEntries.filter(function (e) {
+      return e.status === PETTY_CASH_ENTRY_STATUS.APPROVED;
+    });
+
+    view.cards.push(
+      _card('petty_cash_inbox', 'Petty cash to action',
+        pcPendingApprove.length + pcPendingPost.length, 'payments',
+        pcPendingApprove.length + ' to approve · ' + pcPendingPost.length + ' to post',
+        '#/petty-cash')
+    );
+    if (pcLow.length) {
+      view.cards.push(
+        _card('petty_cash_low', 'Funds below threshold', pcLow.length, 'warning',
+          pcLow.map(function (f) { return f.name; }).join(' · '), '#/petty-cash')
+      );
+    }
+
+    view.tables.pettyCashFunds = pcActive
+      .sort(function (a, b) {
+        const la = (Number(a.replenishThreshold) || 0) - (Number(a.currentBalance) || 0);
+        const lb = (Number(b.replenishThreshold) || 0) - (Number(b.currentBalance) || 0);
+        return lb - la; // lowest-below-threshold first
+      })
+      .slice(0, 8)
+      .map(function (f) {
+        return {
+          id: f.id,
+          number: f.fundNumber,
+          name: f.name,
+          currentBalance: Number(f.currentBalance) || 0,
+          replenishThreshold: Number(f.replenishThreshold) || 0,
+          isBelowThreshold: (Number(f.replenishThreshold) || 0) > 0 &&
+            (Number(f.currentBalance) || 0) < (Number(f.replenishThreshold) || 0),
         };
       });
   }
@@ -491,6 +562,35 @@ const DashboardService = (function () {
         myAssignedIssues.length + ' assigned to me · ' + myResolvedAwaitingVerify.length + ' awaiting my verify',
         '#/issues'),
     ];
+
+    // Phase 2d — Petty Cash custodian surface (only if the caller holds a fund).
+    const myFunds = (s.pettyCashFunds || []).filter(function (f) {
+      return !f.isDeleted && f.custodianUserId === ctx.userId;
+    });
+    if (myFunds.length) {
+      const myLow = myFunds.filter(function (f) {
+        const threshold = Number(f.replenishThreshold) || 0;
+        return threshold > 0 && (Number(f.currentBalance) || 0) < threshold;
+      });
+      const myBalance = myFunds.reduce(function (a, f) { return a + (Number(f.currentBalance) || 0); }, 0);
+      view.cards.push(
+        _card('my_petty_cash', 'Petty cash I hold', myBalance, 'payments',
+          myFunds.length + ' fund' + (myFunds.length === 1 ? '' : 's') +
+            (myLow.length ? ' · ' + myLow.length + ' below threshold' : ''),
+          '#/petty-cash', 'currency')
+      );
+      view.tables.myPettyCashFunds = myFunds.map(function (f) {
+        return {
+          id: f.id,
+          number: f.fundNumber,
+          name: f.name,
+          currentBalance: Number(f.currentBalance) || 0,
+          replenishThreshold: Number(f.replenishThreshold) || 0,
+          isBelowThreshold: (Number(f.replenishThreshold) || 0) > 0 &&
+            (Number(f.currentBalance) || 0) < (Number(f.replenishThreshold) || 0),
+        };
+      });
+    }
 
     view.tables.myAssignments = myAssignments.slice(0, 8).map(function (a) {
       const p = _findById(s.projects, a.projectId);

@@ -1,0 +1,121 @@
+<!--
+  Petty cash fund detail view (Phase 2d).
+
+  Shows the full ledger for a single fund with three tabs:
+    · Ledger — running balance timeline with every Posted movement
+    · Entries — all entries (Draft → Posted) with action buttons
+    · Reconciliations — audit trail of monthly counts
+
+  Actions available depend on caller role + fund status:
+    Custodian → new entry, submit entry, reconcile
+    Finance   → approve/reject entry, post entry, approve reconciliation,
+                suspend/resume/close fund
+-->
+<div id="erp-pc-fund-detail-view">
+  <div class="d-flex align-items-center gap-3 mb-3">
+    <a href="#/petty-cash" class="btn btn-link p-0">
+      <span class="material-icons align-middle">arrow_back</span>
+    </a>
+    <div>
+      <h4 class="mb-0" id="erp-pc-fund-name">…</h4>
+      <div class="small text-muted" id="erp-pc-fund-subtitle">Loading…</div>
+    </div>
+    <div class="ms-auto d-flex gap-2">
+      <button class="btn btn-outline-secondary btn-sm" id="erp-pc-fund-recon-btn">
+        <span class="material-icons align-middle me-1" style="font-size:16px;">fact_check</span>
+        Reconcile
+      </button>
+      <button class="btn btn-outline-warning btn-sm" id="erp-pc-fund-suspend-btn">Suspend</button>
+      <button class="btn btn-outline-success btn-sm" id="erp-pc-fund-resume-btn" style="display:none;">Resume</button>
+      <button class="btn btn-outline-danger btn-sm" id="erp-pc-fund-close-btn">Close fund</button>
+    </div>
+  </div>
+
+  <div class="row g-3 mb-3">
+    <div class="col-md-3">
+      <div class="card">
+        <div class="card-body">
+          <div class="small text-muted">Current balance</div>
+          <h3 class="mb-0" id="erp-pc-fund-balance">—</h3>
+        </div>
+      </div>
+    </div>
+    <div class="col-md-3">
+      <div class="card">
+        <div class="card-body">
+          <div class="small text-muted">Opening balance</div>
+          <h5 class="mb-0" id="erp-pc-fund-opening">—</h5>
+        </div>
+      </div>
+    </div>
+    <div class="col-md-3">
+      <div class="card">
+        <div class="card-body">
+          <div class="small text-muted">Replenishment threshold</div>
+          <h5 class="mb-0" id="erp-pc-fund-threshold">—</h5>
+        </div>
+      </div>
+    </div>
+    <div class="col-md-3">
+      <div class="card">
+        <div class="card-body">
+          <div class="small text-muted">Custodian</div>
+          <h5 class="mb-0" id="erp-pc-fund-custodian">—</h5>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <ul class="nav nav-tabs mb-3" role="tablist">
+    <li class="nav-item"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#erp-pc-fund-tab-entries" type="button">Entries</button></li>
+    <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#erp-pc-fund-tab-recons" type="button">Reconciliations</button></li>
+  </ul>
+  <div class="tab-content">
+    <div class="tab-pane fade show active" id="erp-pc-fund-tab-entries">
+      <div class="card">
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+              <tr>
+                <th style="width:130px;">Number</th>
+                <th style="width:110px;">Date</th>
+                <th style="width:110px;">Type</th>
+                <th>Description</th>
+                <th style="width:140px;" class="text-end">Amount</th>
+                <th style="width:140px;" class="text-end">Balance after</th>
+                <th style="width:100px;">Status</th>
+                <th style="width:180px;" class="text-end">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="erp-pc-fund-entry-rows">
+              <tr><td colspan="8" class="text-center text-muted py-4">Loading…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <div class="tab-pane fade" id="erp-pc-fund-tab-recons">
+      <div class="card">
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+              <tr>
+                <th style="width:130px;">Number</th>
+                <th style="width:220px;">Period</th>
+                <th style="width:140px;" class="text-end">Ledger</th>
+                <th style="width:140px;" class="text-end">Physical</th>
+                <th style="width:140px;" class="text-end">Variance</th>
+                <th style="width:130px;">Status</th>
+                <th style="width:200px;">Reason / notes</th>
+                <th style="width:120px;" class="text-end">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="erp-pc-fund-recon-rows">
+              <tr><td colspan="8" class="text-center text-muted py-4">—</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

@@ -66,6 +66,10 @@ erp-system/
 │   │   ├── CashAdvanceAttachmentRepository.gs
 │   │   ├── ProjectIssueRepository.gs
 │   │   ├── IssueAttachmentRepository.gs
+│   │   ├── PettyCashFundRepository.gs
+│   │   ├── PettyCashEntryRepository.gs
+│   │   ├── PettyCashAttachmentRepository.gs
+│   │   ├── PettyCashReconciliationRepository.gs
 │   │   ├── NotificationRepository.gs
 │   │   ├── AuditLogRepository.gs
 │   │   └── SettingRepository.gs
@@ -81,6 +85,7 @@ erp-system/
 │   │   ├── ExpenseService.gs
 │   │   ├── CashAdvanceService.gs
 │   │   ├── ProjectIssueService.gs
+│   │   ├── PettyCashService.gs
 │   │   ├── ApprovalService.gs
 │   │   ├── NotificationService.gs
 │   │   ├── EmailService.gs
@@ -96,7 +101,8 @@ erp-system/
 │   │   ├── BudgetValidator.gs
 │   │   ├── ExpenseValidator.gs
 │   │   ├── CashAdvanceValidator.gs
-│   │   └── IssueValidator.gs
+│   │   ├── IssueValidator.gs
+│   │   └── PettyCashValidator.gs
 │   │
 │   ├── 06-controllers/
 │   │   ├── AuthController.gs
@@ -108,6 +114,7 @@ erp-system/
 │   │   ├── ExpenseController.gs
 │   │   ├── CashAdvanceController.gs
 │   │   ├── IssueController.gs
+│   │   ├── PettyCashController.gs
 │   │   ├── DashboardController.gs
 │   │   └── NotificationController.gs
 │   │
@@ -163,6 +170,10 @@ erp-system/
 │       │   │   ├── CashAdvance.html
 │       │   │   ├── CashAdvanceDetail.html
 │       │   │   └── CashAdvance.js.html
+│       │   ├── pettyCash/
+│       │   │   ├── PettyCash.html
+│       │   │   ├── PettyCashFundDetail.html
+│       │   │   └── PettyCash.js.html
 │       │   └── settings/
 │       │       ├── UserManagement.html
 │       │       └── SystemConfig.html
@@ -338,6 +349,31 @@ Semua controller return:
 | `issue.attach` | `{issueId, filename, mimeType, dataBase64}` |
 | `issue.removeAttachment` | `{id}` |
 | `issue.delete` | `{id}` (Open + unassigned only) |
+
+**Petty Cash (Phase 2d)**
+| Action | Payload |
+|---|---|
+| `pettyCash.listFunds` | `{status?, custodianId?, projectId?, mine?}` |
+| `pettyCash.getFund` | `{id}` — fund + latest recon + entry count |
+| `pettyCash.openFund` | `{name, custodianUserId, projectId?, openingBalance, replenishThreshold?, notes?}` (Finance) |
+| `pettyCash.updateFund` | `{id, name?, replenishThreshold?, notes?}` |
+| `pettyCash.suspendFund` | `{id, reason}` (Finance) |
+| `pettyCash.resumeFund` | `{id}` (Finance) |
+| `pettyCash.closeFund` | `{id, reason}` (Finance; requires balance === 0) |
+| `pettyCash.listEntries` | `{fundId?, status?, type?, mine?, dateFrom?, dateTo?}` |
+| `pettyCash.getEntry` | `{id}` — entry + attachments |
+| `pettyCash.upsertEntry` | `{id?, fundId, type, amount, entryDate, description, vendor?, projectId?, budgetDetailId?, categoryId?, notes?}` (Draft only) |
+| `pettyCash.submitEntry` | `{id}` — auto-approves under threshold |
+| `pettyCash.approveEntry` | `{id, comment?}` (Finance) |
+| `pettyCash.rejectEntry` | `{id, rejectReason}` (Finance) |
+| `pettyCash.postEntry` | `{id}` (Finance / custodian; moves fund balance atomically) |
+| `pettyCash.deleteEntry` | `{id}` (Draft or Rejected only) |
+| `pettyCash.attach` | `{entryId, filename, mimeType, dataBase64}` |
+| `pettyCash.removeAttachment` | `{id}` |
+| `pettyCash.listRecons` | `{fundId}` |
+| `pettyCash.upsertReconciliation` | `{id?, fundId, periodStart, periodEnd, physicalBalance, varianceReason?}` |
+| `pettyCash.submitReconciliation` | `{id}` |
+| `pettyCash.approveReconciliation` | `{id, comment?}` (Finance; auto-generates Adjustment if variance ≠ 0) |
 
 **Dashboard**
 | Action | Payload |
