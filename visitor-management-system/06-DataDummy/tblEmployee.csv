@@ -1,0 +1,11 @@
+vms_employeeid,vms_name,vms_email,vms_department,vms_position,vms_phoneext,vms_active
+11111111-0001-4000-8000-000000000001,Andi Prasetyo,andi.prasetyo@company.com,IT,IT Manager,1001,Yes
+11111111-0001-4000-8000-000000000002,Budi Santoso,budi.santoso@company.com,IT,System Analyst,1002,Yes
+11111111-0001-4000-8000-000000000003,Citra Ayu Lestari,citra.lestari@company.com,IT,Software Engineer,1003,Yes
+11111111-0001-4000-8000-000000000004,Dewi Kusuma,dewi.kusuma@company.com,HR,HR Manager,2001,Yes
+11111111-0001-4000-8000-000000000005,Eko Wibowo,eko.wibowo@company.com,HR,HR Generalist,2002,Yes
+11111111-0001-4000-8000-000000000006,Fitri Handayani,fitri.handayani@company.com,HR,Recruitment Officer,2003,Yes
+11111111-0001-4000-8000-000000000007,Gilang Ramadhan,gilang.ramadhan@company.com,Finance,Finance Manager,3001,Yes
+11111111-0001-4000-8000-000000000008,Hana Puspita,hana.puspita@company.com,Finance,Accounting Staff,3002,Yes
+11111111-0001-4000-8000-000000000009,Irfan Maulana,irfan.maulana@company.com,Finance,Tax Officer,3003,Yes
+11111111-0001-4000-8000-000000000010,Joko Widodo,joko.widodo@company.com,IT,Helpdesk,1004,Yes

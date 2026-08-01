@@ -1,0 +1,206 @@
+{
+  "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.16/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.16",
+  "version": "1.0.0",
+  "id": "63911d8e-1a39-4f0b-9a6e-5a766493b479",
+  "packageName": "com.contohperusahaan.visitormgmt",
+  "developer": {
+    "name": "PT Contoh Perusahaan",
+    "websiteUrl": "https://company.com",
+    "privacyUrl": "https://company.com/privacy",
+    "termsOfUseUrl": "https://company.com/terms",
+    "mpnId": ""
+  },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "name": {
+    "short": "Visitor MGMT",
+    "full": "Visitor Management System"
+  },
+  "description": {
+    "short": "Kelola kunjungan tamu perusahaan secara digital.",
+    "full": "Visitor Management System adalah aplikasi Microsoft Teams untuk mengelola pra-registrasi, Check-In, Check-Out, notifikasi host, serta pelaporan kunjungan tamu di PT Contoh Perusahaan. Terintegrasi dengan Power Apps, Dataverse, dan Power Automate."
+  },
+  "accentColor": "#005A9E",
+  "configurableTabs": [
+    {
+      "configurationUrl": "https://apps.powerapps.com/play/e/default-<TENANT_ID>/a/<APP_ID>?tenantId=<TENANT_ID>&source=teamstab&screen=scnDashboard",
+      "canUpdateConfiguration": true,
+      "scopes": [
+        "team",
+        "groupChat"
+      ],
+      "context": [
+        "channelTab",
+        "privateChatTab",
+        "meetingChatTab",
+        "meetingDetailsTab"
+      ]
+    }
+  ],
+  "staticTabs": [
+    {
+      "entityId": "vms.dashboard",
+      "name": "Dasbor",
+      "contentUrl": "https://apps.powerapps.com/play/e/default-<TENANT_ID>/a/<APP_ID>?tenantId=<TENANT_ID>&source=teamstab&screen=scnDashboard",
+      "websiteUrl": "https://apps.powerapps.com/play/e/default-<TENANT_ID>/a/<APP_ID>?tenantId=<TENANT_ID>&screen=scnDashboard",
+      "scopes": [
+        "personal"
+      ]
+    },
+    {
+      "entityId": "vms.checkin",
+      "name": "Check In",
+      "contentUrl": "https://apps.powerapps.com/play/e/default-<TENANT_ID>/a/<APP_ID>?tenantId=<TENANT_ID>&source=teamstab&screen=scnCheckIn",
+      "websiteUrl": "https://apps.powerapps.com/play/e/default-<TENANT_ID>/a/<APP_ID>?tenantId=<TENANT_ID>&screen=scnCheckIn",
+      "scopes": [
+        "personal"
+      ]
+    },
+    {
+      "entityId": "vms.checkout",
+      "name": "Check Out",
+      "contentUrl": "https://apps.powerapps.com/play/e/default-<TENANT_ID>/a/<APP_ID>?tenantId=<TENANT_ID>&source=teamstab&screen=scnCheckOut",
+      "websiteUrl": "https://apps.powerapps.com/play/e/default-<TENANT_ID>/a/<APP_ID>?tenantId=<TENANT_ID>&screen=scnCheckOut",
+      "scopes": [
+        "personal"
+      ]
+    },
+    {
+      "entityId": "vms.admin",
+      "name": "Admin",
+      "contentUrl": "https://apps.powerapps.com/play/e/default-<TENANT_ID>/a/<APP_ID>?tenantId=<TENANT_ID>&source=teamstab&screen=scnAdmin",
+      "websiteUrl": "https://apps.powerapps.com/play/e/default-<TENANT_ID>/a/<APP_ID>?tenantId=<TENANT_ID>&screen=scnAdmin",
+      "scopes": [
+        "personal"
+      ]
+    }
+  ],
+  "personalApp": {
+    "name": "Check In",
+    "entityId": "vms.checkin.personal",
+    "contentUrl": "https://apps.powerapps.com/play/e/default-<TENANT_ID>/a/<APP_ID>?tenantId=<TENANT_ID>&source=teamstab&screen=scnCheckIn",
+    "scopes": [
+      "personal"
+    ]
+  },
+  "bots": [
+    {
+      "botId": "9da52781-9d5c-4437-95fe-bf1b3ae95480",
+      "scopes": [
+        "personal",
+        "team",
+        "groupChat"
+      ],
+      "supportsFiles": false,
+      "isNotificationOnly": false,
+      "supportsCalling": false,
+      "supportsVideo": false,
+      "commandLists": [
+        {
+          "scopes": [
+            "personal",
+            "team",
+            "groupChat"
+          ],
+          "commands": [
+            {
+              "title": "checkin",
+              "description": "Mulai proses Check-In visitor baru. Contoh: /checkin"
+            },
+            {
+              "title": "checkout",
+              "description": "Check-Out visitor via scan QR / Visit ID. Contoh: /checkout VST-00023"
+            },
+            {
+              "title": "report",
+              "description": "Kirim laporan visitor hari ini. Contoh: /report today"
+            },
+            {
+              "title": "help",
+              "description": "Tampilkan bantuan perintah bot."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "composeExtensions": [
+    {
+      "botId": "9da52781-9d5c-4437-95fe-bf1b3ae95480",
+      "canUpdateConfiguration": false,
+      "commands": [
+        {
+          "id": "searchVisitor",
+          "type": "query",
+          "title": "Cari Visitor",
+          "description": "Cari visitor berdasarkan nama atau nomor telepon.",
+          "initialRun": false,
+          "context": [
+            "commandBox",
+            "compose"
+          ],
+          "parameters": [
+            {
+              "name": "keyword",
+              "title": "Kata kunci",
+              "description": "Nama atau telepon visitor",
+              "inputType": "text"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "permissions": [
+    "identity",
+    "messageTeamMembers"
+  ],
+  "devicePermissions": [
+    "camera",
+    "media",
+    "notifications"
+  ],
+  "validDomains": [
+    "apps.powerapps.com",
+    "make.powerapps.com",
+    "*.powerapps.com",
+    "api.qrserver.com",
+    "*.crm5.dynamics.com",
+    "*.dynamics.com",
+    "*.sharepoint.com",
+    "company.com"
+  ],
+  "webApplicationInfo": {
+    "id": "63911d8e-1a39-4f0b-9a6e-5a766493b479",
+    "resource": "api://apps.powerapps.com/63911d8e-1a39-4f0b-9a6e-5a766493b479"
+  },
+  "showLoadingIndicator": true,
+  "isFullScreen": false,
+  "defaultInstallScope": "team",
+  "defaultGroupCapability": {
+    "team": "tab",
+    "groupchat": "bot",
+    "meetings": "tab"
+  },
+  "supportedChannelTypes": [
+    "sharedChannels",
+    "privateChannels"
+  ],
+  "authorization": {
+    "permissions": {
+      "resourceSpecific": [
+        {
+          "name": "TeamSettings.Read.Group",
+          "type": "Application"
+        },
+        {
+          "name": "ChannelMessage.Send.Group",
+          "type": "Application"
+        }
+      ]
+    }
+  }
+}
