@@ -331,6 +331,8 @@ Semua transition ilegal → `INVALID_STATE_TRANSITION` error.
 | import.expense | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
 | import.pettyCash | ✓ | ✗ | ✓ | ✗ | ✓ | ✗ |
 | import.history.read | ✓ | ✓ all | ✓ all | ✓ all | ✓ all | ✓ own |
+| calendar.read | ✓ | ✓ all | ✓ all | ✓ own | ✓ all | ✓ own |
+| calendar.sync | ✓ | ✗ | ✗ | ✓ own | ✓ all | ✗ |
 | auditLog.read | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
 | dashboard.* | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ own |
 
@@ -365,6 +367,15 @@ Scope:
   - **Service-path preservation** — every row invokes the target service's own `create` / `upsert` (`EmployeeService.create`, `ClientService.create`, `ProjectService.create`, `BudgetService.upsert`, `ExpenseService.upsert`, `PettyCashService.upsertEntry`). Every server-side rule (`PermissionService.require`, validators, referential integrity, state-machine constraints, audit logging, notifications) still fires **per row**. The importer cannot bypass validation by writing directly to the repo.
   - **Formula-injection safety** — `Utilities.parseCsv` returns cell values as raw strings; there is no `Range.setFormula` call anywhere in the import pipeline, so a cell starting with `=`, `+`, `-`, or `@` cannot become an executable formula on any sheet.
   - **Audit** — every `import.run` writes `AUDIT_ACTION.CREATE` on start and `AUDIT_ACTION.UPDATE` on completion with `{ status, okRows, errorRows, elapsedMs }`.
+- **Google Calendar sync (Phase 2i)**: the ERP writes to a single org-level secondary calendar. `CalendarService` enforces:
+  - **Server-authoritative** — every push is a server-side call to `CalendarApp` under the deployer's identity. Users never obtain a direct handle to the calendar object.
+  - **Attendee whitelist** — attendee emails resolve deterministically from `Project.managerId` (via `EmployeeRepository`) and every active `PROJECT_MANAGER` / `OPERATION_MANAGER` `Assignment`. Non-manager employees never receive invites, even if listed as project team members, unless they are also PM/OM elsewhere. Emails are deduped and validated against `REGEX.EMAIL`.
+  - **Per-event attendee cap** — `Config.CALENDAR.MAX_ATTENDEES` (default 25) hard-caps the invitation list so a project with hundreds of assignees never trips Google's per-event limits.
+  - **Per-project opt-out** — `Projects.syncCalendar = false` skips a project entirely (and cascade-deletes every milestone event). Set on confidential engagements or personal reference projects.
+  - **Feature flag runtime override** — `ScriptProperties.CALENDAR_SYNC_ENABLED = "false"` silences sync organisation-wide without a redeploy.
+  - **Best-effort semantics** — sync errors NEVER fail the parent write. Failures land as `Failed` map rows with the SDK error truncated to 500 chars; the nightly `CalendarService.runDailySync` sweep retries them.
+  - **One-way drift resolution** — manual edits on the Google side are NOT re-imported. The nightly sweep re-applies ERP state, so the calendar cannot leak information that ERP hasn't been asked to share.
+  - **Content sanitisation** — event `title`, `description`, and `location` come from ERP fields that have already been validated by `ProjectValidator` / `MilestoneValidator`; `attendees` are email-regex-checked; no user-supplied HTML reaches the calendar (Google Calendar strips HTML in event bodies anyway).
 
 ### 10.4 Sensitive Data Handling
 
@@ -403,6 +414,10 @@ Wajib log setiap kejadian:
 | Report export | report | `entityId` = report type, `newValue` = `{ type, format, params, rowCount, fileId, fileUrl, filename }` |
 | Saved filter create/update/delete/setDefault | savedFilter | `entityId` = filter id; `newValue` includes the resource + full DSL — useful for auditing which crafted queries a user pinned |
 | Bulk import start / complete | import | `entityId` = job id; start writes `{ resource, totalRows, status: Running }`; completion writes `{ status, okRows, errorRows, elapsedMs }` |
+| Calendar event create / update / delete | calendar | `entityId` = ERP resource id (project/milestone); `newValue = { op: 'create'\|'update'\|'delete', eventId }` |
+| Calendar manual resync | calendar | `entityId` = project id; `newValue = { projectStatus, milestoneCount, errorCount }` |
+| Calendar sweep completion | calendar | `entityId` = `daily.sweep`; `newValue = { checked, synced, failed, skipped }` |
+| Calendar feature toggle | calendar | `entityId` = `feature.calendar_sync`; `newValue = { enabled }` |
 | User role change | user | |
 | Setting change | setting | |
 

@@ -347,6 +347,53 @@ const Config = Object.freeze({
     RETENTION_DAYS: 30,
   },
 
+  /**
+   * Google Calendar sync (Phase 2i).
+   *
+   * The ERP maintains a **single org-level secondary calendar** owned by
+   * the deployer account. `CALENDAR_ID` is auto-populated on first
+   * `runInstall()` (or from a manual "Sync now" click) via
+   * `CalendarService.bootstrap()` — the id is written back to
+   * ScriptProperties (`CALENDAR_ID`) so subsequent boots pick it up
+   * without recreating the calendar. Leave the constant blank; runtime
+   * reads the property first.
+   *
+   * Sync is **server-authoritative & one-way**: the ERP writes events
+   * to the calendar and reconciles on the nightly sweep. Manual edits
+   * users make on the Google Calendar side are overwritten on the next
+   * reconciliation for the fields the ERP owns (title, start/end,
+   * description, attendees). Users can still add their own reminders
+   * on their personal-calendar copy of the invite — those live on the
+   * attendee's calendar and are unaffected.
+   *
+   * `SYNC_PROJECTS` / `SYNC_MILESTONES` are per-type kill switches on
+   * top of `Config.FEATURES.CALENDAR_SYNC`.
+   *
+   * `SEND_INVITES` toggles whether attendees receive Google's email
+   * invitation on event create. If the org already lives inside the
+   * calendar (shared with everyone), invitations are noisy — turn off.
+   *
+   * `REMINDER_MINUTES` — popup reminder offsets applied to every event
+   * the ERP creates. Empty array → no popup reminders.
+   *
+   * `MAX_ATTENDEES` — soft cap so a project with hundreds of assignees
+   * doesn't blow past Google's per-event limits.
+   *
+   * `SWEEP_BATCH_SIZE` — the nightly reconciliation walks pending +
+   * failed map rows in batches to stay inside the trigger's execution
+   * budget.
+   */
+  CALENDAR: {
+    CALENDAR_NAME: 'ERP — Projects & Milestones',
+    CALENDAR_ID: '', // resolved at runtime from ScriptProperties.CALENDAR_ID
+    SYNC_PROJECTS: true,
+    SYNC_MILESTONES: true,
+    SEND_INVITES: false,
+    REMINDER_MINUTES: [60, 1440], // 1 hour and 1 day before, in popup form
+    MAX_ATTENDEES: 25,
+    SWEEP_BATCH_SIZE: 100,
+  },
+
   /** Audit log retention (days). Set to 0 for indefinite. */
   AUDIT_LOG_RETENTION_DAYS: 0,
 
@@ -375,6 +422,7 @@ const Config = Object.freeze({
     REPORT_EXPORT: true, // Phase 2f
     ADVANCED_FILTER: true, // Phase 2g
     BULK_IMPORT: true, // Phase 2h
+    CALENDAR_SYNC: true, // Phase 2i
     DARK_MODE: false, // Phase 2
   },
 

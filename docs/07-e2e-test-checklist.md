@@ -749,6 +749,104 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 | 7H.7.8 | Craft an RPC to `import.run` while `Config.FEATURES.BULK_IMPORT = false` | The RPC surface stays live (deliberately) — the sidebar hides it but a crafted RPC still executes; a future release may hard-gate this |
 | 7H.7.9 | Every import writes `AuditLogs` rows on start (`CREATE`) and completion (`UPDATE`) | Confirmed |
 
+## 7I. Google Calendar sync (Phase 2i)
+
+### 7I.1 Sidebar + first-boot bootstrap
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7I.1.1 | Fresh install → `runInstall()` → open sidebar as Admin | "Calendar sync" entry visible between "Bulk import" and "Settings" |
+| 7I.1.2 | First open of `#/calendar` | Status page loads; if no calendar exists yet, "Open calendar" is hidden until the first sync completes |
+| 7I.1.3 | Create a project via wizard with `syncCalendar=on` | Google Calendar auto-created; `ScriptProperties.CALENDAR_ID` populated; event appears on the org calendar |
+| 7I.1.4 | Existing workspace → `migrateAll()` | `CalendarSyncMap` sheet created; `syncCalendar` column appended to `Projects`; no data loss |
+| 7I.1.5 | `Config.FEATURES.CALENDAR_SYNC = false` | Sidebar entry hidden; project mutations skip sync entirely |
+| 7I.1.6 | `ScriptProperties.CALENDAR_SYNC_ENABLED = "false"` | Sidebar entry visible but page shows "Calendar sync is currently disabled"; sync hooks skip |
+
+### 7I.2 Project + milestone sync
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7I.2.1 | Create a project with startDate 2026-08-01, endDate 2026-08-15 | All-day event created on calendar, title `[PRJ-XXXX-####] Project Name`, spans 8/1–8/15 (inclusive) |
+| 7I.2.2 | Add a milestone with dueDate 2026-08-10 | Milestone event created on 2026-08-10; title `Milestone · PRJ-#### · Milestone Name` |
+| 7I.2.3 | Update project name | Event title changes on next `project.update`; `CalendarSyncMap` row `lastSyncedAt` refreshed |
+| 7I.2.4 | Update project startDate / endDate | Event range updated; `CalendarSyncMap` snapshot of `startDate`/`endDate` matches |
+| 7I.2.5 | Change project status to `Cancelled` | Event stays but description reflects status; row remains `Synced` |
+| 7I.2.6 | Soft-delete a project | Project event AND every milestone event on that project are removed from the calendar; map rows switch to `Skipped` |
+| 7I.2.7 | Restore the project | Events re-created; map rows switch back to `Synced` |
+| 7I.2.8 | Complete a milestone | Event description reflects `Status: Completed`; date unchanged |
+| 7I.2.9 | Delete a milestone | Event removed from calendar; map row status = `Skipped` |
+| 7I.2.10 | Update a milestone dueDate | Event date shifts to the new date |
+
+### 7I.3 Per-project opt-out
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7I.3.1 | Create a project with `syncCalendar` toggle off | No events created on the calendar; no `CalendarSyncMap` row is written |
+| 7I.3.2 | Toggle an existing synced project's `syncCalendar` to false → save | Existing project event AND every milestone event are removed; map rows switch to `Skipped` |
+| 7I.3.3 | Toggle it back on → save | Events re-created; map rows switch back to `Synced` |
+| 7I.3.4 | Confidential project stays opted-out through milestone create/update | No events pushed |
+
+### 7I.4 Attendees + reminders
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7I.4.1 | Project with a `managerId` + 2 active `PROJECT_MANAGER` assignments | 3 attendees on event (deduped by email) |
+| 7I.4.2 | Add an `OPERATION_MANAGER` assignment | On next sync, OM's email added to attendees |
+| 7I.4.3 | Cancel an assignment (status ≠ Active) | On next sync, that email removed from attendees |
+| 7I.4.4 | Employee with role EMPLOYEE assigned to the project | NOT added — only PM/OM roles become attendees |
+| 7I.4.5 | Project with > `Config.CALENDAR.MAX_ATTENDEES` PM/OM | Attendee list capped at the config value |
+| 7I.4.6 | Employee with missing email | Silently skipped (not added, not errored) |
+| 7I.4.7 | Employee with malformed email | Silently skipped |
+| 7I.4.8 | `Config.CALENDAR.REMINDER_MINUTES = [60, 1440]` (default) | Event has 2 popup reminders (1h, 1d) |
+| 7I.4.9 | Change `REMINDER_MINUTES` to `[]` | Next sync clears all popup reminders |
+| 7I.4.10 | `Config.CALENDAR.SEND_INVITES = true` | On first insert, Google sends invitation email to attendees |
+
+### 7I.5 Best-effort semantics
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7I.5.1 | Revoke calendar OAuth → attempt project.create | Project write succeeds; `CalendarSyncMap` row written with `status=Failed` + `errorMessage`; audit log warns |
+| 7I.5.2 | Delete the calendar out-of-band → `project.update` | Sync fails silently; next `bootstrap` call re-creates calendar; sweep re-pushes events |
+| 7I.5.3 | `CalendarService` throws unexpectedly | Parent write NOT rolled back; failure logged; row transitions to `Failed` |
+| 7I.5.4 | Manual edit event title on Google side → run reconciliation | Title reverts to ERP-owned value; server-authoritative confirmed |
+| 7I.5.5 | Manual edit event date on Google side → run reconciliation | Date reverts to ERP-owned value |
+| 7I.5.6 | Attendee's personal reminder on their calendar copy | Preserved on their side — ERP only owns the org-calendar-side reminders |
+
+### 7I.6 Nightly reconciliation
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7I.6.1 | Manually invoke `runDailyReminders()` | `summary.calendar = { checked, synced, failed, skipped, errors }` present |
+| 7I.6.2 | `Config.CALENDAR.SWEEP_BATCH_SIZE = 5` → 20 Pending rows | Sweep processes 5 per invocation, least-retried first |
+| 7I.6.3 | Row with high `retryCount` still failing | Stays in queue; row's `retryCount` bumped again; `errorMessage` refreshed |
+| 7I.6.4 | Row corresponding to a soft-deleted project | Sweep sees `isDeleted`, deletes the event, marks map row `Skipped` |
+| 7I.6.5 | Feature disabled runtime → sweep runs | Returns `{ ok: false, reason: 'disabled' }`; no calendar calls made |
+| 7I.6.6 | Trigger admin: `installNotificationTriggers()` (calendar rides the same nightly trigger) | Calendar sweep fires nightly along with the reminder sweeps |
+
+### 7I.7 UI: status page
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7I.7.1 | Open `#/calendar` as Admin | 4 stat cards (Synced / Pending / Failed / Skipped); "Open calendar" link visible; "Run reconciliation" enabled |
+| 7I.7.2 | Filter by status = Failed | Table shows only Failed rows; error preview visible under subject |
+| 7I.7.3 | Click "Sync" on a project row | Toast "Resynced: 1 project + N milestone(s)"; stats + table refresh |
+| 7I.7.4 | Click "Run reconciliation" | Toast summary; stats + table refresh |
+| 7I.7.5 | Open `#/calendar` as PM (own scope) | Only rows for projects they're assigned to OR manage; no "Sync" button for other projects |
+| 7I.7.6 | Open `#/calendar` as Employee (own scope) | Only rows for projects they're assigned to; no `sync` action; "Run reconciliation" disabled |
+| 7I.7.7 | Refresh button reloads status + list | Confirmed |
+
+### 7I.8 Server enforcement + edge cases
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7I.8.1 | Craft RPC to `calendar.resyncProject` for a project the caller can't touch | PERMISSION_DENIED |
+| 7I.8.2 | Craft RPC to `calendar.setEnabled` as Employee | PERMISSION_DENIED (needs `calendar.sync` scope `all`) |
+| 7I.8.3 | Craft RPC to `calendar.runDailySync` as Employee | PERMISSION_DENIED |
+| 7I.8.4 | Craft RPC to `calendar.list` as any authenticated user | Returns only rows the caller's scope allows |
+| 7I.8.5 | Project with `syncCalendar='false'` (string) | Treated as opt-out (case-insensitive comparison) |
+| 7I.8.6 | Empty `Projects.syncCalendar` cell on a legacy row | Treated as opt-IN (default true) |
+| 7I.8.7 | Every sync writes `AuditLogs` row with `module=calendar` | Confirmed |
+
 ---
 
 ## 8. Approval Inbox

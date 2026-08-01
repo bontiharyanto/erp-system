@@ -146,6 +146,7 @@ Composite unique: (roleId, resource, action, scope).
 | driveFolderId | string | |
 | description | text | |
 | notes | text | |
+| syncCalendar | boolean | Phase 2i — per-project Google Calendar sync opt-out. Empty/`true` means the project + all its milestones are pushed to the org calendar; `false` opts them out entirely (map rows become `Skipped` and events are deleted). |
 | audit fields | | |
 
 #### 3.4.9 `ProjectMilestones`
@@ -595,6 +596,44 @@ One row per bulk-import invocation (`import.run` or `import.dryRun`). Rows are n
 Retention: errors CSVs in Drive are trashed after `Config.IMPORT.RETENTION_DAYS` (default 30) by the nightly backup sweep; `ImportJobs` rows themselves are never trashed automatically (admins can soft-delete via the repo if needed).
 
 **Per-file caps**: `Config.IMPORT.MAX_ROWS_PER_FILE` (default 500) rejects oversized uploads before applying; `Config.IMPORT.MAX_FILE_SIZE_BYTES` (default 5 MB) rejects them at the RPC boundary.
+
+#### 3.4.17h `CalendarSyncMap` (Phase 2i)
+
+Link table between ERP records and the Google Calendar events pushed to represent them. One row per `(resourceType, resourceId)`. Never touched by end users — `CalendarService` is the sole author. Rows accrete over time and are kept as `Skipped` markers when a per-project `syncCalendar` toggle is turned off, so we retain a complete audit trail of the sync lifecycle.
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `CSM_*` |
+| resourceType | enum | `project` \| `milestone` |
+| resourceId | string | FK → Projects.id or ProjectMilestones.id |
+| projectId | string | FK → Projects.id (denormalised for milestone rows so RBAC/scope queries can filter without a join) |
+| calendarId | string | Snapshot of the Google Calendar id at last push; empty until first successful push |
+| eventId | string | Google Calendar event id; empty when the initial insert failed |
+| eventUrl | string | Deep link (`https://calendar.google.com/calendar/u/0/r/eventedit/...`) |
+| title | string | Snapshot of the last-pushed event title |
+| startDate | string | ISO date (yyyy-mm-dd) |
+| endDate | string | ISO date; equals `startDate` for milestones |
+| lastEtag | string | Google `getLastUpdated().getTime()` at last push — used to short-circuit no-op updates |
+| lastSyncedAt | datetime | ISO timestamp of the last successful or failed push |
+| status | enum | `Pending` \| `Synced` \| `Failed` \| `Skipped` |
+| errorMessage | text | Last SDK error (truncated to 500 chars); cleared on success |
+| retryCount | number | Incremented on every failure; reset to 0 on success. Nightly sweep sorts by this ascending. |
+| audit fields | | createdAt / createdBy / updatedAt / updatedBy / isDeleted |
+
+**Invariants** (enforced by `CalendarService`):
+- `resourceType` + `resourceId` is unique across non-deleted rows. `CalendarSyncMapRepository.findByResource(type, id)` returns at most one row.
+- `Synced` rows have a non-empty `eventId`. Rows without an `eventId` are always either `Pending` (never attempted) or `Failed` (attempted, insert threw).
+- `Skipped` rows have their `eventId` cleared — the calendar event was deleted but the map row is preserved so future re-enable can re-push.
+- Server-authoritative: manual edits to the calendar event on the Google side are NOT reflected here. The nightly sweep re-applies ERP state on the next run.
+- `retryCount` is best-effort — the sweep processes least-retried rows first but there is no hard cap that quarantines a row after N failures. Operators can inspect the `Calendar sync` page's Failed column to spot rows that need attention.
+
+Retention: never — map rows are cheap and form the audit trail.
+
+**Related Config**: `Config.CALENDAR.CALENDAR_NAME` (label used the first time we bootstrap the calendar), `Config.CALENDAR.CALENDAR_ID` (compile-time constant; falls back to `ScriptProperties.CALENDAR_ID` populated on first bootstrap), `SYNC_PROJECTS` / `SYNC_MILESTONES` (per-type kill switches), `SEND_INVITES` (whether Google emails attendees on event create), `REMINDER_MINUTES` (popup reminder offsets applied to every ERP-created event), `MAX_ATTENDEES` (25), `SWEEP_BATCH_SIZE` (100).
+
+**Runtime override**: `ScriptProperties.CALENDAR_SYNC_ENABLED` (`true`/`false`) overrides `Config.FEATURES.CALENDAR_SYNC` — lets Admins silence sync without a redeploy.
+
+**Related column on `Projects`**: `syncCalendar` (boolean, defaults to true). Setting this to `false` opts the project (and all its milestones) out of sync. Existing map rows are switched to `Skipped` and their calendar events deleted on the next mutation or on manual resync.
 
 #### 3.4.18 `Notifications`
 | Column | Type | Constraint |

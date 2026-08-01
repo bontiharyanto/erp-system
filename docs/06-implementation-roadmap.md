@@ -809,10 +809,34 @@ Deliverables:
 - **Feature flag**: `Config.FEATURES.BULK_IMPORT` set to `true`.
 - **Docs**: this section, `02-db-design` (ImportJobs sheet + notes), `04-architecture-and-api` (`CsvParser`, `ImportRegistry`, `ImportService`, RPC catalog), `05-security` (RBAC + audit + injection-safety notes), `07-e2e` §7H test checklist, `09-user-manual` sections for OM, Finance, PM, Admin.
 
-##### 12.10.i Remaining Phase 2 features (one PR each)
+##### 12.10.i Phase 2i — Google Calendar sync ✅ DONE
 
-1. **Phase 2i — Google Calendar sync** for milestones
-2. **Phase 2j — Dark mode**
+Deliverables:
+- **New sheet**: `CalendarSyncMap` (15 columns) — link table between ERP records (`Projects`, `Milestones`) and the Google Calendar events they map to. One row per `(resourceType, resourceId)`. Never touched by end users — `CalendarService` is the sole author. Fields: `id`, `resourceType` (`project`|`milestone`), `resourceId`, `projectId` (denormalised for milestone rows so scope filters work), `calendarId`, `eventId`, `eventUrl`, `title`, `startDate`, `endDate`, `lastEtag`, `lastSyncedAt`, `status`, `errorMessage`, `retryCount`, plus standard audit columns. `CALENDAR_SYNC_STATUS` enum: `Pending` / `Synced` / `Failed` / `Skipped`.
+- **Projects column added**: `syncCalendar` (boolean, defaults to true) — per-project opt-out toggle exposed in the project wizard.
+- **CalendarHelper** (`src/02-utilities/CalendarHelper.gs`): thin wrapper over Apps Script's `CalendarApp`. Owns calendar bootstrap (`getOrCreateCalendar`) with the id persisted to ScriptProperties, all-day event CRUD (`createAllDayEvent`, `updateAllDayEvent`, `deleteEvent`), Date coercion, attendee sanitisation with capped list (`Config.CALENDAR.MAX_ATTENDEES`), and popup-reminder application.
+- **CalendarService** (`src/04-services/CalendarService.gs`): server-authoritative one-way sync. `bootstrap` (first-time calendar create + persistence), `status` (for the settings UI: feature flag + config + aggregate stats + calendar URL), `listSyncMap` (RBAC-scoped rows), `syncProject` / `syncMilestone` (hook targets — best-effort, never fail the parent write), `deleteProjectEvent` / `deleteMilestoneEvent` (soft-delete cascade), `resyncProject` (manual per-project "Sync now" that pushes the project + every milestone in one lock), `setEnabled` (Admin/OM ScriptProperty override), `runDailySync` (nightly sweep entrypoint). Attendee resolution honours the project manager on the `Project` record plus every active `PROJECT_MANAGER`/`OPERATION_MANAGER` assignment. Emails are deduped + email-regex-validated. Every mutation logs to `AuditService` on module `calendar` with action `sync`/`configure`.
+- **CalendarController** RPCs: `calendar.status`, `calendar.list`, `calendar.resyncProject`, `calendar.setEnabled`, `calendar.runDailySync`.
+- **Hooks**: `ProjectService.create`/`update`/`setStatus`/`remove`/`restore` and `MilestoneService.create`/`update`/`remove` each fire a best-effort `CalendarService.syncProject`/`syncMilestone` call after the audit log write. The call is triple-wrapped (service internal try/catch → `_syncCalendarBestEffort` local guard → Log.warn fallback) so a Google Calendar outage never fails a project/milestone mutation. Cascade on soft-delete: deleting a project also drops every milestone event.
+- **Nightly reconciliation**: `ReminderService.runDailyReminders` now includes a `_runCalendarSweep` step that delegates to `CalendarService.runDailySync`. Pending + failed rows are retried in batches of `Config.CALENDAR.SWEEP_BATCH_SIZE` (100 default), least-retried first. Drift detected via etag comparison is corrected by overwriting with ERP state — Google-side manual edits are NOT re-imported.
+- **RBAC**: new `calendar` resource. Grants shipped:
+  - **Admin**: wildcard.
+  - **Director**: `calendar.read` (all).
+  - **Finance**: `calendar.read` (all).
+  - **OM**: `calendar.read` (all) + `calendar.sync` (all).
+  - **PM**: `calendar.read` (own) + `calendar.sync` (own).
+  - **Supervisor**: `calendar.read` (team).
+  - **Employee**: `calendar.read` (own).
+- **OAuth**: `https://www.googleapis.com/auth/calendar` added to `appsscript.json`. Existing deployments need to re-authorise; the first `runInstall()` or `bootstrap()` call handles the consent prompt.
+- **UI** (`src/ui/modules/calendarSync/`): new `#/calendar` sidebar entry with a status board (Synced / Pending / Failed / Skipped stat cards), a link that opens the org calendar in a new tab, a "Run reconciliation" button (RBAC-gated), a status-filtered sync-map table showing per-row status, error preview + a per-project "Sync" button, and a help-note panel explaining sync semantics. The project wizard now includes a "Sync to Google Calendar" switch on the details step, defaulting to on.
+- **Migration**: `migrateCalendarSync()` idempotently creates the `CalendarSyncMap` sheet and appends the `syncCalendar` column to `Projects` on pre-existing workspaces. Wired into `migrateAll()` so upgraders catch up with a single click. `PropertiesService.CALENDAR_ID` is populated automatically on the first `bootstrap()` call, so no manual step is needed for the calendar itself.
+- **Config**: `Config.CALENDAR` block — `CALENDAR_NAME` (label used on first bootstrap), `CALENDAR_ID` (compile-time constant, falls back to ScriptProperties), `SYNC_PROJECTS` (true), `SYNC_MILESTONES` (true), `SEND_INVITES` (false — most orgs already share the calendar, so invitations are noisy), `REMINDER_MINUTES` ([60, 1440] — popup 1 hour and 1 day before), `MAX_ATTENDEES` (25), `SWEEP_BATCH_SIZE` (100).
+- **Feature flag**: `Config.FEATURES.CALENDAR_SYNC` set to `true`. Runtime override via `ScriptProperties.CALENDAR_SYNC_ENABLED` so admins can silence sync without a redeploy.
+- **Docs**: this section, `02-db-design` (CalendarSyncMap sheet + `syncCalendar` column notes), `04-architecture-and-api` (`CalendarHelper`, `CalendarService`, RPC catalog, OAuth scope), `05-security` (RBAC + audit + attendee-privacy notes), `07-e2e` §7I test checklist, `09-user-manual` sections for Admin, Director, PM, OM.
+
+##### 12.10.j Remaining Phase 2 features (one PR each)
+
+1. **Phase 2j — Dark mode**
 
 ### 12.11 Phase 3 — Future (On Demand)
 
