@@ -30,6 +30,19 @@
   <div class="brand">
     <span class="material-icons">business_center</span>
     <span><?= appName ?></span>
+    <!--
+      Mobile-only close (×). Hidden on ≥md by `d-md-none`. Wired in
+      app.js.html/bindSidebarToggle() alongside the hamburger, backdrop,
+      nav-link auto-close, and ESC handlers.
+    -->
+    <button
+      type="button"
+      class="erp-sidebar-close d-md-none"
+      id="erp-sidebar-close"
+      aria-label="Close menu"
+    >
+      <span class="material-icons">close</span>
+    </button>
   </div>
   <ul class="nav flex-column" id="erp-nav">
     <li class="nav-item">

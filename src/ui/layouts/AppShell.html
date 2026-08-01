@@ -7,6 +7,13 @@
     <div class="erp-app">
       <?!= include('layouts/Sidebar') ?>
       <?!= include('layouts/Navbar') ?>
+      <!--
+        Mobile-only backdrop for the sidebar. It only becomes visible
+        (via `.show` class) when the sidebar is toggled open on
+        viewports ≤767.98px — see `.erp-sidebar-backdrop.show` rule in
+        app.css. Tapping the backdrop closes the sidebar.
+      -->
+      <div class="erp-sidebar-backdrop" id="erp-sidebar-backdrop"></div>
       <main class="erp-content">
         <div class="container-fluid" id="erp-content-root">
           <div class="erp-empty-state">

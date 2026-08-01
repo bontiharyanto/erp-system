@@ -310,6 +310,37 @@
     color: var(--erp-accent-on);
   }
 
+  /*
+   * Mobile-only sidebar backdrop.
+   *
+   * Rendered inside .erp-app in AppShell.html. Hidden on desktop
+   * (where the sidebar is grid-pinned and always visible). Toggled by
+   * `.show` from app.js bindSidebarToggle() and by explicit close
+   * handlers (tap-backdrop, nav-link, ESC).
+   */
+  .erp-sidebar-backdrop {
+    display: none;
+  }
+
+  /* Mobile-only sidebar close button (× in the sidebar header). */
+  .erp-sidebar-close {
+    background: transparent;
+    border: 0;
+    color: var(--erp-text-muted);
+    padding: 4px 6px;
+    margin-left: auto;
+    line-height: 1;
+    cursor: pointer;
+    border-radius: 6px;
+  }
+  .erp-sidebar-close:hover {
+    background: var(--erp-surface-muted);
+    color: var(--erp-accent);
+  }
+  .erp-sidebar-close .material-icons {
+    font-size: 22px;
+  }
+
   /* Mobile */
   @media (max-width: 767.98px) {
     .erp-app {
@@ -325,11 +356,30 @@
       width: 260px;
       height: 100vh;
       transition: left 0.2s ease;
+      /*
+       * Sidebar must sit above the backdrop (1040) but below any
+       * Bootstrap modals (1055) so an open modal can still overlay it.
+       */
       z-index: 1050;
     }
     .erp-sidebar.open {
       left: 0;
     }
+
+    .erp-sidebar-backdrop.show {
+      display: block;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.45);
+      z-index: 1040;
+      /* Match sidebar transition duration for a coherent feel. */
+      animation: erp-sidebar-backdrop-fade 0.2s ease;
+    }
+  }
+
+  @keyframes erp-sidebar-backdrop-fade {
+    from { opacity: 0; }
+    to   { opacity: 1; }
   }
 
   /* Full-page loader */

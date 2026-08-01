@@ -925,13 +925,75 @@
       });
     }
 
+    /*
+     * Mobile sidebar UX.
+     *
+     * The sidebar is grid-pinned on desktop (≥md) and slides in from
+     * the left on mobile via the `.open` class. Without any dismissal
+     * affordances the open sidebar visually blocks the content behind
+     * it, which is what users experience as "the navbar covers the
+     * form" on mobile.
+     *
+     * This function wires four dismissal paths so the sidebar behaves
+     * like a proper offcanvas:
+     *   1. hamburger toggle in the navbar (existing)
+     *   2. tap the backdrop overlay behind the sidebar
+     *   3. tap the × close button in the sidebar header
+     *   4. tap any nav-link inside the sidebar (auto-close after
+     *      picking a destination so the newly-loaded route is visible)
+     *   5. press Escape
+     *
+     * All handlers are safe on desktop: the sidebar never gains
+     * `.open` there (hamburger is `d-md-none`), so `closeSidebar` is a
+     * no-op and the backdrop is display:none via CSS.
+     */
     function bindSidebarToggle() {
       var toggle = document.getElementById('erp-sidebar-toggle');
       var sidebar = document.getElementById('erp-sidebar');
-      if (toggle && sidebar && !toggle.dataset.bound) {
+      var backdrop = document.getElementById('erp-sidebar-backdrop');
+      var closeBtn = document.getElementById('erp-sidebar-close');
+      if (!sidebar) return;
+
+      function openSidebar() {
+        sidebar.classList.add('open');
+        if (backdrop) backdrop.classList.add('show');
+      }
+      function closeSidebar() {
+        sidebar.classList.remove('open');
+        if (backdrop) backdrop.classList.remove('show');
+      }
+      function toggleSidebar() {
+        if (sidebar.classList.contains('open')) closeSidebar();
+        else openSidebar();
+      }
+
+      if (toggle && !toggle.dataset.bound) {
         toggle.dataset.bound = '1';
-        toggle.addEventListener('click', function () {
-          sidebar.classList.toggle('open');
+        toggle.addEventListener('click', toggleSidebar);
+      }
+
+      if (backdrop && !backdrop.dataset.bound) {
+        backdrop.dataset.bound = '1';
+        backdrop.addEventListener('click', closeSidebar);
+      }
+
+      if (closeBtn && !closeBtn.dataset.bound) {
+        closeBtn.dataset.bound = '1';
+        closeBtn.addEventListener('click', closeSidebar);
+      }
+
+      if (!sidebar.dataset.autocloseBound) {
+        sidebar.dataset.autocloseBound = '1';
+        sidebar.addEventListener('click', function (e) {
+          var link = e.target && e.target.closest && e.target.closest('a.nav-link');
+          if (link && sidebar.classList.contains('open')) closeSidebar();
+        });
+      }
+
+      if (!document._erpSidebarEscBound) {
+        document._erpSidebarEscBound = true;
+        document.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape' && sidebar.classList.contains('open')) closeSidebar();
         });
       }
     }
