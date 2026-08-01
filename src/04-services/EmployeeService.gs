@@ -25,9 +25,9 @@ const EmployeeService = (function () {
       departmentCode: dept ? dept.code : null,
       positionName: pos ? pos.name : null,
       positionLevel: pos ? pos.level : null,
-      // Derived helper for the UI list/detail views. Only produced when
-      // this row is a fixed-term contract with an endDate — otherwise
-      // the field is null and the client renders "—".
+      // Derived helper for the UI list/detail views. Populated for any
+      // non-Permanent row that carries an endDate (Contract / Probation /
+      // Intern). Permanent rows and rows without endDate get null.
       daysUntilContractEnd: _computeDaysUntilContractEnd(record),
       driveFolderUrl: options && options.includeDriveUrl && record.driveFolderId
         ? DriveHelper.fileUrl(record.driveFolderId) : null,
@@ -37,11 +37,12 @@ const EmployeeService = (function () {
   /**
    * Returns the number of whole days between today and record.endDate,
    * anchored to midnight in the script's timezone so DST transitions
-   * don't shift the answer by a day. null when the row is not a
-   * contract, has no endDate, or the endDate is unparseable.
+   * don't shift the answer by a day. null when the row is Permanent,
+   * has no endDate, or the endDate is unparseable.
    */
   function _computeDaysUntilContractEnd(record) {
-    if (!record || record.employmentStatus !== EMPLOYMENT_STATUS.CONTRACT) return null;
+    if (!record) return null;
+    if (record.employmentStatus === EMPLOYMENT_STATUS.PERMANENT) return null;
     if (!record.endDate) return null;
     const t = Date.parse(String(record.endDate));
     if (isNaN(t)) return null;
@@ -108,11 +109,12 @@ const EmployeeService = (function () {
     PermissionService.require(ctx, 'employee', 'create', 'all');
     EmployeeValidator.validateCreate(payload);
     _assertRelationsExist(payload);
-    // Belt-and-braces normalisation. endDate is only meaningful on a
-    // fixed-term Contract row; if the caller sent one anyway (e.g. an
-    // Import job with stale data), scrub it so the reminder sweep
-    // doesn't accidentally target a Permanent employee.
-    if (payload.employmentStatus !== EMPLOYMENT_STATUS.CONTRACT) {
+    // Belt-and-braces normalisation. endDate + reminder-state are only
+    // meaningful for non-Permanent rows (Contract / Probation / Intern).
+    // If the caller sent them on a Permanent row (e.g. Import with stale
+    // data), scrub them so the reminder sweep never targets a permanent
+    // employee.
+    if (payload.employmentStatus === EMPLOYMENT_STATUS.PERMANENT) {
       payload = Object.assign({}, payload, { endDate: '', contractReminderState: '' });
     }
     return LockHelper.withLock(function () {
@@ -147,12 +149,13 @@ const EmployeeService = (function () {
     EmployeeValidator.validateUpdate(payload);
     _assertRelationsExist(payload);
     let { id, ...patch } = payload;
-    // If the caller flips this row out of Contract (Permanent / Intern /
-    // Probation), the endDate + reminder-state fields are no longer
-    // meaningful — clear them explicitly so the sweep never targets a
-    // Permanent employee just because they used to be on a contract.
+    // If the caller flips this row to Permanent, endDate + reminder-state
+    // are no longer meaningful — clear them explicitly so the sweep
+    // never targets a Permanent employee just because they used to be
+    // on a fixed-term arrangement. All other non-Permanent statuses
+    // (Contract / Probation / Intern) preserve their endDate.
     if ('employmentStatus' in patch
-        && patch.employmentStatus !== EMPLOYMENT_STATUS.CONTRACT) {
+        && patch.employmentStatus === EMPLOYMENT_STATUS.PERMANENT) {
       patch = Object.assign({}, patch, { endDate: '', contractReminderState: '' });
     }
     return LockHelper.withLock(function () {

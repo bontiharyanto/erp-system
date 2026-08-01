@@ -152,8 +152,9 @@ const Config = Object.freeze({
     MILESTONE_OFFSETS_DAYS: [3, 1, 0, -1],
     ASSIGNMENT_OFFSETS_DAYS: [7, 0],
     /*
-     * Employee contract expiry reminders (only fires for rows whose
-     * employmentStatus === 'Contract' AND endDate is set).
+     * Employee employment-term expiry reminders (only fires for rows
+     * whose employmentStatus !== 'Permanent' AND endDate is set —
+     * i.e. Contract, Probation, or Intern).
      *
      * Chosen cadence:
      *   30 → HR has time to draft renewal / off-boarding paperwork

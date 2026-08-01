@@ -53,7 +53,7 @@ const UserPreferencesService = (function () {
     [NOTIFICATION_CATEGORY.MILESTONE]: { title: 'Milestones',   subtitle: 'Upcoming and overdue milestone reminders.' },
     [NOTIFICATION_CATEGORY.ASSIGNMENT]:{ title: 'Assignments',  subtitle: 'Assignment ending or already ended.' },
     [NOTIFICATION_CATEGORY.TIMESHEET]: { title: 'Timesheets',   subtitle: 'Submit / approve / reject events + weekly reminder.' },
-    [NOTIFICATION_CATEGORY.EMPLOYEE]:  { title: 'Employees',    subtitle: 'Contract expiry reminders for fixed-term staff (30 / 14 / 7 / 1 days out).' },
+    [NOTIFICATION_CATEGORY.EMPLOYEE]:  { title: 'Employees',    subtitle: 'End-date reminders for contract, probation & intern staff (30 / 14 / 7 / 1 days out).' },
     [NOTIFICATION_CATEGORY.SYSTEM]:    { title: 'System',       subtitle: 'Account and infrastructure notices.' },
   });
 

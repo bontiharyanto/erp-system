@@ -103,9 +103,10 @@
     }
 
     /*
-     * Renders the Contract column. Empty for non-Contract rows.
-     * For contracts, shows the endDate + a countdown badge whose colour
-     * mirrors the reminder cadence:
+     * Renders the End-date / countdown column. Empty for Permanent rows
+     * (no term end) and for any row without an endDate. Otherwise we
+     * show the endDate + a countdown badge whose colour mirrors the
+     * reminder cadence:
      *   ≤ 0d      → danger (expired / due today)
      *   ≤ 7d      → warning
      *   ≤ 30d    → info
@@ -114,7 +115,7 @@
      * client never disagrees with the backend on the boundary math.
      */
     function fmtContractCell(e) {
-      if (e.employmentStatus !== 'Contract' || !e.endDate) return '<span class="text-muted">—</span>';
+      if (!e.endDate || e.employmentStatus === 'Permanent') return '<span class="text-muted">—</span>';
       var days = (typeof e.daysUntilContractEnd === 'number') ? e.daysUntilContractEnd : null;
       var badgeClass = 'text-bg-secondary';
       var label = '';
@@ -209,11 +210,11 @@
     }
 
     /*
-     * End-date input is only meaningful for fixed-term contracts. The
-     * server-side validator requires it when employmentStatus === 'Contract'
-     * and rejects endDate ≤ joinDate. Mirror that on the client so the
-     * user sees the field light up / grey out in real time, and so we
-     * don't post a stale endDate for a Permanent employee.
+     * End-date input is required for any non-Permanent employment
+     * (Contract / Probation / Intern). The server-side validator enforces
+     * the same rule and rejects endDate ≤ joinDate. Mirror that on the
+     * client so the user sees the field light up / grey out in real time,
+     * and so we don't post a stale endDate for a Permanent employee.
      *
      * Idempotent — safe to call on every openModal + every change of
      * the Employment select.
@@ -224,16 +225,25 @@
       if (!wrap || !input) return;
       var requiredMarker = wrap.querySelector('[data-required-marker]');
       var hint = document.getElementById('erp-emp-form-enddate-hint');
-      var isContract = (form.employmentStatus && form.employmentStatus.value) === 'Contract';
-      input.disabled = !isContract;
-      input.required = isContract;
-      if (requiredMarker) requiredMarker.classList.toggle('d-none', !isContract);
+      var status = (form.employmentStatus && form.employmentStatus.value) || '';
+      var needsEndDate = !!status && status !== 'Permanent';
+      input.disabled = !needsEndDate;
+      input.required = needsEndDate;
+      if (requiredMarker) requiredMarker.classList.toggle('d-none', !needsEndDate);
       if (hint) {
-        hint.textContent = isContract
-          ? 'HR will be reminded 30 / 14 / 7 / 1 days before this date.'
-          : 'Only used for fixed-term contracts. HR gets a reminder 30 / 14 / 7 / 1 days before the end date.';
+        if (needsEndDate) {
+          var termWord = status === 'Contract'
+            ? 'contract'
+            : (status === 'Probation'
+              ? 'probation'
+              : (status === 'Intern' ? 'internship' : 'employment term'));
+          hint.textContent = 'End of ' + termWord +
+            '. HR is reminded 30 / 14 / 7 / 1 days before this date.';
+        } else {
+          hint.textContent = 'Not applicable for Permanent employees. Required for Contract, Probation, and Intern.';
+        }
       }
-      if (!isContract) input.value = '';
+      if (!needsEndDate) input.value = '';
     }
 
     function openModal(record) {
@@ -314,14 +324,15 @@
         notes: form.notes.value.trim(),
       };
 
-      // Only forward endDate when Employment = Contract. For any other
-      // status we send an empty string so the server-side normaliser
-      // (EmployeeService) reliably clears any stale value from an
-      // earlier contract stint — otherwise a Permanent employee could
-      // end up receiving reminder pings for an old endDate.
-      payload.endDate = payload.employmentStatus === 'Contract'
-        ? (form.endDate.value || '')
-        : '';
+      // Forward endDate for every non-Permanent status (Contract /
+      // Probation / Intern). For Permanent we send an empty string so
+      // the server-side normaliser (EmployeeService) reliably clears
+      // any stale value from an earlier stint — otherwise a Permanent
+      // employee could end up receiving reminder pings for an old
+      // endDate.
+      payload.endDate = payload.employmentStatus === 'Permanent'
+        ? ''
+        : (form.endDate.value || '');
 
       var id = form.id.value;
       var action = id ? 'employee.update' : 'employee.create';
@@ -427,16 +438,17 @@
       document.getElementById('erp-emp-detail-email').textContent = e.email || '—';
       document.getElementById('erp-emp-detail-phone').textContent = e.phone || '—';
       document.getElementById('erp-emp-detail-join').textContent = fmtDate(e.joinDate);
-      // Contract end row (only rendered for fixed-term rows). We show the
+      // End-date row (rendered for any non-Permanent row that has an
+      // endDate on file — Contract / Probation / Intern). We show the
       // date + a colour-coded countdown badge so HR immediately sees
       // whether the row is on the reminder radar.
       var endLabel = document.getElementById('erp-emp-detail-end-label');
       var endValue = document.getElementById('erp-emp-detail-end');
       if (endLabel && endValue) {
-        var isContract = e.employmentStatus === 'Contract' && !!e.endDate;
-        endLabel.hidden = !isContract;
-        endValue.hidden = !isContract;
-        if (isContract) endValue.innerHTML = fmtContractCell(e);
+        var showEnd = !!e.endDate && e.employmentStatus !== 'Permanent';
+        endLabel.hidden = !showEnd;
+        endValue.hidden = !showEnd;
+        if (showEnd) endValue.innerHTML = fmtContractCell(e);
       }
       document.getElementById('erp-emp-detail-dept').textContent = e.departmentName || '—';
       document.getElementById('erp-emp-detail-position').textContent = e.positionName || '—';

@@ -61,10 +61,11 @@
           <th scope="col">Position</th>
           <th scope="col" style="width:110px;">Availability</th>
           <!--
-            Contract column shows the endDate + a color-coded days-left
-            badge for Contract rows. Empty for Permanent / Intern / etc.
+            End-date column shows the endDate + a color-coded days-left
+            badge for any non-Permanent row that has an endDate set
+            (Contract / Probation / Intern). Empty for Permanent.
           -->
-          <th scope="col" style="width:150px;">Contract</th>
+          <th scope="col" style="width:150px;">End date</th>
           <th scope="col" style="width:120px;" class="text-end">Actions</th>
         </tr>
       </thead>
@@ -136,10 +137,12 @@
             </select>
           </div>
           <!--
-            Contract end date. Wired in Employee.js so it becomes
-            required + enabled when Employment = Contract, and disabled +
-            cleared otherwise (matches the server-side validator which
-            requires an endDate only for fixed-term rows).
+            End date of the current employment term. Wired in
+            Employee.js so it becomes required + enabled for any
+            non-Permanent status (Contract / Probation / Intern) and
+            disabled + cleared for Permanent — matches the server-side
+            validator which requires an endDate for every fixed-term
+            arrangement.
           -->
           <div class="col-md-3" id="erp-emp-form-enddate-wrap">
             <label class="form-label" id="erp-emp-form-enddate-label">
@@ -147,7 +150,7 @@
             </label>
             <input type="date" class="form-control" name="endDate" id="erp-emp-form-enddate" disabled />
             <div class="form-text" id="erp-emp-form-enddate-hint">
-              Only used for fixed-term contracts. HR gets a reminder 30 / 14 / 7 / 1 days before the end date.
+              Required for Contract, Probation, and Intern. HR gets a reminder 30 / 14 / 7 / 1 days before this date.
             </div>
             <div class="invalid-feedback d-block" data-field-error="endDate"></div>
           </div>

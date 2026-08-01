@@ -234,13 +234,21 @@ const NotificationService = (function () {
   }
 
   /**
-   * Employee contract-expiry reminder — sent by the daily reminder
+   * Employee employment-term expiry reminder — sent by the daily reminder
    * worker at the offsets in `Config.REMINDERS.EMPLOYEE_CONTRACT_OFFSETS_DAYS`
    * (default 30/14/7/1 days out, day-of, +1d expired).
    *
-   *   kind = 'soon'    → contract ends in >0 days (30 / 14 / 7 / 1)
+   *   kind = 'soon'    → endDate is >0 days out (30 / 14 / 7 / 1)
    *   kind = 'today'   → endDate = today
    *   kind = 'expired' → endDate has already passed (+1 grace ping)
+   *
+   * The subject label is derived from `employee.employmentStatus`:
+   *   Contract  → "Kontrak"
+   *   Probation → "Masa percobaan"
+   *   Intern    → "Masa magang"
+   *   default   → "Masa kerja"
+   * so a probation-ending ping doesn't awkwardly read as "Kontrak
+   * karyawan berakhir".
    *
    * `daysUntil` is passed in verbatim from ReminderService so the
    * template can render an accurate countdown without recomputing it.
@@ -254,30 +262,30 @@ const NotificationService = (function () {
       const label = _employeeLabel(employee);
       const endLabel = employee.endDate || 'tanggal tidak tercatat';
       const deptLabel = (department && department.name) ? ' (' + department.name + ')' : '';
+      const termLabel = _employmentTermLabelId(employee.employmentStatus);
 
       let type;
       let title;
       let body;
       if (kind === 'expired') {
         type = NOTIFICATION_TYPE.EMPLOYEE_CONTRACT_EXPIRED;
-        title = 'Kontrak karyawan sudah berakhir';
-        body = 'Kontrak ' + label + deptLabel +
+        title = termLabel + ' karyawan sudah berakhir';
+        body = termLabel + ' ' + label + deptLabel +
           ' telah berakhir pada ' + endLabel + '. ' +
           'Mohon segera diperpanjang atau lakukan proses off-boarding.';
       } else if (kind === 'today') {
         type = NOTIFICATION_TYPE.EMPLOYEE_CONTRACT_ENDING_TODAY;
-        title = 'Kontrak karyawan berakhir hari ini';
-        body = 'Kontrak ' + label + deptLabel +
+        title = termLabel + ' karyawan berakhir hari ini';
+        body = termLabel + ' ' + label + deptLabel +
           ' berakhir hari ini (' + endLabel + '). ' +
           'Mohon dipastikan perpanjangan atau off-boarding sudah dijadwalkan.';
       } else {
         type = NOTIFICATION_TYPE.EMPLOYEE_CONTRACT_ENDING_SOON;
-        const dayWord = Math.abs(daysUntil) === 1 ? 'hari' : 'hari';
-        title = 'Kontrak karyawan akan berakhir dalam ' + daysUntil + ' ' + dayWord;
-        body = 'Kontrak ' + label + deptLabel +
+        title = termLabel + ' karyawan akan berakhir dalam ' + daysUntil + ' hari';
+        body = termLabel + ' ' + label + deptLabel +
           ' dijadwalkan berakhir pada ' + endLabel +
-          ' (kurang lebih ' + daysUntil + ' ' + dayWord +
-          ' lagi). Mohon dipertimbangkan perpanjangan atau proses off-boarding.';
+          ' (kurang lebih ' + daysUntil + ' hari lagi). ' +
+          'Mohon dipertimbangkan perpanjangan atau proses off-boarding.';
       }
 
       _emitToMany(recipientUserIds, {
@@ -290,6 +298,15 @@ const NotificationService = (function () {
         relatedId: employee.id,
       }, ctx);
     });
+  }
+
+  function _employmentTermLabelId(status) {
+    switch (status) {
+      case EMPLOYMENT_STATUS.CONTRACT:  return 'Kontrak';
+      case EMPLOYMENT_STATUS.PROBATION: return 'Masa percobaan';
+      case EMPLOYMENT_STATUS.INTERN:    return 'Masa magang';
+      default: return 'Masa kerja';
+    }
   }
 
   function _employeeLabel(employee) {

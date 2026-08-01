@@ -18,12 +18,13 @@ const EmployeeRepository = (function () {
     columns: [
       'id', 'employeeNumber', 'firstName', 'lastName', 'email', 'phone',
       'departmentId', 'positionId', 'joinDate',
-      // Fixed-term contract fields. `endDate` is the contract expiry
-      // (nullable — meaningful only when employmentStatus === 'Contract').
-      // `contractReminderState` is a JSON blob maintained exclusively by
-      // ReminderService — it records which offsets we've already notified
-      // for this row so the sweep never double-fires on the same day even
-      // if it's re-run manually.
+      // Fixed-term fields. `endDate` is the end of the current
+      // employment term (nullable — meaningful for every non-Permanent
+      // status: Contract / Probation / Intern). `contractReminderState`
+      // is a JSON blob maintained exclusively by ReminderService — it
+      // records which offsets we've already notified for this row so
+      // the sweep never double-fires on the same day even if it's
+      // re-run manually.
       'endDate',
       'contractReminderState',
       'employmentStatus', 'availabilityStatus',

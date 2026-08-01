@@ -51,20 +51,23 @@ const EmployeeValidator = (function () {
   }
 
   /**
-   * Enforce contract-date invariants at the service boundary:
+   * Enforce contract-date invariants at the service boundary.
    *
-   *   1. If employmentStatus === 'Contract', endDate is REQUIRED — every
-   *      fixed-term row must have an expiry so the reminder sweep has
-   *      something to fire on.
+   * Rules:
+   *   1. If employmentStatus is anything OTHER than 'Permanent' —
+   *      i.e. Contract, Probation, or Intern — endDate is REQUIRED.
+   *      Every fixed-term arrangement must have an explicit expiry so
+   *      the reminder sweep has something to fire on and HR always
+   *      knows when the engagement lapses.
    *   2. When both joinDate and endDate are present, endDate must be
-   *      strictly after joinDate. Same-day contracts are almost always
-   *      a data-entry mistake.
-   *   3. When employmentStatus is anything OTHER than 'Contract', an
-   *      endDate is not meaningful; we intentionally do not reject it
-   *      (some tenants use it to record probation end / expected
-   *      permanent-conversion date) but also don't require it.
+   *      strictly after joinDate. Same-day terms are almost always a
+   *      data-entry mistake.
+   *   3. When employmentStatus === 'Permanent', an endDate is not
+   *      meaningful. The service layer clears any value the client may
+   *      have sent (see EmployeeService.create/update), so we accept
+   *      it silently here rather than rejecting.
    *
-   * Field-level errors are surfaced under `endDate` so the modal can
+   * Field-level errors surface under `endDate` so the modal can
    * highlight the correct input.
    */
   function _assertContractDates(payload) {
@@ -72,10 +75,10 @@ const EmployeeValidator = (function () {
     const joinDate = payload.joinDate;
     const endDate = payload.endDate;
 
-    if (status === EMPLOYMENT_STATUS.CONTRACT) {
+    if (status && status !== EMPLOYMENT_STATUS.PERMANENT) {
       if (!endDate) {
-        throw ValidationError('Contract end date is required.', {
-          endDate: 'End date is required for fixed-term contracts.',
+        throw ValidationError('End date is required.', {
+          endDate: 'End date is required for ' + _statusLabelEn(status) + ' employment.',
         });
       }
     }
@@ -84,10 +87,19 @@ const EmployeeValidator = (function () {
       const jd = Date.parse(String(joinDate));
       const ed = Date.parse(String(endDate));
       if (!isNaN(jd) && !isNaN(ed) && ed <= jd) {
-        throw ValidationError('Invalid contract dates.', {
+        throw ValidationError('Invalid employment dates.', {
           endDate: 'End date must be after the join date.',
         });
       }
+    }
+  }
+
+  function _statusLabelEn(status) {
+    switch (status) {
+      case EMPLOYMENT_STATUS.CONTRACT:  return 'contract';
+      case EMPLOYMENT_STATUS.PROBATION: return 'probation';
+      case EMPLOYMENT_STATUS.INTERN:    return 'internship';
+      default: return 'fixed-term';
     }
   }
 

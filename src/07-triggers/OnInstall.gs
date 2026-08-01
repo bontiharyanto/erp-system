@@ -42,10 +42,11 @@ const OnInstall = (function () {
     [SHEETS.EMPLOYEES]: [
       'id', 'employeeNumber', 'firstName', 'lastName', 'email', 'phone',
       'departmentId', 'positionId', 'joinDate',
-      // Contract end date + reminder bookkeeping. Only meaningful when
-      // employmentStatus === 'Contract'. contractReminderState is an
-      // opaque JSON string maintained by ReminderService so it can
-      // record which offsets have already been notified for this row.
+      // Employment-term end date + reminder bookkeeping. Meaningful
+      // for any non-Permanent row (Contract / Probation / Intern).
+      // contractReminderState is an opaque JSON string maintained by
+      // ReminderService so it can record which offsets have already
+      // been notified for this row.
       'endDate',
       'contractReminderState',
       'employmentStatus', 'availabilityStatus',

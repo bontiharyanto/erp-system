@@ -82,10 +82,12 @@
             <dt class="col-4 text-muted">Join date</dt>
             <dd class="col-8" id="erp-emp-detail-join">—</dd>
             <!--
-              Contract end row is populated by Employee.js/renderDetail
-              and left hidden for non-Contract rows so the block collapses
-              gracefully. The countdown badge follows the same colour scale
-              as the list view (fmtContractCell in Employee.js.html).
+              End-date row is populated by Employee.js/renderDetail
+              and shown for any non-Permanent row that has an endDate
+              (Contract / Probation / Intern). Hidden for Permanent rows
+              so the block collapses gracefully. The countdown badge
+              follows the same colour scale as the list view
+              (fmtContractCell in Employee.js.html).
             -->
             <dt class="col-4 text-muted" id="erp-emp-detail-end-label" hidden>End date</dt>
             <dd class="col-8" id="erp-emp-detail-end" hidden>—</dd>

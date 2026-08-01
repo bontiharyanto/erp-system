@@ -530,10 +530,11 @@ const ReminderService = (function () {
   }
 
   // -----------------------------------------------------------------
-  // Employee contract-ending sweep
+  // Employee contract/probation/intern-ending sweep
   //
-  // Sweeps every non-deleted employee with `employmentStatus === Contract`
-  // and an `endDate` set, computes days-until-endDate, and emits a
+  // Sweeps every non-deleted employee whose `employmentStatus` is
+  // anything OTHER than 'Permanent' (i.e. Contract / Probation / Intern)
+  // AND has an `endDate` set. Computes days-until-endDate and emits a
   // reminder when the offset matches Config.REMINDERS.EMPLOYEE_CONTRACT_OFFSETS_DAYS.
   //
   // Recipients (deduped per row):
@@ -561,7 +562,8 @@ const ReminderService = (function () {
 
     const contracts = EmployeeRepository.findAll().filter(function (e) {
       return !e.isDeleted
-        && e.employmentStatus === EMPLOYMENT_STATUS.CONTRACT
+        && e.employmentStatus
+        && e.employmentStatus !== EMPLOYMENT_STATUS.PERMANENT
         && e.endDate;
     });
     if (!contracts.length) return;
