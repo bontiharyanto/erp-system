@@ -145,6 +145,32 @@ const Config = Object.freeze({
   },
 
   /**
+   * Project Issues (Phase 2c).
+   *
+   * `SLA_DAYS_BY_PRIORITY` drives the daily escalation sweep in
+   * ReminderService: any issue still in `Open` or `InProgress` past its
+   * priority-defined SLA (measured from `reportedAt`) is marked
+   * `escalated = true`, its `escalatedAt` timestamp set, and the
+   * reporter + project PM(s) + `escalatedTo` user get an
+   * `ISSUE_ESCALATED` notification. The sweep is idempotent — an issue
+   * can only escalate once per lifetime unless it's reopened.
+   *
+   * Attachment caps mirror `EXPENSE` on purpose — same Drive folder
+   * hygiene and MIME allow-list applies (see IssueValidator).
+   */
+  ISSUE: {
+    SLA_DAYS_BY_PRIORITY: {
+      Critical: 1,
+      High: 3,
+      Medium: 7,
+      Low: 14,
+    },
+    MAX_ATTACHMENT_BYTES: 25 * 1024 * 1024,
+    MAX_UPLOAD_PAYLOAD_BYTES: 34 * 1024 * 1024,
+    MAX_ATTACHMENTS_PER_ISSUE: 20,
+  },
+
+  /**
    * Daily backup policy — Phase 1g-α.
    *
    * `runDailyBackup()` copies the primary spreadsheet into a "Backups"
@@ -180,7 +206,7 @@ const Config = Object.freeze({
     CASH_ADVANCE: true, // Phase 2b
     DASHBOARD: true,
     NOTIFICATION: true,
-    ISSUES: false, // Phase 2
+    ISSUES: true, // Phase 2c
     PETTY_CASH: false, // Phase 2
     REPORT_EXPORT: false, // Phase 2
     DARK_MODE: false, // Phase 2

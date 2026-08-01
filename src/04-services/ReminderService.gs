@@ -58,6 +58,13 @@ const ReminderService = (function () {
       summary.cashAdvances.errors++;
       console.warn('Cash-advance overdue sweep failed: ' + e.message);
     }
+    summary.issues = { checked: 0, escalated: 0, skipped: 0, errors: 0 };
+    try {
+      _runIssueSlaSweep(summary.issues);
+    } catch (e) {
+      summary.issues.errors++;
+      console.warn('Issue SLA sweep failed: ' + e.message);
+    }
     summary.finishedAt = DateUtil.nowIso();
     console.log('ReminderService: ' + JSON.stringify(summary));
     return summary;
@@ -207,6 +214,81 @@ const ReminderService = (function () {
 
       NotificationService.emitCashAdvanceOverdue(adv, project, fresh, _systemCtx());
       stats.notified += fresh.length;
+    });
+  }
+
+  // -----------------------------------------------------------------
+  // Issue SLA sweep (Phase 2c)
+  //
+  // For every open/in-progress issue whose age (from reportedAt) exceeds
+  // the SLA for its priority, flip `escalated=true` on the row and fire
+  // an ISSUE_ESCALATED notification.
+  //
+  // Idempotent by design: we skip any issue that already has
+  // `escalated === true` so the sweep can run any number of times.
+  // If the issue is Reopened by a user, ProjectIssueService clears
+  // `escalated` so a re-breach will fire again.
+  // -----------------------------------------------------------------
+
+  function _runIssueSlaSweep(stats) {
+    const slaByPriority = (Config.ISSUE && Config.ISSUE.SLA_DAYS_BY_PRIORITY) || {
+      Critical: 1, High: 3, Medium: 7, Low: 14,
+    };
+    const today = _today();
+    const sysCtx = _systemCtx();
+    sysCtx.systemActor = 'sla-sweep';
+
+    const open = ProjectIssueRepository.findOpen().filter(function (i) {
+      return !i.escalated && !i.isDeleted && i.reportedAt;
+    });
+
+    // Pre-index projects + PM users for O(1) recipient lookup per row.
+    const projectsById = {};
+    ProjectRepository.findAll().forEach(function (p) { projectsById[p.id] = p; });
+    const assignmentsByProject = {};
+    AssignmentRepository.findAll().forEach(function (a) {
+      (assignmentsByProject[a.projectId] = assignmentsByProject[a.projectId] || []).push(a);
+    });
+    const usersByEmployee = _usersByEmployee();
+
+    open.forEach(function (issue) {
+      stats.checked++;
+      const priority = issue.priority || ISSUE_PRIORITY.MEDIUM;
+      const slaDays = slaByPriority[priority];
+      if (!slaDays) return;
+
+      const ageDays = _daysBetween(_asDate(issue.reportedAt), today);
+      if (isNaN(ageDays) || ageDays < slaDays) { stats.skipped++; return; }
+
+      // Persist the escalation flag first so we don't double-fire even
+      // if the notification step throws.
+      try {
+        ProjectIssueRepository.update(issue.id, {
+          escalated: true,
+          escalatedAt: DateUtil.nowIso(),
+          escalatedBy: 'system',
+          escalationReason: 'SLA breach: ' + priority + ' issue open for ' + ageDays + 'd (limit ' + slaDays + 'd).',
+        }, sysCtx);
+      } catch (e) {
+        stats.errors++;
+        console.warn('Failed to flag issue ' + issue.id + ' escalated: ' + e.message);
+        return;
+      }
+
+      // Reload the row so notification body reflects the freshly-set fields.
+      const fresh = ProjectIssueRepository.findById(issue.id) || issue;
+      const pmUserIds = _pmUserIdsForProject(issue.projectId,
+        assignmentsByProject[issue.projectId] || [], usersByEmployee);
+      const recipients = {};
+      if (fresh.reportedBy) recipients[fresh.reportedBy] = true;
+      if (fresh.assignedTo) recipients[fresh.assignedTo] = true;
+      if (fresh.escalatedTo) recipients[fresh.escalatedTo] = true;
+      pmUserIds.forEach(function (uid) { recipients[uid] = true; });
+      const userIds = Object.keys(recipients);
+      if (!userIds.length) { stats.skipped++; return; }
+
+      NotificationService.emitIssueEscalated(fresh, userIds, sysCtx);
+      stats.escalated++;
     });
   }
 

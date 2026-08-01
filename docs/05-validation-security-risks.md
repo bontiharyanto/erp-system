@@ -99,6 +99,19 @@ Semua return `{ok: boolean, message: string}`.
 - Settlement finalize: only when status = PendingSettlement; if `actualAmount > amount`, auto-draft a reimbursement Expense linked back via `linkedExpenseId`; if `actualAmount < amount`, record the surplus in `settlementExcessAmount` (physical return handled outside the app)
 - Attachments: MIME allow-list + size caps identical to Expense
 
+**Project Issues (Phase 2c)**
+- projectId: FK exists (not deleted)
+- milestoneId: optional; if set, must belong to the same project
+- title: required, 3–200 char
+- description: ≤ 4000 char
+- category, priority, riskLevel: enum values only (`ISSUE_CATEGORY`, `ISSUE_PRIORITY`, `ISSUE_RISK_LEVEL`)
+- assign: assignedTo required; caller must have `issue.assign` scope covering the project
+- resolve: resolution required, 10–2000 char
+- reopen: reopenReason required, 5–500 char; clears the `escalated` flag
+- escalate: escalationReason required, 5–500 char
+- delete: only when status=Open AND unassigned (or requester is the sole owner)
+- Attachments: MIME allow-list (`application/pdf` + `image/*`) + size caps from `Config.ISSUE.MAX_ATTACHMENT_BYTES` (25 MB default)
+
 ### 9.4 State Machines
 
 **Expense State Machine**
@@ -124,6 +137,22 @@ Draft ──submit──▶ PendingPM ──approve──▶ PendingFinance ─�
 - `PendingPM` skipped if amount < `CASH_ADVANCE_PM_THRESHOLD` (default IDR 2,000,000).
 - `PendingDirector` skipped if amount < `CASH_ADVANCE_DIRECTOR_THRESHOLD` (default IDR 20,000,000).
 - `finalizeSettlement` with `actualAmount > amount` auto-drafts an `Expense` (linked back via `Expenses.cashAdvanceId` and `CashAdvances.linkedExpenseId`) so the employee reclaims the overspend through the normal Expense approval chain.
+
+**Project Issue State Machine (Phase 2c)**
+```
+                     assign
+        ┌─────────────────────────┐
+        │                         │
+        ▼        start            ▼        resolve            close
+      Open ──────────────▶ InProgress ──────────────▶ Resolved ─────▶ Closed
+        │                       │                        │              │
+        │                       │       ── reopen ───────┴──────────────┘
+        │                       └── resolve ─▶ Resolved (skipping InProgress if a fix is landed by the reporter)
+        │
+        └── delete (own, unassigned only)
+```
+- SLA escalation is orthogonal to status: `Config.ISSUE.SLA_DAYS_BY_PRIORITY` (Critical 1d, High 3d, Medium 7d, Low 14d from `reportedAt`) drives `ReminderService`; once breached, `escalated=true` is written and `ISSUE_ESCALATED` fires (idempotent — once per lifecycle, cleared by Reopen).
+- Manual escalation uses the same flag and notification via `issue.escalate`; it can happen at any Open/InProgress state.
 
 **Budget State Machine**
 ```
@@ -192,6 +221,15 @@ Semua transition ilegal → `INVALID_STATE_TRANSITION` error.
 | cashAdvance.disburse | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
 | cashAdvance.settlement.submit | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ own advance |
 | cashAdvance.settlement.finalize | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ |
+| issue.read | ✓ all | ✓ all | ✓ all | ✓ team | ✓ all | ✓ own (reporter/assignee) |
+| issue.create | ✓ | ✓ | ✓ | ✓ own | ✓ | ✓ own project |
+| issue.update | ✓ | ✓ | ✗ | ✓ own | ✓ | ✓ own (reporter) |
+| issue.assign | ✓ | ✓ | ✗ | ✓ own project | ✓ | ✗ |
+| issue.resolve | ✓ | ✗ | ✗ | ✓ own | ✓ | ✓ assignee |
+| issue.close | ✓ | ✗ | ✗ | ✓ own | ✓ | ✓ reporter |
+| issue.reopen | ✓ | ✗ | ✗ | ✓ own | ✓ | ✗ |
+| issue.escalate | ✓ | ✓ | ✗ | ✓ own | ✓ | ✗ |
+| issue.delete | ✓ | ✗ | ✗ | ✓ own draft | ✓ own | ✗ |
 | auditLog.read | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
 | dashboard.* | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ own |
 
@@ -238,6 +276,7 @@ Wajib log setiap kejadian:
 | Budget submit/approve/reject | budget | |
 | Expense submit/approve/reject/pay | expense | |
 | Cash advance submit/approve/reject/disburse/settle | cashAdvance | old/new status per action |
+| Project issue create/update/assign/resolve/close/reopen/escalate | issue | includes status transition + escalation reason |
 | User role change | user | |
 | Setting change | setting | |
 

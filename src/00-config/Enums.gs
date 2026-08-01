@@ -140,11 +140,46 @@ const CASH_ADVANCE_STATUS = Object.freeze({
   SETTLED: 'Settled',
 });
 
+/**
+ * Project Issue state machine (Phase 2c).
+ *
+ *   Open ──assign──▶ Open (assignedTo set) ──start──▶ InProgress ──resolve──▶ Resolved ──close──▶ Closed
+ *                                                        │             │           │
+ *                                                        └─reopen──────┴───────────┴──▶ Open
+ *
+ * - `Open` is the entry state; assignment is orthogonal (an issue can be Open+unassigned or Open+assigned).
+ * - `InProgress` means the assignee is actively working; reporter/PM can revert.
+ * - `Resolved` is a proposed fix — reporter or PM verifies and closes.
+ * - `Closed` is terminal (can be reopened, restarting at Open).
+ * - `escalated` flag (boolean + `escalatedAt` + `escalatedTo`) is orthogonal to status, driven by
+ *   `ReminderService` SLA sweep (Critical 1d, High 3d, Med 7d, Low 14d from reportedAt).
+ */
 const ISSUE_STATUS = Object.freeze({
   OPEN: 'Open',
   IN_PROGRESS: 'InProgress',
   RESOLVED: 'Resolved',
   CLOSED: 'Closed',
+});
+
+const ISSUE_PRIORITY = Object.freeze({
+  LOW: 'Low',
+  MEDIUM: 'Medium',
+  HIGH: 'High',
+  CRITICAL: 'Critical',
+});
+
+const ISSUE_RISK_LEVEL = Object.freeze({
+  LOW: 'Low',
+  MEDIUM: 'Medium',
+  HIGH: 'High',
+});
+
+const ISSUE_CATEGORY = Object.freeze({
+  BUG: 'Bug',
+  BLOCKER: 'Blocker',
+  CHANGE_REQUEST: 'ChangeRequest',
+  QUESTION: 'Question',
+  RISK: 'Risk',
 });
 
 const NOTIFICATION_CATEGORY = Object.freeze({
@@ -183,6 +218,12 @@ const NOTIFICATION_TYPE = Object.freeze({
   CASH_ADVANCE_SETTLEMENT_SUBMITTED: 'CashAdvanceSettlementSubmitted',
   CASH_ADVANCE_SETTLED: 'CashAdvanceSettled',
   CASH_ADVANCE_OVERDUE: 'CashAdvanceOverdue',
+  // Issue lifecycle — Phase 2c (core lifecycle events only per scope)
+  ISSUE_REPORTED: 'IssueReported',
+  ISSUE_ASSIGNED: 'IssueAssigned',
+  ISSUE_RESOLVED: 'IssueResolved',
+  ISSUE_CLOSED: 'IssueClosed',
+  ISSUE_ESCALATED: 'IssueEscalated', // SLA breach or manual escalate
   // Reminders — Phase 1f-β2
   MILESTONE_UPCOMING: 'MilestoneUpcoming',   // H-3 / H-1 / day-of
   MILESTONE_OVERDUE: 'MilestoneOverdue',      // any day past due
@@ -209,6 +250,11 @@ const AUDIT_ACTION = Object.freeze({
   REJECT: 'REJECT',
   DISBURSE: 'DISBURSE',
   SETTLE: 'SETTLE',
+  ASSIGN: 'ASSIGN',
+  RESOLVE: 'RESOLVE',
+  CLOSE: 'CLOSE',
+  REOPEN: 'REOPEN',
+  ESCALATE: 'ESCALATE',
   PASSWORD_CHANGE: 'PASSWORD_CHANGE',
   PASSWORD_RESET: 'PASSWORD_RESET',
   PERMISSION_DENIED: 'PERMISSION_DENIED',
@@ -248,6 +294,9 @@ const ENUMS = Object.freeze({
   PAYMENT_METHOD,
   CASH_ADVANCE_STATUS,
   ISSUE_STATUS,
+  ISSUE_PRIORITY,
+  ISSUE_RISK_LEVEL,
+  ISSUE_CATEGORY,
   NOTIFICATION_CATEGORY,
   NOTIFICATION_TYPE,
   NOTIFICATION_EMAIL_STATUS,

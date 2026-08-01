@@ -180,8 +180,71 @@ Composite unique: (roleId, resource, action, scope).
 
 **Business rule**: multiple entries dengan role sama diperbolehkan (multiple PM per project). Historical entries dengan status Completed/Cancelled tetap disimpan.
 
-#### 3.4.11 `ProjectIssues` (Phase 2 — skema disiapkan sekarang)
-`id (ISS_*)`, `projectId (FK)`, `title`, `description`, `category`, `priority (Low/Med/High/Critical)`, `riskLevel`, `status (Open/InProgress/Resolved/Closed)`, `reportedBy (FK Employees)`, `assignedTo (FK Employees)`, `dueDate`, `resolvedAt`, `resolution`, `rootCause`, `lessonsLearned`, `escalatedTo`, audit.
+#### 3.4.11 `ProjectIssues` (Phase 2c)
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `ISS_*` |
+| issueNumber | string | UNIQUE, `ISS-YYYY-NNNN` |
+| projectId | string | FK → Projects.id |
+| milestoneId | string | FK → ProjectMilestones.id (nullable — flags milestone risk) |
+| title | string | required, 3..200 chars |
+| description | text | ≤ 4000 chars |
+| category | enum | Bug / Blocker / ChangeRequest / Question / Risk |
+| priority | enum | Low / Medium / High / Critical (drives SLA) |
+| riskLevel | enum | Low / Medium / High |
+| status | enum | Open / InProgress / Resolved / Closed |
+| reportedBy | string | FK → Users.id |
+| reportedAt | datetime | required at insert |
+| assignedTo | string | FK → Users.id (nullable while Open) |
+| assignedAt | datetime | |
+| assignedBy | string | FK → Users.id |
+| startedAt | datetime | set on Open → InProgress |
+| dueDate | date | optional target date |
+| resolvedAt | datetime | set on Resolved |
+| resolvedBy | string | FK → Users.id |
+| resolution | text | required on Resolved, 10..2000 chars |
+| closedAt | datetime | set on Closed |
+| closedBy | string | FK → Users.id |
+| reopenedAt | datetime | set on Reopen (Closed/Resolved → Open) |
+| reopenedBy | string | FK → Users.id |
+| reopenReason | text | required on Reopen, 5..500 chars |
+| rootCause | text | optional post-mortem field |
+| lessonsLearned | text | optional post-mortem field |
+| escalated | boolean | true once SLA breached OR manually escalated; cleared by Reopen |
+| escalatedAt | datetime | |
+| escalatedBy | string | FK → Users.id ('system' for SLA sweep) |
+| escalatedTo | string | FK → Users.id (nullable) |
+| escalationReason | text | 5..500 chars |
+| tags | string | comma-separated free text, ≤ 500 chars |
+| notes | text | ≤ 2000 chars |
+| audit fields | | |
+
+**State transitions**:
+```
+Open ──assign──▶ Open (assignedTo set)
+   │
+   └── start ─▶ InProgress ─ resolve ─▶ Resolved ─ close ─▶ Closed
+                     │             │           │
+                     └── reopen ───┴───────────┴──▶ Open  (clears `escalated`)
+```
+
+**Escalation**: `Config.ISSUE.SLA_DAYS_BY_PRIORITY` (Critical 1d, High 3d, Medium 7d, Low 14d, from `reportedAt`). `ReminderService` sets `escalated = true` once when breached; PMs + reporter + assignee + `escalatedTo` receive `ISSUE_ESCALATED`.
+
+#### 3.4.11a `IssueAttachments` (Phase 2c)
+| Column | Type | Constraint |
+|---|---|---|
+| id | string | PK, `ISA_*` |
+| issueId | string | FK → ProjectIssues.id |
+| driveFileId | string | Drive file id in `<project>/issues/<issueNumber>/` |
+| filename | string | ≤ 300 chars |
+| mimeType | string | allow-list: `application/pdf` or `image/*` |
+| sizeBytes | number | server-capped by `Config.ISSUE.MAX_ATTACHMENT_BYTES` (25 MB) |
+| thumbnailUrl | string | populated by Drive when available |
+| uploadedBy | string | FK → Users.id |
+| uploadedAt | datetime | |
+| audit fields | | |
+
+Soft-deleting a row does NOT trash the Drive file directly — `ProjectIssueService.removeAttachment` owns both steps.
 
 #### 3.4.12 `BudgetCategories` (seeded)
 `id (BCT_*)`, `code`, `name`, `description`, `isSystem`, audit.
@@ -363,8 +426,8 @@ Employees ──(N..1)── Departments
           ──(N..1)── Positions
           ──(1..N)── ProjectAssignments ──(N..1)── Projects
                                                        │
-Clients ──(1..N)── Projects ──(1..N)── ProjectMilestones
-                          ──(1..N)── ProjectIssues (Phase 2)
+Clients ──(1..N)── Projects ──(1..N)── ProjectMilestones ──(0..N)── ProjectIssues
+                          ──(1..N)── ProjectIssues (Phase 2c) ──(1..N)── IssueAttachments
                           ──(1..1)── Budgets ──(1..N)── BudgetDetails
                                                         │
                                                         └─(N..1)─ BudgetCategories
@@ -376,6 +439,7 @@ Clients ──(1..N)── Projects ──(1..N)── ProjectMilestones
 
 Users ──(1..N)── Notifications
 Users ──(1..N)── AuditLogs
+Users ──(1..N)── ProjectIssues (reporter / assignee / escalatedTo)
 ```
 
 ### 4.2 Cardinality Summary
@@ -392,6 +456,10 @@ Users ──(1..N)── AuditLogs
 | BudgetDetail ↔ CashAdvance | 1:N | 1 MA line bisa punya beberapa advance; `outstandingAdvanceAmount` = sum of Disbursed-not-Settled |
 | CashAdvance ↔ CashAdvanceAttachment | 1:N | receipts on settlement |
 | CashAdvance ↔ Expense | 0..1:1 | auto-drafted reimbursement Expense when actual > advance |
+| Project ↔ ProjectIssue | 1:N | 1 project banyak issue (Phase 2c) |
+| Milestone ↔ ProjectIssue | 0:N | optional linkage; issue can flag milestone risk |
+| ProjectIssue ↔ IssueAttachment | 1:N | evidence uploads (screenshots, logs, PDFs) |
+| User ↔ ProjectIssue | 1:N | reporter, assignee, escalatedTo are FK → Users |
 | User ↔ Notification | 1:N | |
 | User ↔ AuditLog | 1:N | |
 

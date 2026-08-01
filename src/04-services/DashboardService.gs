@@ -72,6 +72,9 @@ const DashboardService = (function () {
       cashAdvances: (typeof CashAdvanceRepository !== 'undefined')
         ? CashAdvanceRepository.findAll()
         : [],
+      issues: (typeof ProjectIssueRepository !== 'undefined')
+        ? ProjectIssueRepository.findAll()
+        : [],
     };
   }
 
@@ -126,6 +129,32 @@ const DashboardService = (function () {
         'account_balance_wallet',
         _fmtCurrency(outstandingAdvanceTotal) + ' out with staff', '#/cash-advances'),
     ];
+
+    // Phase 2c — Issues surface for Director oversight.
+    const openIssues = (s.issues || []).filter(function (i) {
+      return !i.isDeleted
+        && (i.status === ISSUE_STATUS.OPEN || i.status === ISSUE_STATUS.IN_PROGRESS);
+    });
+    const escalatedIssues = openIssues.filter(function (i) { return i.escalated === true; });
+    const criticalOpen = openIssues.filter(function (i) { return i.priority === ISSUE_PRIORITY.CRITICAL; });
+    view.cards.push(
+      _card('open_issues', 'Open issues', openIssues.length, 'report_problem',
+        escalatedIssues.length + ' escalated · ' + criticalOpen.length + ' Critical',
+        '#/issues')
+    );
+    view.tables.escalatedIssues = escalatedIssues.slice(0, 8).map(function (i) {
+      return {
+        id: i.id,
+        issueNumber: i.issueNumber,
+        title: i.title,
+        priority: i.priority,
+        projectId: i.projectId,
+        projectName: _lookupName(s.projects, i.projectId),
+        reportedAt: i.reportedAt,
+        escalatedAt: i.escalatedAt,
+        status: i.status,
+      };
+    });
 
     view.charts.expenseByMonth = _expenseByMonth(s.expenses, 6);
     view.charts.projectStatus = _projectStatusBreakdown(s.projects);
@@ -331,6 +360,15 @@ const DashboardService = (function () {
       return myProjectIds.indexOf(m.projectId) !== -1;
     });
 
+    // Phase 2c — Issues on my projects.
+    const myProjectIssues = (s.issues || []).filter(function (i) {
+      return !i.isDeleted && myProjectIds.indexOf(i.projectId) !== -1;
+    });
+    const myOpenIssues = myProjectIssues.filter(function (i) {
+      return i.status === ISSUE_STATUS.OPEN || i.status === ISSUE_STATUS.IN_PROGRESS;
+    });
+    const myEscalatedIssues = myOpenIssues.filter(function (i) { return i.escalated === true; });
+
     view.cards = [
       _card('my_projects', 'My active projects', activeMyProjects.length, 'folder_special',
         myProjects.length + ' total across all statuses', '#/projects'),
@@ -340,7 +378,23 @@ const DashboardService = (function () {
         pmInbox.length + ' expenses · ' + pmAdvanceInbox.length + ' cash advances', '#/approvals'),
       _card('my_overdue', 'Overdue milestones', myOverdue.length, 'schedule',
         myOverdue.length ? 'Attention needed' : 'On track'),
+      _card('my_issues', 'Open issues on my projects', myOpenIssues.length, 'report_problem',
+        myEscalatedIssues.length + ' escalated', '#/issues'),
     ];
+
+    view.tables.escalatedIssues = myEscalatedIssues.slice(0, 8).map(function (i) {
+      return {
+        id: i.id,
+        issueNumber: i.issueNumber,
+        title: i.title,
+        priority: i.priority,
+        projectId: i.projectId,
+        projectName: _lookupName(s.projects, i.projectId),
+        reportedAt: i.reportedAt,
+        assignedTo: i.assignedTo,
+        status: i.status,
+      };
+    });
 
     view.charts.teamAllocation = _teamAllocation(teamAssignments, myProjects, s.employees);
 
@@ -405,6 +459,22 @@ const DashboardService = (function () {
       return String(a.dueDate || '').localeCompare(String(b.dueDate || ''));
     });
 
+    // Phase 2c — issues where I'm the reporter or assignee.
+    const myIssues = (s.issues || []).filter(function (i) {
+      return !i.isDeleted
+        && (i.reportedBy === ctx.userId || i.assignedTo === ctx.userId);
+    });
+    const myOpenIssues = myIssues.filter(function (i) {
+      return i.status === ISSUE_STATUS.OPEN || i.status === ISSUE_STATUS.IN_PROGRESS;
+    });
+    const myAssignedIssues = myIssues.filter(function (i) {
+      return i.assignedTo === ctx.userId
+        && (i.status === ISSUE_STATUS.OPEN || i.status === ISSUE_STATUS.IN_PROGRESS);
+    });
+    const myResolvedAwaitingVerify = myIssues.filter(function (i) {
+      return i.reportedBy === ctx.userId && i.status === ISSUE_STATUS.RESOLVED;
+    });
+
     view.cards = [
       _card('my_assignments', 'Active assignments', myAssignments.length, 'group_work',
         myProjectIds.length + ' project' + (myProjectIds.length === 1 ? '' : 's'), '#/assignments'),
@@ -417,6 +487,9 @@ const DashboardService = (function () {
         '#/cash-advances'),
       _card('my_upcoming', 'Milestones · next 30d', upcoming.length, 'flag',
         'Includes anything overdue', '#/projects'),
+      _card('my_issues', 'Issues on my plate', myOpenIssues.length, 'report_problem',
+        myAssignedIssues.length + ' assigned to me · ' + myResolvedAwaitingVerify.length + ' awaiting my verify',
+        '#/issues'),
     ];
 
     view.tables.myAssignments = myAssignments.slice(0, 8).map(function (a) {
@@ -470,6 +543,24 @@ const DashboardService = (function () {
           expectedSettlementDate: a.expectedSettlementDate,
           projectName: _lookupName(s.projects, a.projectId),
           isOverdue: overdue,
+        };
+      });
+
+    // Phase 2c — issues awaiting my action (either mine to work, or mine to verify).
+    const myIssueQueue = myOpenIssues.concat(myResolvedAwaitingVerify);
+    view.tables.myIssues = myIssueQueue
+      .slice(0, 8)
+      .map(function (i) {
+        return {
+          id: i.id,
+          issueNumber: i.issueNumber,
+          title: i.title,
+          priority: i.priority,
+          status: i.status,
+          projectName: _lookupName(s.projects, i.projectId),
+          reportedAt: i.reportedAt,
+          escalated: i.escalated === true,
+          role: i.assignedTo === ctx.userId ? 'assignee' : 'reporter',
         };
       });
   }

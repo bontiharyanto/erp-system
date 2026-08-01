@@ -1,0 +1,136 @@
+<!--
+  Issue detail — full lifecycle view. Rendered by Issue.js when the route
+  matches #/issues/:id (Phase 2c).
+-->
+<div class="d-flex align-items-center justify-content-between mb-3">
+  <div>
+    <div class="text-muted small">
+      <a href="#/issues" class="text-decoration-none" id="erp-issue-detail-back">&larr; All issues</a>
+    </div>
+    <h4 class="mb-0" id="erp-issue-detail-title">Issue</h4>
+    <div class="text-muted small" id="erp-issue-detail-subtitle">&mdash;</div>
+  </div>
+  <div class="d-flex gap-2 flex-wrap" id="erp-issue-detail-actions"></div>
+</div>
+
+<div class="row g-3 mb-3">
+  <div class="col-md-3">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Status</div>
+        <div class="fs-5 fw-semibold" id="erp-issue-detail-status-badge">&mdash;</div>
+        <div class="text-muted small mt-1" id="erp-issue-detail-status-note">&mdash;</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-3">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Priority</div>
+        <div class="fs-5 fw-semibold" id="erp-issue-detail-priority">&mdash;</div>
+        <div class="text-muted small mt-1" id="erp-issue-detail-risk">&mdash;</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-3">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Assignee</div>
+        <div class="fw-semibold" id="erp-issue-detail-assignee">&mdash;</div>
+        <div class="text-muted small mt-1" id="erp-issue-detail-assigned-at">&mdash;</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-3">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Age / SLA</div>
+        <div class="fw-semibold" id="erp-issue-detail-age">&mdash;</div>
+        <div class="text-muted small mt-1" id="erp-issue-detail-sla">&mdash;</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="alert alert-danger d-flex align-items-center" id="erp-issue-detail-escalated-banner" style="display:none;">
+  <span class="material-icons me-2">bolt</span>
+  <div>
+    <strong>Escalated.</strong>
+    <span id="erp-issue-detail-escalated-body">&mdash;</span>
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-header bg-white fw-semibold">Details</div>
+  <div class="card-body">
+    <dl class="row mb-0">
+      <dt class="col-sm-3 text-muted">Number</dt>
+      <dd class="col-sm-9" id="erp-issue-detail-number">&mdash;</dd>
+
+      <dt class="col-sm-3 text-muted">Project</dt>
+      <dd class="col-sm-9" id="erp-issue-detail-project">&mdash;</dd>
+
+      <dt class="col-sm-3 text-muted">Milestone</dt>
+      <dd class="col-sm-9" id="erp-issue-detail-milestone">&mdash;</dd>
+
+      <dt class="col-sm-3 text-muted">Category</dt>
+      <dd class="col-sm-9" id="erp-issue-detail-category">&mdash;</dd>
+
+      <dt class="col-sm-3 text-muted">Description</dt>
+      <dd class="col-sm-9" id="erp-issue-detail-description" style="white-space:pre-wrap;">&mdash;</dd>
+
+      <dt class="col-sm-3 text-muted">Reported</dt>
+      <dd class="col-sm-9" id="erp-issue-detail-reporter">&mdash;</dd>
+
+      <dt class="col-sm-3 text-muted">Due date</dt>
+      <dd class="col-sm-9" id="erp-issue-detail-due">&mdash;</dd>
+
+      <dt class="col-sm-3 text-muted">Tags</dt>
+      <dd class="col-sm-9" id="erp-issue-detail-tags">&mdash;</dd>
+
+      <dt class="col-sm-3 text-muted">Notes</dt>
+      <dd class="col-sm-9" id="erp-issue-detail-notes">&mdash;</dd>
+    </dl>
+  </div>
+</div>
+
+<div class="card mb-3" id="erp-issue-detail-resolution-card" style="display:none;">
+  <div class="card-header bg-white fw-semibold">Resolution</div>
+  <div class="card-body">
+    <dl class="row mb-0">
+      <dt class="col-sm-3 text-muted">Resolved by</dt>
+      <dd class="col-sm-9" id="erp-issue-detail-resolver">&mdash;</dd>
+
+      <dt class="col-sm-3 text-muted">Resolution</dt>
+      <dd class="col-sm-9" id="erp-issue-detail-resolution" style="white-space:pre-wrap;">&mdash;</dd>
+
+      <dt class="col-sm-3 text-muted">Root cause</dt>
+      <dd class="col-sm-9" id="erp-issue-detail-rootcause" style="white-space:pre-wrap;">&mdash;</dd>
+
+      <dt class="col-sm-3 text-muted">Lessons learned</dt>
+      <dd class="col-sm-9" id="erp-issue-detail-lessons" style="white-space:pre-wrap;">&mdash;</dd>
+
+      <dt class="col-sm-3 text-muted">Closed</dt>
+      <dd class="col-sm-9" id="erp-issue-detail-closer">&mdash;</dd>
+
+      <dt class="col-sm-3 text-muted">Reopened</dt>
+      <dd class="col-sm-9" id="erp-issue-detail-reopen">&mdash;</dd>
+    </dl>
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-header bg-white fw-semibold d-flex align-items-center justify-content-between">
+    <span>Evidence &amp; attachments</span>
+    <label class="btn btn-sm btn-outline-primary mb-0" id="erp-issue-detail-attach-btn">
+      <span class="material-icons align-middle me-1" style="font-size:16px;">attach_file</span>
+      Attach file
+      <input type="file" id="erp-issue-detail-attach-input" hidden accept="application/pdf,image/*" />
+    </label>
+  </div>
+  <div class="card-body">
+    <div id="erp-issue-detail-attachments" class="row g-2">
+      <div class="col-12 text-muted small">No attachments yet.</div>
+    </div>
+  </div>
+</div>

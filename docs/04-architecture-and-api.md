@@ -64,6 +64,8 @@ erp-system/
 │   │   ├── ExpenseAttachmentRepository.gs
 │   │   ├── CashAdvanceRepository.gs
 │   │   ├── CashAdvanceAttachmentRepository.gs
+│   │   ├── ProjectIssueRepository.gs
+│   │   ├── IssueAttachmentRepository.gs
 │   │   ├── NotificationRepository.gs
 │   │   ├── AuditLogRepository.gs
 │   │   └── SettingRepository.gs
@@ -78,6 +80,7 @@ erp-system/
 │   │   ├── BudgetService.gs
 │   │   ├── ExpenseService.gs
 │   │   ├── CashAdvanceService.gs
+│   │   ├── ProjectIssueService.gs
 │   │   ├── ApprovalService.gs
 │   │   ├── NotificationService.gs
 │   │   ├── EmailService.gs
@@ -92,7 +95,8 @@ erp-system/
 │   │   ├── AssignmentValidator.gs
 │   │   ├── BudgetValidator.gs
 │   │   ├── ExpenseValidator.gs
-│   │   └── CashAdvanceValidator.gs
+│   │   ├── CashAdvanceValidator.gs
+│   │   └── IssueValidator.gs
 │   │
 │   ├── 06-controllers/
 │   │   ├── AuthController.gs
@@ -103,6 +107,7 @@ erp-system/
 │   │   ├── BudgetController.gs
 │   │   ├── ExpenseController.gs
 │   │   ├── CashAdvanceController.gs
+│   │   ├── IssueController.gs
 │   │   ├── DashboardController.gs
 │   │   └── NotificationController.gs
 │   │
@@ -315,6 +320,24 @@ Semua controller return:
 | `cashAdvance.finalizeSettlement` | `{id, comment?}` (Finance; auto-drafts overspend Expense) |
 | `cashAdvance.delete` | `{id}` (Draft only) |
 | `cashAdvance.listOutstanding` | `{}` (Finance dashboard) |
+
+**Project Issues (Phase 2c)**
+| Action | Payload |
+|---|---|
+| `issue.list` | `{projectId?, milestoneId?, status?, priority?, category?, assignedTo?, reportedBy?, mine?, openOnly?, escalatedOnly?}` |
+| `issue.get` | `{id}` — returns issue + attachments |
+| `issue.listOpen` | `{}` — Open/InProgress across visible projects (dashboards) |
+| `issue.assignableUsers` | `{}` — active users for the assignee dropdown |
+| `issue.upsert` | `{id?, projectId, milestoneId?, title, description?, category, priority, riskLevel?, dueDate?, assignedTo?, tags?, notes?}` |
+| `issue.assign` | `{id, assignedTo, comment?}` |
+| `issue.start` | `{id}` (Open → InProgress; requires assignee) |
+| `issue.resolve` | `{id, resolution, rootCause?, lessonsLearned?}` |
+| `issue.close` | `{id, comment?}` |
+| `issue.reopen` | `{id, reopenReason}` (clears `escalated` flag) |
+| `issue.escalate` | `{id, escalationReason, escalatedTo?}` |
+| `issue.attach` | `{issueId, filename, mimeType, dataBase64}` |
+| `issue.removeAttachment` | `{id}` |
+| `issue.delete` | `{id}` (Open + unassigned only) |
 
 **Dashboard**
 | Action | Payload |

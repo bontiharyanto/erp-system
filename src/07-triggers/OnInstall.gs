@@ -62,11 +62,30 @@ const OnInstall = (function () {
       'id', 'projectId', 'employeeId', 'role', 'assignmentStatus',
       'allocationPercentage', 'startDate', 'endDate', 'remarks',
     ],
+    // Phase 2c — Project Issues (issue register + SLA escalation).
+    // Kept a compact-but-complete layout; new columns after the initial
+    // Phase-0 stub live behind `migrateProjectIssues()`.
     [SHEETS.ISSUES]: [
-      'id', 'projectId', 'title', 'description', 'category',
-      'priority', 'riskLevel', 'status',
-      'reportedBy', 'assignedTo', 'dueDate', 'resolvedAt',
-      'resolution', 'rootCause', 'lessonsLearned', 'escalatedTo',
+      'id', 'issueNumber',
+      'projectId', 'milestoneId',
+      'title', 'description',
+      'category', 'priority', 'riskLevel',
+      'status',
+      'reportedBy', 'reportedAt',
+      'assignedTo', 'assignedAt', 'assignedBy',
+      'startedAt',
+      'dueDate',
+      'resolvedAt', 'resolvedBy', 'resolution',
+      'closedAt', 'closedBy',
+      'reopenedAt', 'reopenedBy', 'reopenReason',
+      'rootCause', 'lessonsLearned',
+      'escalated', 'escalatedAt', 'escalatedBy', 'escalatedTo', 'escalationReason',
+      'tags', 'notes',
+    ],
+    [SHEETS.ISSUE_ATTACHMENTS]: [
+      'id', 'issueId',
+      'driveFileId', 'filename', 'mimeType', 'sizeBytes', 'thumbnailUrl',
+      'uploadedBy', 'uploadedAt',
     ],
 
     [SHEETS.BUDGET_CATEGORIES]: ['id', 'code', 'name', 'description', 'isSystem'],
@@ -1083,6 +1102,51 @@ const OnInstall = (function () {
     return result;
   }
 
+  // -------------------------------------------------------------------------
+  // migrateProjectIssues — Phase 2c retrofit
+  //
+  // Ensures the ProjectIssues sheet has the expanded Phase-2c schema
+  // (issueNumber, escalation fields, resolution/close fields, etc.) and
+  // creates the new IssueAttachments sheet. Idempotent — safe to run on
+  // a fresh workspace (nothing to add) or on a workspace that pre-dates
+  // Phase 2c (backfills missing columns onto the existing ProjectIssues
+  // sheet without touching row data).
+  //
+  // No row-level data mutation. Existing issue rows (if any) will simply
+  // have empty cells for the new columns — that's fine because
+  // ProjectIssueRepository treats missing values as defaults.
+  // -------------------------------------------------------------------------
+  function migrateProjectIssues() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = {
+      sheetsCreated: [],
+      columnsAdded: {},
+    };
+
+    _ensureSheet(ss, SHEETS.ISSUES, [], result);
+    _ensureSheet(ss, SHEETS.ISSUE_ATTACHMENTS, [], result);
+
+    // Backfill the ProjectIssues sheet with any Phase-2c columns that
+    // weren't part of the original Phase-0 stub schema.
+    _ensureColumns(ss, SHEETS.ISSUES, [
+      'issueNumber', 'milestoneId',
+      'reportedAt', 'assignedAt', 'assignedBy',
+      'startedAt',
+      'resolvedBy',
+      'closedAt', 'closedBy',
+      'reopenedAt', 'reopenedBy', 'reopenReason',
+      'escalated', 'escalatedAt', 'escalatedBy', 'escalationReason',
+      'tags', 'notes',
+    ], result);
+
+    console.log('ProjectIssue migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
   return {
     setupSpreadsheet: setupSpreadsheet,
     setupDriveRoot: setupDriveRoot,
@@ -1099,6 +1163,7 @@ const OnInstall = (function () {
     migrateApprovalChain: migrateApprovalChain,
     migrateNotifications: migrateNotifications,
     migrateCashAdvance: migrateCashAdvance,
+    migrateProjectIssues: migrateProjectIssues,
     installNotificationTriggers: installNotificationTriggers,
     uninstallNotificationTriggers: uninstallNotificationTriggers,
     installBackupTrigger: installBackupTrigger,
@@ -1182,6 +1247,10 @@ function migrateApprovalChain() {
 
 function migrateCashAdvance() {
   return OnInstall.migrateCashAdvance();
+}
+
+function migrateProjectIssues() {
+  return OnInstall.migrateProjectIssues();
 }
 
 function installBackupTrigger() {
