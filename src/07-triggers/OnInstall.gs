@@ -361,6 +361,55 @@ const OnInstall = (function () {
       'retryCount',
     ],
 
+    // Phase 3a — Timesheet header (one row per employee × week).
+    // The `weekStartDate` is always the Monday of the week (ISO week
+    // convention, `Config.TIMESHEET.WEEK_START` = 1). `weekEndDate` is
+    // derived (Sunday) but stored so lookups can filter without date
+    // arithmetic. `totalHours` and `totalBillableHours` are recomputed
+    // by `TimesheetService` on every save and are the source of truth
+    // for dashboard rollups — do NOT edit them by hand.
+    [SHEETS.TIMESHEETS]: [
+      'id',
+      'number',            // TS-YYYY-Wnn-#### e.g. TS-2026-W31-0001
+      'employeeId',
+      'weekStartDate',     // ISO date, always a Monday
+      'weekEndDate',       // ISO date, always a Sunday, derived
+      'weekLabel',         // '2026-W31' — for grouping / display
+      'status',            // TIMESHEET_STATUS enum
+      'totalHours',        // sum(entries.hours)
+      'totalBillableHours',
+      'notes',             // free-form weekly note by employee
+      'primaryProjectId',  // project with the most hours; used for approver routing
+      'submittedAt',
+      'submittedBy',
+      'approvedAt',
+      'approvedBy',
+      'rejectedAt',
+      'rejectedBy',
+      'rejectionReason',
+      'lockedAt',
+      'lockedBy',
+    ],
+
+    // Phase 3a — one row per (timesheet, date, project?, milestone?).
+    // `employeeId` is denormalised so scope filters can hit this sheet
+    // directly without joining Timesheets. `hours` is stored in the
+    // `Config.TIMESHEET.HOURS_STEP` (default 0.25) grid — validation
+    // enforces the step. `billable` is copied from
+    // `Config.TIMESHEET.DEFAULT_BILLABLE` on insert but can be
+    // overridden per row.
+    [SHEETS.TIMESHEET_ENTRIES]: [
+      'id',
+      'timesheetId',
+      'employeeId',
+      'date',           // ISO date; must fall within [weekStartDate, weekEndDate]
+      'projectId',      // nullable when Config.TIMESHEET.ALLOW_INTERNAL_HOURS=true
+      'milestoneId',    // nullable
+      'hours',          // number, multiple of HOURS_STEP
+      'billable',       // boolean
+      'description',    // free-form, per-entry
+    ],
+
     [SHEETS.NOTIFICATIONS]: [
       'id', 'userId', 'category', 'type',
       'title', 'body', 'link',
@@ -1638,6 +1687,32 @@ const OnInstall = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // migrateTimesheet — Phase 3a retrofit
+  //
+  // Ensures the two Timesheet sheets exist. Idempotent — safe to run on
+  // a fresh workspace (creates the sheets) or on an existing workspace
+  // that pre-dates Phase 3a. Also re-runs the seed of the new
+  // `timesheet` permission rows since role permissions are frozen in
+  // the sheet and won't pick up matrix additions until re-seeded.
+  // -------------------------------------------------------------------------
+  function migrateTimesheet() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = { sheetsCreated: [], columnsAdded: {} };
+
+    _ensureSheet(ss, SHEETS.TIMESHEETS, SCHEMA[SHEETS.TIMESHEETS], result);
+    _ensureColumns(ss, SHEETS.TIMESHEETS, SCHEMA[SHEETS.TIMESHEETS], result);
+    _ensureSheet(ss, SHEETS.TIMESHEET_ENTRIES, SCHEMA[SHEETS.TIMESHEET_ENTRIES], result);
+    _ensureColumns(ss, SHEETS.TIMESHEET_ENTRIES, SCHEMA[SHEETS.TIMESHEET_ENTRIES], result);
+
+    console.log('Timesheet migration:');
+    console.log('  sheets created: ' + (result.sheetsCreated.join(', ') || '(none)'));
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
   // migrateUserTheme — Phase 2j retrofit
   //
   // Appends the `theme` column to `Users`. Blank cells are interpreted
@@ -1682,6 +1757,7 @@ const OnInstall = (function () {
       ['migrateImportJobs',      migrateImportJobs],
       ['migrateCalendarSync',    migrateCalendarSync],
       ['migrateUserTheme',       migrateUserTheme],
+      ['migrateTimesheet',       migrateTimesheet],
     ];
     const summary = { ok: [], failed: [] };
     steps.forEach(function (pair) {
@@ -1702,6 +1778,73 @@ const OnInstall = (function () {
     console.log('  failed: ' + (summary.failed.map(function (f) { return f.name; }).join(', ') || '(none)'));
     console.log('==========================================================');
     return summary;
+  }
+
+  /**
+   * Force-authorize every OAuth scope declared in appsscript.json.
+   *
+   * Apps Script consent is scoped: even when the manifest lists a
+   * scope, the *deploying user* only actually consents to it the
+   * first time a function invokes an API in that scope from the
+   * editor. If a phase adds a brand-new scope (e.g. Phase 2i added
+   * Calendar), the deployed web app will fail with
+   *   "The script does not have permission to perform that action.
+   *    Required permissions: (…/calendar || …/feeds)"
+   * until the deployer runs *some* function that statically references
+   * that API — because Apps Script's scope detection is static
+   * per-invocation.
+   *
+   * This helper touches every sensitive service the ERP declares
+   * so that a single run from the editor (Run → authorizeAllScopes)
+   * covers everything at once and the deployed web app immediately
+   * regains full functionality. All calls are read-only and safe.
+   *
+   * Idempotent — safe to re-run after any future scope addition.
+   */
+  function authorizeAllScopes() {
+    const results = { ok: [], failed: [] };
+
+    function step(name, fn) {
+      try {
+        fn();
+        results.ok.push(name);
+        console.log('authorize.ok: ' + name);
+      } catch (e) {
+        results.failed.push({ name: name, err: String(e && e.message ? e.message : e) });
+        console.warn('authorize.failed: ' + name + ' — ' + e.message);
+      }
+    }
+
+    step('spreadsheets', function () {
+      SpreadsheetApp.openById(Config.SPREADSHEET_ID).getName();
+    });
+    step('drive', function () {
+      DriveApp.getRootFolder().getName();
+    });
+    step('gmail.send', function () {
+      MailApp.getRemainingDailyQuota();
+    });
+    step('script.scriptapp', function () {
+      ScriptApp.getProjectTriggers().length;
+    });
+    step('script.container.ui', function () {
+      HtmlService.createHtmlOutput('<b>ok</b>').getContent();
+    });
+    step('userinfo.email', function () {
+      Session.getActiveUser().getEmail();
+    });
+    step('script.storage', function () {
+      PropertiesService.getScriptProperties().getKeys();
+    });
+    step('script.locale', function () {
+      Session.getScriptTimeZone();
+    });
+    step('calendar', function () {
+      CalendarApp.getAllOwnedCalendars();
+    });
+
+    console.log('authorizeAllScopes summary: ' + JSON.stringify(results));
+    return results;
   }
 
   return {
@@ -1728,7 +1871,9 @@ const OnInstall = (function () {
     migrateImportJobs: migrateImportJobs,
     migrateCalendarSync: migrateCalendarSync,
     migrateUserTheme: migrateUserTheme,
+    migrateTimesheet: migrateTimesheet,
     migrateAll: migrateAll,
+    authorizeAllScopes: authorizeAllScopes,
     installNotificationTriggers: installNotificationTriggers,
     uninstallNotificationTriggers: uninstallNotificationTriggers,
     installBackupTrigger: installBackupTrigger,
@@ -1846,8 +1991,29 @@ function migrateUserTheme() {
   return OnInstall.migrateUserTheme();
 }
 
+function migrateTimesheet() {
+  return OnInstall.migrateTimesheet();
+}
+
 function migrateAll() {
   return OnInstall.migrateAll();
+}
+
+/**
+ * Force-authorize every OAuth scope declared in appsscript.json.
+ *
+ * Run this ONCE from the Apps Script editor (Run → authorizeAllScopes)
+ * as the deploying user whenever a new phase adds a scope that the
+ * deployer has not previously consented to (e.g. Phase 2i's Calendar
+ * scope). Without it the deployed web app hits
+ *   "The script does not have permission to perform that action.
+ *    Required permissions: (…/calendar || …/feeds)"
+ * when RPC handlers actually call the new API.
+ *
+ * All calls inside are read-only and side-effect-free.
+ */
+function authorizeAllScopes() {
+  return OnInstall.authorizeAllScopes();
 }
 
 function installBackupTrigger() {

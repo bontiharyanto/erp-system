@@ -265,6 +265,7 @@ const NOTIFICATION_CATEGORY = Object.freeze({
   CASH_ADVANCE: 'CashAdvance',
   ISSUE: 'Issue',
   PETTY_CASH: 'PettyCash',
+  TIMESHEET: 'Timesheet',
   SYSTEM: 'System',
 });
 
@@ -321,6 +322,13 @@ const NOTIFICATION_TYPE = Object.freeze({
   MILESTONE_OVERDUE: 'MilestoneOverdue',      // any day past due
   ASSIGNMENT_ENDING_SOON: 'AssignmentEndingSoon', // 7d before endDate
   ASSIGNMENT_ENDING_TODAY: 'AssignmentEndingToday', // endDate = today
+  // Timesheet — Phase 3a
+  TIMESHEET_SUBMITTED: 'TimesheetSubmitted',       // → approver(s)
+  TIMESHEET_STEP_PENDING: 'TimesheetStepPending',   // → assigned approver on step advance (unused today, kept for parity)
+  TIMESHEET_APPROVED: 'TimesheetApproved',          // → employee
+  TIMESHEET_REJECTED: 'TimesheetRejected',          // → employee (with reason)
+  TIMESHEET_WEEKLY_REMINDER: 'TimesheetWeeklyReminder', // → employee, Fri EOD
+  TIMESHEET_LOCKED: 'TimesheetLocked',              // → employee (period locked, no more edits)
 });
 
 /** Delivery status for the email side-channel (β2). */
@@ -380,6 +388,7 @@ const AUDIT_MODULE = Object.freeze({
   SAVED_FILTER: 'savedFilter',
   IMPORT: 'import',
   CALENDAR: 'calendar',
+  TIMESHEET: 'timesheet',
   SETTING: 'setting',
 });
 
@@ -511,6 +520,26 @@ const CALENDAR_RESOURCE_TYPE = Object.freeze({
 });
 
 /**
+ * Weekly timesheet state machine (Phase 3a).
+ *
+ * A timesheet header (one row per employee × week) travels through:
+ *   Draft ─────────► Submitted ──► Approved ──► Locked
+ *      ▲                │
+ *      └───────────  Rejected  (with reason; goes back to Draft-editable)
+ *
+ * `Locked` is a batch operation performed by OM / Admin to freeze a
+ * closed period (typically month-end). No further edits, no unlock
+ * without an explicit administrative action.
+ */
+const TIMESHEET_STATUS = Object.freeze({
+  DRAFT: 'Draft',
+  SUBMITTED: 'Submitted',
+  APPROVED: 'Approved',
+  REJECTED: 'Rejected',
+  LOCKED: 'Locked',
+});
+
+/**
  * User-visible UI theme (Phase 2j).
  *
  * `light` and `dark` are explicit choices. `auto` defers to the OS
@@ -589,6 +618,7 @@ const ENUMS = Object.freeze({
   CALENDAR_SYNC_STATUS,
   CALENDAR_RESOURCE_TYPE,
   USER_THEME,
+  TIMESHEET_STATUS,
   NOTIFICATION_CATEGORY,
   NOTIFICATION_TYPE,
   NOTIFICATION_EMAIL_STATUS,

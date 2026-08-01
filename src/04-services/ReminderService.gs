@@ -96,6 +96,35 @@ const ReminderService = (function () {
       summary.calendar.errors++;
       console.warn('Calendar sweep failed: ' + e.message);
     }
+    // Phase 3a — Timesheet weekly reminder + auto-lock. The service
+    // guards internally on `Config.TIMESHEET.REMINDER_DAY` /
+    // `AUTO_LOCK_AFTER_DAYS`, so calling every day is safe and the
+    // sweep no-ops on non-matching days.
+    summary.timesheet = {
+      reminderChecked: 0, reminderSent: 0, reminderSkipped: 0,
+      lockChecked: 0, locked: 0, lockSkipped: 0,
+      errors: 0,
+    };
+    try {
+      if (typeof TimesheetService !== 'undefined') {
+        const rBucket = { checked: 0, reminded: 0, skipped: 0, errors: 0 };
+        TimesheetService.runWeeklyReminderSweep(rBucket);
+        summary.timesheet.reminderChecked = rBucket.checked;
+        summary.timesheet.reminderSent = rBucket.reminded;
+        summary.timesheet.reminderSkipped = rBucket.skipped;
+        summary.timesheet.errors += rBucket.errors;
+
+        const lBucket = { checked: 0, locked: 0, skipped: 0, errors: 0 };
+        TimesheetService.runAutoLockSweep(lBucket);
+        summary.timesheet.lockChecked = lBucket.checked;
+        summary.timesheet.locked = lBucket.locked;
+        summary.timesheet.lockSkipped = lBucket.skipped;
+        summary.timesheet.errors += lBucket.errors;
+      }
+    } catch (e) {
+      summary.timesheet.errors++;
+      console.warn('Timesheet sweeps failed: ' + e.message);
+    }
     summary.finishedAt = DateUtil.nowIso();
     console.log('ReminderService: ' + JSON.stringify(summary));
     return summary;

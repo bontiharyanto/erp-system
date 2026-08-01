@@ -883,6 +883,103 @@ const NotificationService = (function () {
   }
 
   // -----------------------------------------------------------------
+  // Timesheet lifecycle (Phase 3a)
+  //
+  // Recipients are always passed in by TimesheetService — this file
+  // never resolves approvers itself for timesheets, because the
+  // approver rules ("any PM of any project on this week + OM users")
+  // live with the module.
+  // -----------------------------------------------------------------
+
+  function _timesheetTitle(rec) {
+    const emp = rec && rec.employeeName ? rec.employeeName + ' — ' : '';
+    return emp + (rec && rec.weekLabel ? rec.weekLabel : 'timesheet');
+  }
+
+  function emitTimesheetSubmitted(record, recipientUserIds, ctx) {
+    if (!record) return;
+    _safe(function () {
+      _emitToMany(recipientUserIds || [], {
+        category: NOTIFICATION_CATEGORY.TIMESHEET,
+        type: NOTIFICATION_TYPE.TIMESHEET_SUBMITTED,
+        title: 'Timesheet submitted',
+        body: _timesheetTitle(record) + ' submitted by ' + _actorLabel(ctx) + ' — ' +
+          (record.totalHours || 0) + ' h total (' + (record.totalBillableHours || 0) + ' h billable). Review in the Approval Inbox.',
+        link: '#/timesheets/' + record.id,
+        relatedType: 'timesheet',
+        relatedId: record.id,
+      }, ctx);
+    });
+  }
+
+  function emitTimesheetApproved(record, recipientUserIds, ctx) {
+    if (!record) return;
+    _safe(function () {
+      _emitToMany(recipientUserIds || [], {
+        category: NOTIFICATION_CATEGORY.TIMESHEET,
+        type: NOTIFICATION_TYPE.TIMESHEET_APPROVED,
+        title: 'Timesheet approved',
+        body: _timesheetTitle(record) + ' was approved by ' + _actorLabel(ctx) + '.',
+        link: '#/timesheets/' + record.id,
+        relatedType: 'timesheet',
+        relatedId: record.id,
+      }, ctx);
+    });
+  }
+
+  function emitTimesheetRejected(record, recipientUserIds, ctx, reason) {
+    if (!record) return;
+    _safe(function () {
+      _emitToMany(recipientUserIds || [], {
+        category: NOTIFICATION_CATEGORY.TIMESHEET,
+        type: NOTIFICATION_TYPE.TIMESHEET_REJECTED,
+        title: 'Timesheet rejected',
+        body: _timesheetTitle(record) + ' was rejected by ' + _actorLabel(ctx) +
+          '. Reason: ' + (reason || '(no reason given)') + '. Edit and re-submit.',
+        link: '#/timesheets/' + record.id,
+        relatedType: 'timesheet',
+        relatedId: record.id,
+      }, ctx);
+    });
+  }
+
+  function emitTimesheetLocked(record, recipientUserIds, ctx) {
+    if (!record) return;
+    _safe(function () {
+      _emitToMany(recipientUserIds || [], {
+        category: NOTIFICATION_CATEGORY.TIMESHEET,
+        type: NOTIFICATION_TYPE.TIMESHEET_LOCKED,
+        title: 'Timesheet locked',
+        body: _timesheetTitle(record) + ' has been locked. Contact your OM or Admin if a change is needed.',
+        link: '#/timesheets/' + record.id,
+        relatedType: 'timesheet',
+        relatedId: record.id,
+      }, ctx);
+    });
+  }
+
+  /**
+   * Weekly nag sent from `TimesheetService.runWeeklyReminderSweep`.
+   * Recipients are always the employees themselves; caller resolves
+   * the user id from the employee record so we don't have to.
+   */
+  function emitTimesheetReminder(record, recipientUserIds) {
+    if (!record) return;
+    _safe(function () {
+      _emitToMany(recipientUserIds || [], {
+        category: NOTIFICATION_CATEGORY.TIMESHEET,
+        type: NOTIFICATION_TYPE.TIMESHEET_WEEKLY_REMINDER,
+        title: 'Timesheet due today',
+        body: 'Your timesheet for ' + (record.weekLabel || 'this week') +
+          ' is still in Draft. Submit it before end-of-day so approvals stay on schedule.',
+        link: '#/timesheets/' + record.id,
+        relatedType: 'timesheet',
+        relatedId: record.id,
+      }, { userId: 'system' });
+    });
+  }
+
+  // -----------------------------------------------------------------
   // Query API — used by NotificationController + the Bell UI
   // -----------------------------------------------------------------
 
@@ -1134,6 +1231,12 @@ const NotificationService = (function () {
     // Reminders (Phase 1f-β2)
     emitMilestoneReminder: emitMilestoneReminder,
     emitAssignmentEndingReminder: emitAssignmentEndingReminder,
+    // Timesheet (Phase 3a)
+    emitTimesheetSubmitted: emitTimesheetSubmitted,
+    emitTimesheetApproved: emitTimesheetApproved,
+    emitTimesheetRejected: emitTimesheetRejected,
+    emitTimesheetLocked: emitTimesheetLocked,
+    emitTimesheetReminder: emitTimesheetReminder,
 
     // Query
     list: list,

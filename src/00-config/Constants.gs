@@ -33,6 +33,8 @@ const SHEETS = Object.freeze({
   SAVED_FILTERS: 'SavedFilters',
   IMPORT_JOBS: 'ImportJobs',
   CALENDAR_SYNC_MAP: 'CalendarSyncMap',
+  TIMESHEETS: 'Timesheets',
+  TIMESHEET_ENTRIES: 'TimesheetEntries',
   NOTIFICATIONS: 'Notifications',
   USER_PREFERENCES: 'UserPreferences',
   AUDIT_LOGS: 'AuditLogs',
@@ -68,6 +70,8 @@ const ID_PREFIX = Object.freeze({
   SAVED_FILTER: 'FLT',
   IMPORT_JOB: 'IMP',
   CALENDAR_SYNC: 'CSM',
+  TIMESHEET: 'TS',
+  TIMESHEET_ENTRY: 'TSE',
   NOTIFICATION: 'NTF',
   USER_PREFERENCE: 'PRF',
   AUDIT_LOG: 'LOG',
@@ -112,6 +116,7 @@ const REGEX = Object.freeze({
   PETTY_CASH_ENTRY_NUMBER: /^PCE-\d{4}-\d{4,}$/,
   PETTY_CASH_RECON_NUMBER: /^PCR-\d{4}-\d{2,}$/,
   BUDGET_REQUEST_NUMBER: /^BRQ-\d{4}-\d{4,}$/,
+  TIMESHEET_NUMBER: /^TS-\d{4}-W\d{2}-\d{3,}$/,
 });
 
 /** Public actions that skip session authentication. */

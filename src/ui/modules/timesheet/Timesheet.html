@@ -1,0 +1,115 @@
+<!--
+  Timesheet list view (Phase 3a).
+
+  Layout:
+    - Header with metrics (this-week draft/submitted/approved + pending-for-me)
+    - Filter bar (status + employee (admin/OM/PM) + week + mine)
+    - Table of weekly rows, one per (employee × week)
+    - Row clicks navigate to the weekly editor (detail view)
+    - "This week" button opens the current week directly
+
+  Approver actions (Approve / Reject) live on the detail view for
+  audit clarity — the row-level actions here are just Open + Submit.
+-->
+<div id="erp-ts-list-view">
+  <div class="d-flex align-items-center justify-content-between mb-3">
+    <div>
+      <h4 class="mb-1">Timesheets</h4>
+      <p class="text-muted small mb-0">
+        Log weekly hours by project and milestone. Draft &rarr; Submit &rarr; PM/OM approve &rarr; Locked.
+      </p>
+    </div>
+    <div class="d-flex gap-2">
+      <button class="btn btn-outline-secondary" id="erp-ts-open-current-btn">
+        <span class="material-icons align-middle me-1" style="font-size:18px;">today</span>
+        My current week
+      </button>
+    </div>
+  </div>
+
+  <!-- Quick metrics -->
+  <div class="row g-3 mb-3" id="erp-ts-metrics">
+    <div class="col-md-3">
+      <div class="card"><div class="card-body py-3">
+        <div class="text-muted small text-uppercase">This week · draft</div>
+        <div class="fs-4 fw-semibold" id="erp-ts-metric-draft">—</div>
+      </div></div>
+    </div>
+    <div class="col-md-3">
+      <div class="card"><div class="card-body py-3">
+        <div class="text-muted small text-uppercase">This week · submitted</div>
+        <div class="fs-4 fw-semibold" id="erp-ts-metric-submitted">—</div>
+      </div></div>
+    </div>
+    <div class="col-md-3">
+      <div class="card"><div class="card-body py-3">
+        <div class="text-muted small text-uppercase">This week · approved</div>
+        <div class="fs-4 fw-semibold" id="erp-ts-metric-approved">—</div>
+      </div></div>
+    </div>
+    <div class="col-md-3">
+      <div class="card"><div class="card-body py-3">
+        <div class="text-muted small text-uppercase">Awaiting my approval</div>
+        <div class="fs-4 fw-semibold" id="erp-ts-metric-pending">—</div>
+      </div></div>
+    </div>
+  </div>
+
+  <!-- Filter bar -->
+  <div class="card mb-3">
+    <div class="card-body py-3">
+      <div class="row g-2">
+        <div class="col-md-2">
+          <label class="form-label small text-muted mb-1">Status</label>
+          <select class="form-select form-select-sm" id="erp-ts-filter-status">
+            <option value="">All statuses</option>
+            <option value="Draft">Draft</option>
+            <option value="Submitted">Submitted</option>
+            <option value="Approved">Approved</option>
+            <option value="Rejected">Rejected</option>
+            <option value="Locked">Locked</option>
+          </select>
+        </div>
+        <div class="col-md-3">
+          <label class="form-label small text-muted mb-1">Week starting</label>
+          <input type="date" class="form-control form-control-sm" id="erp-ts-filter-week">
+        </div>
+        <div class="col-md-2 d-flex align-items-end">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="erp-ts-filter-mine">
+            <label class="form-check-label small" for="erp-ts-filter-mine">Only mine</label>
+          </div>
+        </div>
+        <div class="col-md-2 d-flex align-items-end">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="erp-ts-filter-awaiting">
+            <label class="form-check-label small" for="erp-ts-filter-awaiting">Awaiting my approval</label>
+          </div>
+        </div>
+        <div class="col-md-1 d-flex align-items-end">
+          <button class="btn btn-outline-secondary btn-sm w-100" id="erp-ts-filter-clear">Clear</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th>Week</th>
+            <th>Employee</th>
+            <th class="text-end">Hours</th>
+            <th class="text-end">Billable</th>
+            <th>Status</th>
+            <th class="text-end" style="width:120px;">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="erp-ts-rows">
+          <tr><td colspan="6" class="text-center text-muted py-4">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>

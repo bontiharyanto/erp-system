@@ -65,6 +65,83 @@ const AuthService = (function () {
     }
   }
 
+  /**
+   * Auto-link a User to an Employee record by shared email address.
+   *
+   * Onboarding UX helper (Phase 3a follow-up): when a User row has an
+   * empty `employeeId` but there is an Employee row with the same email
+   * (case-insensitive), we set the link automatically instead of forcing
+   * an admin to paste the ID by hand. This unblocks the Timesheet module
+   * (which requires `ctx.employeeId`) for legitimate self-onboarded
+   * accounts.
+   *
+   * Safety:
+   *   - No-op when user.employeeId is already set (never overrides).
+   *   - No-op when there is no matching Employee row (many admin /
+   *     outsource accounts intentionally have no Employee — those users
+   *     will continue to see the "not linked" message where appropriate).
+   *   - Email uniqueness is already enforced by EmployeeRepository.insert
+   *     and .update, so at most one candidate can exist.
+   *   - Records an audit trail with `reason: 'auto_link_by_email'`.
+   *
+   * @param user Raw User record (with .id, .email, .employeeId).
+   * @param ctx  Actor context. If missing, we synthesise a 'system' actor
+   *             so the initial link during `login()` (before session
+   *             exists) still audits cleanly.
+   * @return The linked employee id (string) when a link was newly made,
+   *         or null when nothing changed.
+   */
+  function _autoLinkEmployeeByEmail(user, ctx) {
+    if (!user || user.employeeId) return null;
+    if (!user.email) return null;
+
+    let emp = null;
+    try {
+      emp = EmployeeRepository.findByEmail(user.email);
+    } catch (e) {
+      Log.warn('auth.autolink.lookup_failed', { userId: user.id, err: String(e) });
+      return null;
+    }
+    if (!emp || !emp.id) return null;
+
+    const actorCtx = (ctx && ctx.userId)
+      ? ctx
+      : { userId: 'system', userEmail: user.email };
+
+    try {
+      UserRepository.update(user.id, { employeeId: emp.id }, actorCtx);
+    } catch (e) {
+      Log.warn('auth.autolink.update_failed', {
+        userId: user.id,
+        employeeId: emp.id,
+        err: String(e),
+      });
+      return null;
+    }
+
+    try {
+      AuditService.log(
+        {
+          action: AUDIT_ACTION.UPDATE,
+          module: AUDIT_MODULE.USER,
+          entityId: user.id,
+          oldValue: { employeeId: null },
+          newValue: { employeeId: emp.id, reason: 'auto_link_by_email' },
+        },
+        actorCtx
+      );
+    } catch (e) {
+      Log.warn('auth.autolink.audit_failed', { userId: user.id, err: String(e) });
+    }
+
+    Log.info('auth.autolink.success', {
+      userId: user.id,
+      employeeId: emp.id,
+      email: user.email,
+    });
+    return emp.id;
+  }
+
   // ---------- login ----------
 
   function login(payload, ctx) {
@@ -114,10 +191,16 @@ const AuthService = (function () {
         throw AuthError('Your account has no role assigned. Contact your administrator.');
       }
 
+      // Phase 3a follow-up — if this User row has no Employee link but an
+      // Employee record with the same email exists, wire them up now so
+      // the new session carries the correct employeeId from the start.
+      const linkedEmpId = _autoLinkEmployeeByEmail(user, { userId: 'system' });
+      const effectiveEmployeeId = linkedEmpId || user.employeeId || null;
+
       const created = SessionStore.create(
         user.id,
         role.code,
-        user.employeeId || null,
+        effectiveEmployeeId,
         !!payload.remember,
         { ip: ctx && ctx.ip, ua: ctx && ctx.ua }
       );
@@ -127,13 +210,19 @@ const AuthService = (function () {
         { userId: user.id, userEmail: user.email }
       );
 
+      // Re-read the user if we linked an employee mid-flow so the
+      // client-facing user view reflects the fresh employeeId.
+      const publicUser = linkedEmpId
+        ? (UserRepository.findById(user.id) || user)
+        : user;
+
       return Response.ok({
         session: {
           token: created.token,
           expiresAt: created.payload.expiresAt,
           remember: created.payload.remember,
         },
-        user: _publicUserView(user),
+        user: _publicUserView(publicUser),
         permissions: PermissionService.listForRole(role.code),
       });
     });
@@ -291,8 +380,33 @@ const AuthService = (function () {
 
   function me(_payload, ctx) {
     if (!ctx || !ctx.userId) throw AuthError('Not authenticated.');
-    const user = UserRepository.findById(ctx.userId);
+    let user = UserRepository.findById(ctx.userId);
     if (!user) throw AuthError('Session is stale. Please sign in again.');
+
+    // Phase 3a follow-up — auto-link on every bootstrap. If the session
+    // was created before the Employee row existed (or before the link
+    // was persisted), the client would otherwise see `employeeId: null`
+    // and hit "not linked to an employee record" errors in Timesheet /
+    // any other module scoped by ctx.employeeId. This heals the session
+    // in-place so the very next RPC picks up the correct employeeId
+    // (Router.gs reads it from SessionStore on every call).
+    if (!user.employeeId) {
+      const linkedEmpId = _autoLinkEmployeeByEmail(user, ctx);
+      if (linkedEmpId) {
+        user = UserRepository.findById(ctx.userId) || user;
+        if (ctx.sessionToken) {
+          try {
+            SessionStore.setEmployeeId(ctx.sessionToken, linkedEmpId);
+          } catch (e) {
+            Log.warn('auth.me.session_patch_failed', {
+              userId: ctx.userId,
+              err: String(e),
+            });
+          }
+        }
+      }
+    }
+
     return Response.ok({
       user: _publicUserView(user),
       permissions: PermissionService.listForRole(ctx.roleCode),
