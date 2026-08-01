@@ -274,6 +274,7 @@ Semua controller return:
 | `auth.reset` | `{token, email, newPassword}` | `{}` |
 | `auth.changePassword` | `{oldPassword, newPassword}` | `{}` |
 | `auth.me` | `{}` | `{user, role, permissions}` |
+| `auth.setTheme` | `{theme: 'light' \| 'dark' \| 'auto'}` — Phase 2j UI-theme preference | `{user}` (echoes back with the updated `theme` field so the client can mirror it into localStorage) |
 
 **Employee**
 | Action | Payload | Return |
@@ -456,6 +457,33 @@ The importer never bypasses the target service. Each imported row invokes `Emplo
 The sync is **server-authoritative and one-way**: `CalendarService` writes to a single org-level Google Calendar (auto-bootstrapped on first use and persisted via `ScriptProperties.CALENDAR_ID`). Every project/milestone mutation triggers a best-effort push via internal hooks in `ProjectService` and `MilestoneService` — errors are swallowed so a Calendar outage cannot fail an ERP write, and the map row transitions to `Failed`. The nightly `ReminderService._runCalendarSweep` (delegating to `CalendarService.runDailySync`) retries pending + failed rows in batches. Attendees are resolved to email addresses from the project manager (`Project.managerId`) plus every active `PROJECT_MANAGER` / `OPERATION_MANAGER` assignment on the project, capped at `Config.CALENDAR.MAX_ATTENDEES` (default 25) and validated against `REGEX.EMAIL`.
 
 **OAuth scope required**: `https://www.googleapis.com/auth/calendar` (added to `appsscript.json`). Existing deployments must re-authorise on next open.
+
+**Dark mode (Phase 2j)**
+
+The UI theme is a single field (`Users.theme`) with values `light`, `dark`, or `auto` (blank = `auto`). Persistence flows through `auth.setTheme` (see catalog above), and the login / `auth.me` responses now include `user.theme` so the client applies the correct theme on every session bootstrap.
+
+Client architecture:
+
+1. **FOUC prevention** — a small synchronous inline script at the top of `layouts/Head.html` reads `localStorage.erp.theme` and sets `data-bs-theme` on `<html>` BEFORE Bootstrap paints. On `auto` / unset, it consults `matchMedia('(prefers-color-scheme: dark)')`.
+2. **`ERP.theme` runtime** (in `assets/app.js.html`) exposes `getPreference()`, `getEffective()`, `apply(pref, opts)`, `set(pref)`, and `cycle()`. `apply` writes `<html>` attributes, refreshes `<meta name="theme-color">`, resets `Chart.defaults.color` / `.borderColor` from the current CSS variables, and dispatches a `themechange` DOM event. `set` also fires an `auth.setTheme` RPC — fire-and-forget so a Calendar-style backend hiccup keeps the local theme applied.
+3. **Session integration** — `ERP.session.setUser` is wrapped so both `auth.login` and `auth.me` automatically mirror the server's `user.theme` into `localStorage.erp.theme` and call `ERP.theme.apply`. Logout via `ERP.session.clear` drops the mirrored user object; the theme survives because it lives under its own storage key (`erp.theme`) so the login page still respects the last-picked palette.
+4. **OS listener** — a `matchMedia('(prefers-color-scheme: dark)')` change listener re-applies the effective theme while the user is on `auto`.
+5. **Chart.js** — the dashboard subscribes to `themechange` and rebuilds its Chart.js instances (destroy + recreate) so palette, ticks, and grid flip instantly. `chartPalette()` reads its accent from `--erp-chart-line-1` and swaps between a light-mode categorical palette and a brighter dark-mode variant.
+
+CSS tokens (defined on `:root`, overridden under `[data-bs-theme="dark"]`):
+
+- Surfaces: `--erp-surface`, `--erp-surface-muted`, `--erp-surface-elevated`
+- Borders: `--erp-border`, `--erp-border-strong`
+- Text: `--erp-text`, `--erp-text-muted`, `--erp-text-subtle`, `--erp-text-inverse`
+- Accent: `--erp-accent`, `--erp-accent-hover`, `--erp-accent-soft`, `--erp-accent-on`
+- Status: `--erp-success`, `--erp-warning`, `--erp-danger`
+- Shadows / veils: `--erp-shadow-sm`, `--erp-shadow-md`, `--erp-shadow-card`, `--erp-loader-veil`
+- Auth backdrop: `--erp-auth-gradient`
+- Chart palette: `--erp-chart-line-1`, `--erp-chart-line-1-fill`, `--erp-chart-tick`, `--erp-chart-grid`
+
+Bootstrap-native components (`.card`, `.table`, `.modal`, `.form-*`, `.btn`, `.alert`, `.badge`, `.dropdown-menu`, `.text-bg-*`) inherit dark variants automatically from Bootstrap 5.3.x's `[data-bs-theme]` hook — no per-component overrides.
+
+A `@media print` block forces the light palette regardless of the runtime theme (dark PDFs are unreadable) and hides shell chrome (sidebar, navbar, toasts, page loader, theme toggle, button rows, modal footers, elements with `.no-print`).
 
 **Dashboard**
 | Action | Payload |

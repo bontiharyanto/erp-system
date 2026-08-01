@@ -18,6 +18,7 @@
     var SESSION_KEY = 'erp.session';
     var USER_KEY = 'erp.user';
     var PERMS_KEY = 'erp.permissions';
+    var THEME_KEY = 'erp.theme';
 
     var ERP = (window.ERP = {
       env: '<?= env ?>',
@@ -77,6 +78,141 @@
         this.setUser(null);
         this.setPermissions(null);
       },
+    };
+
+    /*
+     * ---------- Theme (Phase 2j) ----------
+     *
+     * Three-state preference — 'light' | 'dark' | 'auto'.
+     * The preference is stored in localStorage (key `erp.theme`) so the
+     * early-theme script in Head.html can read it before Bootstrap
+     * paints. It is ALSO persisted on the server per-user via
+     * `auth.setTheme`, so the next login on another device gets the
+     * same choice out of the box.
+     *
+     * On login / auth.me, `ERP.session.setUser(user)` mirrors
+     * `user.theme` into localStorage and applies it — see the wrapper
+     * further down. The `themechange` DOM event is dispatched on
+     * `document` after every apply so views (Dashboard.js.html) can
+     * re-render Chart.js palettes.
+     */
+    var THEME_META_LIGHT = '#0d6efd';
+    var THEME_META_DARK = '#151a24';
+
+    function _readSystemPref() {
+      try {
+        var mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+        return (mq && mq.matches) ? 'dark' : 'light';
+      } catch (_e) { return 'light'; }
+    }
+
+    function _resolveEffective(pref) {
+      if (pref === 'light' || pref === 'dark') return pref;
+      return _readSystemPref();
+    }
+
+    ERP.theme = {
+      // Raw user preference — 'light' | 'dark' | 'auto'
+      getPreference: function () {
+        try {
+          var v = localStorage.getItem(THEME_KEY);
+          if (v === 'light' || v === 'dark' || v === 'auto') return v;
+        } catch (_e) {}
+        return 'auto';
+      },
+      // Effective computed theme — 'light' | 'dark'
+      getEffective: function () {
+        return _resolveEffective(this.getPreference());
+      },
+      // Applies the given preference (or the current one if omitted) to
+      // <html>, <meta name="theme-color">, updates Chart.js defaults if
+      // Chart is loaded, dispatches a `themechange` event, and (unless
+      // silent) writes to localStorage.
+      apply: function (preference, opts) {
+        var pref = (preference === 'light' || preference === 'dark' || preference === 'auto')
+          ? preference
+          : this.getPreference();
+        var effective = _resolveEffective(pref);
+        var root = document.documentElement;
+        root.setAttribute('data-bs-theme', effective);
+        root.setAttribute('data-erp-theme-pref', pref);
+        var meta = document.getElementById('erp-meta-theme-color');
+        if (meta) meta.setAttribute('content', effective === 'dark' ? THEME_META_DARK : THEME_META_LIGHT);
+        if (!(opts && opts.silent)) {
+          try { localStorage.setItem(THEME_KEY, pref); } catch (_e) {}
+        }
+        // Update Chart.js global defaults so any chart built AFTER this
+        // point picks the correct palette. Existing charts are the
+        // responsibility of the view that owns them — we dispatch a
+        // themechange event so they can destroy+rebuild.
+        if (window.Chart && Chart.defaults) {
+          var styles = getComputedStyle(root);
+          Chart.defaults.color = styles.getPropertyValue('--erp-chart-tick').trim() || '#6c757d';
+          Chart.defaults.borderColor = styles.getPropertyValue('--erp-chart-grid').trim() || '#e9ecef';
+        }
+        try {
+          document.dispatchEvent(new CustomEvent('themechange', {
+            detail: { preference: pref, effective: effective },
+          }));
+        } catch (_e) {}
+      },
+      // Cycles through light → dark → auto → light. Called by the
+      // navbar toggle button.
+      cycle: function () {
+        var order = ['light', 'dark', 'auto'];
+        var cur = this.getPreference();
+        var next = order[(order.indexOf(cur) + 1) % order.length];
+        return this.set(next);
+      },
+      // Public setter — persists locally + on the server. The server
+      // call is fire-and-forget; failure toasts a warning but the local
+      // theme stays applied (survives reload via localStorage).
+      set: function (preference) {
+        if (preference !== 'light' && preference !== 'dark' && preference !== 'auto') return;
+        this.apply(preference);
+        // Only round-trip to the server if the user is signed in.
+        if (!ERP.session.get()) return;
+        ERP.api('auth.setTheme', { theme: preference }).then(function (data) {
+          if (data && data.user) {
+            // Server truth wins on the next auth.me — mirror now to keep
+            // ERP.session.getUser().theme fresh in the same session.
+            ERP.session.setUser(data.user);
+          }
+        }).catch(function (err) {
+          console.warn('[ERP] auth.setTheme failed', err);
+          ERP.toast('Theme saved locally, but the server could not persist it.', 'warning');
+        });
+      },
+    };
+
+    /*
+     * Re-apply on OS-level change while the user has selected 'auto'.
+     * matchMedia fires when the OS toggles dark mode.
+     */
+    (function () {
+      try {
+        var mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+        if (!mq) return;
+        var handler = function () {
+          if (ERP.theme.getPreference() === 'auto') ERP.theme.apply('auto', { silent: true });
+        };
+        if (mq.addEventListener) mq.addEventListener('change', handler);
+        else if (mq.addListener) mq.addListener(handler);
+      } catch (_e) {}
+    })();
+
+    /*
+     * Wrap ERP.session.setUser so login + auth.me flows automatically
+     * mirror the server's theme choice into localStorage and apply it.
+     * All existing call sites keep working unchanged.
+     */
+    var _originalSetUser = ERP.session.setUser;
+    ERP.session.setUser = function (user) {
+      _originalSetUser.call(ERP.session, user);
+      var pref = user && user.theme;
+      if (pref === 'light' || pref === 'dark' || pref === 'auto') {
+        ERP.theme.apply(pref);
+      }
     };
 
     // ---------- RPC ----------
@@ -687,8 +823,43 @@
       }
     }
 
+    /*
+     * Phase 2j — theme toggle in the navbar.
+     *
+     * The button cycles light → dark → auto. Its icon + title reflect
+     * the CURRENT preference (not the effective theme) so users always
+     * see which mode they've picked, especially the 'auto' state.
+     * A `themechange` event listener keeps the icon in sync when the
+     * theme changes via other channels (Preferences page, OS toggle).
+     */
+    var THEME_ICON = { light: 'light_mode', dark: 'dark_mode', auto: 'brightness_auto' };
+    var THEME_LABEL = { light: 'Light theme', dark: 'Dark theme', auto: 'Auto (follow OS)' };
+
+    function _updateThemeToggleUI() {
+      var btn = document.getElementById('erp-theme-toggle');
+      if (!btn) return;
+      var pref = ERP.theme.getPreference();
+      var icon = btn.querySelector('.material-icons');
+      if (icon) icon.textContent = THEME_ICON[pref] || 'light_mode';
+      btn.setAttribute('title', THEME_LABEL[pref] || 'Theme');
+      btn.setAttribute('aria-label', THEME_LABEL[pref] || 'Theme');
+    }
+
+    function bindThemeToggle() {
+      var btn = document.getElementById('erp-theme-toggle');
+      if (!btn || btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', function () {
+        ERP.theme.cycle();
+      });
+      _updateThemeToggleUI();
+    }
+
+    document.addEventListener('themechange', _updateThemeToggleUI);
+
     document.addEventListener('DOMContentLoaded', function () {
       bindSidebarToggle();
+      bindThemeToggle();
       bindLogout();
 
       // Auto-refresh the session bootstrap if we hold a token.

@@ -849,6 +849,85 @@ Assumes `Config.APPROVAL.BUDGET_DIRECTOR_THRESHOLD = 50000000`.
 
 ---
 
+## 7J. Dark mode (Phase 2j)
+
+### 7J.1 Migration & first paint
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7J.1.1 | Fresh install → `runInstall()` → open `Users` sheet | New `theme` column present at the end of the header row |
+| 7J.1.2 | Existing install → `migrateUserTheme()` on a workspace missing the column | Column appended, no data reshuffle, existing rows keep their values (blank in `theme`) |
+| 7J.1.3 | Open app with no prior theme choice on a browser whose OS is set to dark mode | Page paints in dark theme immediately; no white flash |
+| 7J.1.4 | Open app with `localStorage.erp.theme = 'light'` on a dark-OS browser | Page paints in light theme immediately (user choice wins over OS) |
+| 7J.1.5 | Open app with `localStorage.erp.theme = 'auto'` and toggle the OS between dark and light while the tab is open | Effective theme flips live without reload; navbar toggle icon stays on `brightness_auto` |
+| 7J.1.6 | Corrupt `localStorage.erp.theme` (set to `banana`) | Head script defaults to light, no exception in console |
+
+### 7J.2 Top-bar toggle
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7J.2.1 | Click the navbar theme button | Cycle proceeds light → dark → auto → light; icon + tooltip update to reflect the CURRENT preference |
+| 7J.2.2 | Click through the cycle while on the dashboard | Chart.js palette and legend text flip on every click; no dangling canvas |
+| 7J.2.3 | Set to dark, refresh the page | Dark theme reapplied via the FOUC-prevention script; no white flash |
+| 7J.2.4 | Set to dark, log out, land on Login page | Login page renders in dark theme (auth pages share the shell) |
+| 7J.2.5 | Set to dark, log in as a different user whose server-side `theme='light'` | On login response, theme flips to light — the server value wins |
+
+### 7J.3 Preferences → Appearance
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7J.3.1 | Open `#/preferences`, scroll to "Appearance" card | Three radios: Light / Dark / Auto; the currently-applied preference is pre-selected |
+| 7J.3.2 | Pick a different radio | Theme applies instantly; toast is silent, status text shows "Theme set to ... Saved to your account." |
+| 7J.3.3 | Simulate `auth.setTheme` failure (kill network) then pick a radio | Local theme still applies, `ERP.toast` shows soft warning "Theme saved locally, but the server could not persist it." |
+| 7J.3.4 | Cycle the navbar toggle while on the preferences page | The radio group updates to match via the `themechange` listener |
+
+### 7J.4 Palette + a11y
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7J.4.1 | With dark theme active, sample body text on card background via DevTools | Contrast ratio ≥ 4.5:1 (WCAG AA normal-text) — measured ≈ 14.2:1 |
+| 7J.4.2 | Sample `.text-muted` on card background | Contrast ratio ≥ 4.5:1 — measured ≈ 7.3:1 |
+| 7J.4.3 | Open a modal, submit a form, trigger validation errors | Bootstrap `.is-invalid` styling, `.invalid-feedback`, and `.alert-danger` still readable in dark |
+| 7J.4.4 | Open every module page (Employees, Projects, Assignments, Budgets, Expenses, Cash Advances, Issues, Petty Cash, Budget Requests, Reports, Approvals, Import, Calendar sync) in dark theme | No obvious contrast failures, no hard-coded white boxes, no unreadable badges |
+| 7J.4.5 | Toasts (success / warning / danger / info) | All four variants readable in dark theme |
+| 7J.4.6 | Empty-state icons + text on any list page | Muted grey remains legible on the dark card |
+
+### 7J.5 Charts
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7J.5.1 | Open the dashboard in dark theme | Line-chart accent, area fill, tick + grid colours all pulled from the dark palette |
+| 7J.5.2 | Toggle to light via the navbar with the dashboard open | Charts destroy + recreate; colours flip; no console warnings |
+| 7J.5.3 | Reload dashboard after theme change | Same rendering — no state drift |
+| 7J.5.4 | Doughnut / bar charts | Category palette uses the dark-mode variant when applicable |
+
+### 7J.6 Print stylesheet
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7J.6.1 | Set dark theme, open a data-heavy view (e.g. Reports), open Chrome Print Preview | Preview shows light palette (`#ffffff` background, dark text); no dark cards printed |
+| 7J.6.2 | Print preview any modal / form | Sidebar, navbar, theme toggle, toasts, page loader, and button rows are hidden |
+| 7J.6.3 | Cards + tables in print preview | Borders visible, no shadows, readable at A4 |
+
+### 7J.7 Server-side enforcement
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7J.7.1 | Craft RPC to `auth.setTheme` with `theme='banana'` | ValidationError from `AuthValidator.validateSetTheme` — server rejects |
+| 7J.7.2 | Craft RPC to `auth.setTheme` without a session token | UNAUTHENTICATED |
+| 7J.7.3 | Successful `auth.setTheme` | Audit row written on module `user` with `oldValue.theme` and `newValue.theme` |
+| 7J.7.4 | Set `Users.theme` to `dark` directly in the sheet, then `auth.me` | Response includes `user.theme='dark'`; client applies it on next reload |
+| 7J.7.5 | Blank the `Users.theme` cell | `auth.me` normalises to `auto`; client falls back to OS |
+
+### 7J.8 Feature flag
+
+| # | Step | ✅ Expected |
+|---|---|---|
+| 7J.8.1 | Set `Config.FEATURES.DARK_MODE = false` and redeploy | Navbar theme button is still present in DOM (currently unenforced client-side; server-side theme still persists) |
+| 7J.8.2 | If the future adds a client gate on `data-feature="DARK_MODE"` | Both the navbar toggle and the Preferences → Appearance card would hide together |
+
+---
+
 ## 8. Approval Inbox
 
 | # | Step | ✅ Expected |

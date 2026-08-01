@@ -222,6 +222,56 @@ or delete the property to re-enable.
 - **Feature disabled banner shown** — check `Config.FEATURES.CALENDAR_SYNC`
   and `ScriptProperties.CALENDAR_SYNC_ENABLED`. The property takes precedence.
 
+### 2.9 Dark mode (Phase 2j)
+
+The ERP has a light theme, a dark theme, and an Auto mode that follows
+the user's operating system. Every user picks their own — you don't
+force a theme organisation-wide.
+
+**How users toggle.**
+- The navbar has a sun / moon / auto icon that cycles Light → Dark → Auto.
+- Preferences → Appearance offers the same three radios with a longer
+  description.
+- Both places save through `auth.setTheme`, which writes the value to
+  `Users.theme`. The value flows back to the client on every login and
+  `auth.me` bootstrap.
+
+**Migration.** Fresh installs get the `theme` column automatically.
+On existing workspaces, run `migrateUserTheme()` (or `migrateAll()`)
+to append it. Rows keep whatever they had — blank cells default to
+`auto` on the client.
+
+**Server-side controls.**
+- `Config.FEATURES.DARK_MODE` — feature flag. Toggling it to `false`
+  is currently soft (the toggle in the navbar and the Appearance card
+  are wrapped in `data-feature="DARK_MODE"` for future client-side
+  gating; the server still accepts `auth.setTheme` writes and mirrors
+  values back). Leave at `true` unless you want to prepare for a
+  future rollback.
+- No `ScriptProperties` runtime override — theme is purely a UX
+  preference and cannot break other modules, so we didn't add a
+  kill switch.
+
+**Manually setting a user's theme.** Edit the `Users.theme` cell for
+that user (`light` / `dark` / `auto` or blank). The change picks up
+on their next `auth.me` refresh (usually the next page reload).
+
+**Support tickets.**
+- **"Buttons / cards look wrong on my dark background"** — Ask the
+  user which OS + browser they're on. The dark palette is tuned for
+  Chrome/Safari/Firefox on macOS + Windows + Linux; Edge on older
+  Windows can render Material Icons slightly off.
+- **"I want the app to always be dark for everyone"** — Not currently
+  supported org-wide; each user sets their own. If needed we can add
+  a `Config.THEME_DEFAULT` in a future patch.
+- **"My theme doesn't survive reload"** — Check that `Users.theme` has
+  a value for the user. If it's blank, the client falls back to
+  `auto` which follows the OS.
+
+**Print behaviour.** Printing (any browser Print / Save-as-PDF) always
+uses the light palette, regardless of the on-screen theme, so reports
+and receipts remain legible on paper.
+
 ---
 
 ## 3. Director manual
@@ -402,6 +452,23 @@ yourself.
 Directors do NOT have the `calendar.sync` permission — resyncs and
 runtime toggles are Admin/OM territory. The read-only view is enough
 to confirm the calendar is healthy.
+
+### 3.12 Dark mode (Phase 2j)
+
+The ERP UI has a light theme and a dark theme, plus an Auto mode
+that follows the OS you're on. Change it any time — the choice is
+personal and doesn't affect anyone else.
+
+- Top-right of the navbar: click the sun/moon/auto icon to cycle
+  Light → Dark → Auto.
+- Preferences → Appearance for the same choice with a longer label.
+
+Your theme is remembered on this browser AND against your account,
+so any browser you sign in from picks up the same theme.
+
+Printing and PDF exports (Reports → Export PDF) always use the light
+palette — dark PDFs are unreadable — so you don't need to switch
+back before generating a board deck.
 
 ---
 
@@ -643,6 +710,22 @@ directly on Google Calendar (title, date, attendees), your changes
 will be **overwritten** on the next reconciliation. Edit the project
 or milestone in the ERP instead — those changes flow to the calendar.
 Personal reminders on your OWN copy of the invite are unaffected.
+
+### 4.14 Dark mode (Phase 2j)
+
+You've got Light, Dark, and Auto (follow OS) themes. Toggle via:
+- The sun/moon/auto icon top-right of the navbar (click to cycle), or
+- Preferences → Appearance.
+
+The choice is per-user, saved locally AND against your account, so
+it follows you between browsers. Printing (Reports → PDF export,
+Chrome print preview, etc.) always uses the light palette so your
+client-facing outputs stay readable on paper regardless of what
+you have on screen.
+
+If you find any specific screen uncomfortable to read in dark mode
+(bad contrast, illegible badges), tell Admin — the palette can be
+tuned in a future release.
 
 ---
 
@@ -1021,6 +1104,17 @@ audit purposes:
   project schedule on your personal calendar, ask Admin to share the
   org calendar with you on the Google Calendar side.
 
+### 5.14 Dark mode (Phase 2j)
+
+Two themes plus Auto (follow OS) — pick whichever is easier on your
+eyes during long ledger sessions. Toggle from the navbar icon or
+from Preferences → Appearance.
+
+**Financial reports print in light** regardless of your on-screen
+theme, so exported PDFs for external auditors always look the same.
+That's `@media print` overriding the runtime theme; nothing you need
+to configure.
+
 ---
 
 ## 6. Employee manual
@@ -1329,6 +1423,37 @@ copies — you can add your OWN popup reminders on the invitation on
 your calendar, and those will NOT be overwritten when the ERP
 reconciles. Only the event body (title / date / description / other
 attendees) is server-authoritative.
+
+### 6.13 Dark mode (Phase 2j)
+
+The ERP ships with a light theme and a dark theme, plus an "Auto"
+mode that follows your operating system.
+
+**Toggling.** Look for the sun / moon / auto icon in the top-right of
+the navbar, just before the notification bell. Click it to cycle
+through Light → Dark → Auto. The icon and tooltip always show which
+mode you've chosen — even in Auto mode you'll see the
+`brightness_auto` badge so you know the app is deferring to your OS.
+
+**Preferences page.** Sidebar user menu → **Preferences** → scroll
+to the "Appearance" card. Three radios give the same three options,
+plus a longer description of each.
+
+**How it's saved.** Your choice is stored both on this browser
+(so the theme applies before the app finishes loading — no flash of
+the wrong colour) and against your ERP account (so the same theme
+follows you to any other browser or device on the next login).
+
+**Printing.** Reports and any other pages you print automatically
+switch to the light palette on paper. Dark PDFs are almost never
+readable, so we override the theme for `@media print` regardless of
+what you've chosen on screen. You don't need to toggle back to
+light before printing.
+
+**Accessibility.** Both themes are tuned to WCAG AA contrast for
+body text and muted labels. If you find any surface uncomfortable to
+read, tell your PM or OM so we can adjust the palette in a future
+release.
 
 ---
 

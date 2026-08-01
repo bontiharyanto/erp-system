@@ -31,4 +31,9 @@
   registerRoute('auth.me', function (payload, ctx) {
     return AuthService.me(payload || {}, ctx);
   });
+
+  // Phase 2j — persists the user's UI theme preference.
+  registerRoute('auth.setTheme', function (payload, ctx) {
+    return AuthService.setTheme(payload || {}, ctx);
+  });
 })();

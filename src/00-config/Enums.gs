@@ -511,6 +511,20 @@ const CALENDAR_RESOURCE_TYPE = Object.freeze({
 });
 
 /**
+ * User-visible UI theme (Phase 2j).
+ *
+ * `light` and `dark` are explicit choices. `auto` defers to the OS
+ * (client-side `matchMedia('(prefers-color-scheme: dark)')`). Blank
+ * / missing values default to `auto` — the server sends whatever the
+ * user last saved and the client resolves `auto` on every render.
+ */
+const USER_THEME = Object.freeze({
+  LIGHT: 'light',
+  DARK: 'dark',
+  AUTO: 'auto',
+});
+
+/**
  * Report catalogue (Phase 2f).
  *
  * Each type maps 1:1 to a builder in `ReportService` and a param schema in
@@ -574,6 +588,7 @@ const ENUMS = Object.freeze({
   IMPORT_ROW_STATUS,
   CALENDAR_SYNC_STATUS,
   CALENDAR_RESOURCE_TYPE,
+  USER_THEME,
   NOTIFICATION_CATEGORY,
   NOTIFICATION_TYPE,
   NOTIFICATION_EMAIL_STATUS,
