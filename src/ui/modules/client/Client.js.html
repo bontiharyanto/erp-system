@@ -29,13 +29,12 @@
       if (!tbody) return;
 
       if (!STATE.rows.length) {
-        var msg = hasActiveFilters()
-          ? 'No clients match the current filters.'
-          : 'No clients yet. Click <b>New client</b> to add one.';
-        tbody.innerHTML =
-          '<tr><td colspan="7" class="text-center text-muted py-5">' +
-          '<span class="material-icons d-block mb-2" style="font-size:36px;">apartment</span>' +
-          msg + '</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(7, {
+          icon: hasActiveFilters() ? 'filter_alt_off' : 'business',
+          message: hasActiveFilters()
+            ? 'No clients match the current filters.'
+            : 'No clients yet. Click <b>New client</b> to add one.',
+        });
         if (footer) footer.textContent = '0 clients';
         return;
       }
@@ -78,11 +77,7 @@
 
     function loadRows() {
       var tbody = document.getElementById('erp-cli-tbody');
-      if (tbody) {
-        tbody.innerHTML =
-          '<tr><td colspan="7" class="text-center text-muted py-4">' +
-          '<div class="spinner-border spinner-border-sm me-2"></div>Loading…</td></tr>';
-      }
+      if (tbody) tbody.innerHTML = ERP.ui.rowLoading(7);
       var payload = {
         query: STATE.filters.query || undefined,
         industry: STATE.filters.industry || undefined,
@@ -94,21 +89,11 @@
             renderTable();
             populateIndustryFilter();
           } catch (renderErr) {
-            if (tbody) {
-              tbody.innerHTML =
-                '<tr><td colspan="7" class="text-danger text-center py-4">' +
-                'Render failed: ' + ERP.escapeHtml(String(renderErr && renderErr.message || renderErr)) +
-                '</td></tr>';
-            }
+            if (tbody) tbody.innerHTML = ERP.ui.rowError(7, renderErr);
           }
         })
         .catch(function (err) {
-          if (tbody) {
-            tbody.innerHTML =
-              '<tr><td colspan="7" class="text-danger text-center py-4">' +
-              ERP.escapeHtml((err && err.message) || 'Failed to load.') +
-              '</td></tr>';
-          }
+          if (tbody) tbody.innerHTML = ERP.ui.rowError(7, err);
         });
     }
 

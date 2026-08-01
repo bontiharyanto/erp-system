@@ -1,0 +1,158 @@
+<!--
+  Preferences page — Notification categories + Appearance (Phase 2j).
+  Notification categories persist through `preferences.update`;
+  Appearance persists through `auth.setTheme` because the theme value
+  lives on the Users sheet, not the per-category UserPreferences rows.
+-->
+<section class="erp-page">
+  <header class="d-flex align-items-center justify-content-between mb-3">
+    <div>
+      <h4 class="mb-1"><span class="material-icons align-middle me-1">tune</span>Preferences</h4>
+      <p class="text-muted mb-0 small">Personal settings — only you can see or change these.</p>
+    </div>
+  </header>
+
+  <div class="card">
+    <div class="card-header bg-white d-flex align-items-center justify-content-between">
+      <div>
+        <div class="fw-semibold">Notifications</div>
+        <div class="text-muted small">
+          Choose where each category of notification is delivered — the Bell dropdown,
+          your email, Telegram, or Google Chat.
+        </div>
+      </div>
+      <button type="button" class="btn btn-outline-secondary btn-sm" id="erp-pref-reset">
+        <span class="material-icons align-middle me-1" style="font-size:16px;">restart_alt</span>
+        Restore defaults
+      </button>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th>Category</th>
+            <th style="width: 100px;" class="text-center">
+              <span class="material-icons align-middle me-1" style="font-size:16px;">notifications</span>
+              In-app
+            </th>
+            <th style="width: 100px;" class="text-center">
+              <span class="material-icons align-middle me-1" style="font-size:16px;">mail</span>
+              Email
+            </th>
+            <th style="width: 110px;" class="text-center erp-col-telegram" data-feature="TELEGRAM">
+              <span class="material-icons align-middle me-1" style="font-size:16px;">send</span>
+              Telegram
+            </th>
+            <th style="width: 120px;" class="text-center erp-col-chat" data-feature="GOOGLE_CHAT">
+              <span class="material-icons align-middle me-1" style="font-size:16px;">forum</span>
+              Chat
+            </th>
+          </tr>
+        </thead>
+        <tbody id="erp-pref-tbody">
+          <tr><td colspan="5" class="text-center text-muted py-4">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card-footer bg-white d-flex align-items-center justify-content-between">
+      <div class="text-muted small" id="erp-pref-status">Loaded defaults.</div>
+      <div>
+        <button type="button" class="btn btn-primary btn-sm" id="erp-pref-save" disabled>
+          <span class="material-icons align-middle me-1" style="font-size:16px;">save</span>
+          Save changes
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="alert alert-info small mt-3">
+    <strong>Emails go to your login email.</strong> Delivery uses the Gmail account that
+    owns this Apps Script deployment, so make sure your ERP account email is one you
+    actually check. You can turn every category to in-app-only from this page.
+  </div>
+
+  <!--
+    Phase 3g — Connected channels.
+
+    Two cards side-by-side (stacked on small screens). Each card
+    lets the user link/unlink a personal external channel + fire a
+    test message once bound. Cards are hidden entirely when the
+    corresponding feature flag is off, so a user in a deployment
+    with only Telegram never sees the Chat card.
+  -->
+  <div class="row g-3 mt-1" id="erp-channels-cards">
+    <div class="col-md-6" data-feature="TELEGRAM" id="erp-channel-card-telegram-wrap" style="display:none;">
+      <div class="card h-100">
+        <div class="card-header bg-white d-flex align-items-center">
+          <span class="material-icons align-middle me-2" style="font-size:20px;">send</span>
+          <div>
+            <div class="fw-semibold">Telegram</div>
+            <div class="text-muted small">
+              Notifications land in your personal Telegram chat with the bot.
+            </div>
+          </div>
+        </div>
+        <div class="card-body" id="erp-channel-card-telegram">
+          <div class="text-muted small">Checking status…</div>
+        </div>
+      </div>
+    </div>
+    <div class="col-md-6" data-feature="GOOGLE_CHAT" id="erp-channel-card-chat-wrap" style="display:none;">
+      <div class="card h-100">
+        <div class="card-header bg-white d-flex align-items-center">
+          <span class="material-icons align-middle me-2" style="font-size:20px;">forum</span>
+          <div>
+            <div class="fw-semibold">Google Chat</div>
+            <div class="text-muted small">
+              Notifications post to your personal Google Chat space via an incoming webhook.
+            </div>
+          </div>
+        </div>
+        <div class="card-body" id="erp-channel-card-chat">
+          <div class="text-muted small">Checking status…</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!--
+    Phase 2j — Appearance section. Saved via `auth.setTheme` (not
+    `preferences.update`) because the theme lives on the Users sheet
+    row, not the per-category UserPreferences rows.
+  -->
+  <div class="card mt-4" data-feature="DARK_MODE">
+    <div class="card-header bg-white">
+      <div class="fw-semibold">
+        <span class="material-icons align-middle me-1" style="font-size:18px;">palette</span>
+        Appearance
+      </div>
+      <div class="text-muted small">
+        Choose how the ERP UI looks on this device. <em>Auto</em> follows your operating
+        system's light / dark setting. Your choice is saved to your account so it applies
+        the next time you sign in — even on another browser.
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="btn-group" role="group" aria-label="Theme">
+        <input type="radio" class="btn-check" name="erp-pref-theme" id="erp-pref-theme-light" value="light">
+        <label class="btn btn-outline-secondary" for="erp-pref-theme-light">
+          <span class="material-icons align-middle me-1" style="font-size:18px;">light_mode</span>
+          Light
+        </label>
+        <input type="radio" class="btn-check" name="erp-pref-theme" id="erp-pref-theme-dark" value="dark">
+        <label class="btn btn-outline-secondary" for="erp-pref-theme-dark">
+          <span class="material-icons align-middle me-1" style="font-size:18px;">dark_mode</span>
+          Dark
+        </label>
+        <input type="radio" class="btn-check" name="erp-pref-theme" id="erp-pref-theme-auto" value="auto">
+        <label class="btn btn-outline-secondary" for="erp-pref-theme-auto">
+          <span class="material-icons align-middle me-1" style="font-size:18px;">brightness_auto</span>
+          Auto
+        </label>
+      </div>
+      <div class="text-muted small mt-2" id="erp-pref-theme-status">
+        Applies instantly. Saved to your account when you click.
+      </div>
+    </div>
+  </div>
+</section>

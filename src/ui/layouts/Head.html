@@ -1,8 +1,48 @@
 <!-- Head partial: CSS, meta, fonts, icons -->
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<meta name="theme-color" content="#0d6efd" />
+<meta name="theme-color" content="#0d6efd" id="erp-meta-theme-color" />
+<meta name="color-scheme" content="light dark" />
 <title><?= appName ?> ERP</title>
+
+<!--
+  Phase 2j — FOUC-prevention.
+
+  Runs synchronously in <head> BEFORE any CSS or Bootstrap JS paints.
+  Reads the user's saved preference from localStorage (mirrored from the
+  server after login) and, on 'auto' or unset, falls back to the OS
+  prefers-color-scheme. Writes data-bs-theme on <html> so Bootstrap and
+  our custom tokens pick it up on the first paint.
+
+  Also mirrors the effective theme into <meta name="theme-color"> so the
+  mobile browser chrome (address bar tint) matches the palette.
+
+  This block is intentionally tiny and dependency-free. Any exception
+  falls back to the light theme.
+-->
+<script>
+  (function () {
+    try {
+      var STORAGE_KEY = 'erp.theme';
+      var META_LIGHT = '#0d6efd';
+      var META_DARK = '#151a24';
+      var pref = null;
+      try { pref = localStorage.getItem(STORAGE_KEY); } catch (_e) {}
+      if (pref !== 'light' && pref !== 'dark' && pref !== 'auto') pref = 'auto';
+      var effective = pref;
+      if (pref === 'auto') {
+        var mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+        effective = (mq && mq.matches) ? 'dark' : 'light';
+      }
+      document.documentElement.setAttribute('data-bs-theme', effective);
+      document.documentElement.setAttribute('data-erp-theme-pref', pref);
+      var meta = document.getElementById('erp-meta-theme-color');
+      if (meta) meta.setAttribute('content', effective === 'dark' ? META_DARK : META_LIGHT);
+    } catch (_e) {
+      document.documentElement.setAttribute('data-bs-theme', 'light');
+    }
+  })();
+</script>
 
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />

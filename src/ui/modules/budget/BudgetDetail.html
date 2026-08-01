@@ -1,0 +1,135 @@
+<!--
+  Budget detail template. Rendered into #erp-bdg-detail-view by Budget.js
+  when the route contains a budget id (#/budgets/:id). Realized/Remaining
+  columns will be driven by Expense payments in Phase 1e-β; for now they
+  reflect stored values (0 across the board on a fresh budget).
+-->
+<div class="d-flex align-items-center justify-content-between mb-3">
+  <div>
+    <a href="#/budgets" class="text-decoration-none small">
+      <span class="material-icons align-middle" style="font-size:16px;">arrow_back</span>
+      Back to budgets
+    </a>
+    <h4 class="mb-0 mt-1"><span id="erp-bdg-detail-project">—</span></h4>
+    <div class="text-muted small">
+      Fiscal year <span id="erp-bdg-detail-year">—</span>
+      <span class="ms-2">•</span>
+      <span class="ms-2" id="erp-bdg-detail-code">—</span>
+    </div>
+  </div>
+  <div class="d-flex gap-2 align-items-center">
+    <span class="badge fs-6" id="erp-bdg-detail-status">—</span>
+    <a class="btn btn-outline-secondary btn-sm" id="erp-bdg-detail-export" hidden href="#/reports">
+      <span class="material-icons align-middle" style="font-size:18px;">insights</span>
+      Budget vs Actual
+    </a>
+    <div class="btn-group" id="erp-bdg-detail-actions"></div>
+  </div>
+</div>
+
+<div class="row g-3 mb-3">
+  <div class="col-md-4">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Total planned</div>
+        <div class="display-6 mt-1" id="erp-bdg-detail-planned">—</div>
+        <div class="text-muted small" id="erp-bdg-detail-planned-detail">across — categories</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Realized</div>
+        <div class="display-6 mt-1" id="erp-bdg-detail-realized">—</div>
+        <div class="text-muted small" id="erp-bdg-detail-realized-detail">— of total planned</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="text-muted small">Remaining</div>
+        <div class="display-6 mt-1" id="erp-bdg-detail-remaining">—</div>
+        <div class="progress mt-2" style="height:8px;">
+          <div class="progress-bar bg-success" id="erp-bdg-detail-progress-bar" role="progressbar" style="width:0%"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-header bg-white d-flex align-items-center justify-content-between">
+    <div class="fw-semibold">Line items</div>
+    <div class="text-muted small">
+      MA (Mata Anggaran) codes are project-scoped &mdash; the same category keeps the same MA across fiscal years.
+      Realized totals update automatically when an expense on this MA is marked Paid.
+    </div>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle mb-0">
+      <thead class="table-light">
+        <tr>
+          <th style="width:90px;">MA</th>
+          <th style="width:120px;">Code</th>
+          <th>Category</th>
+          <th class="text-end" style="width:170px;">Planned</th>
+          <th class="text-end" style="width:170px;">Realized</th>
+          <th class="text-end" style="width:170px;">Remaining</th>
+          <th>Notes</th>
+          <th class="text-end" style="width:110px;"></th>
+        </tr>
+      </thead>
+      <tbody id="erp-bdg-detail-tbody">
+        <tr><td colspan="8" class="text-center text-muted py-4">Loading…</td></tr>
+      </tbody>
+      <tfoot>
+        <tr class="table-light fw-semibold">
+          <td colspan="3">Total</td>
+          <td class="text-end" id="erp-bdg-detail-foot-planned">—</td>
+          <td class="text-end" id="erp-bdg-detail-foot-realized">—</td>
+          <td class="text-end" id="erp-bdg-detail-foot-remaining">—</td>
+          <td colspan="2"></td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-header bg-white fw-semibold">Notes &amp; audit</div>
+  <div class="card-body">
+    <div class="row g-3">
+      <div class="col-md-8">
+        <div class="text-muted small">Notes</div>
+        <div id="erp-bdg-detail-notes" class="mt-1" style="white-space:pre-wrap;">—</div>
+      </div>
+      <div class="col-md-4">
+        <dl class="row mb-0 small">
+          <dt class="col-5 text-muted">Created</dt>
+          <dd class="col-7" id="erp-bdg-detail-created">—</dd>
+          <dt class="col-5 text-muted">Last updated</dt>
+          <dd class="col-7" id="erp-bdg-detail-updated">—</dd>
+          <dt class="col-5 text-muted">Approved by</dt>
+          <dd class="col-7" id="erp-bdg-detail-approver">—</dd>
+          <dt class="col-5 text-muted">Approved at</dt>
+          <dd class="col-7" id="erp-bdg-detail-approved-at">—</dd>
+        </dl>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="card mb-3" id="erp-bdg-detail-chain-card" hidden>
+  <div class="card-header bg-white d-flex align-items-center justify-content-between">
+    <div class="fw-semibold">Approval chain</div>
+    <div class="text-muted small">
+      Routed by total planned:
+      <span class="badge bg-secondary-subtle text-secondary-emphasis" id="erp-bdg-detail-chain-rule">—</span>
+    </div>
+  </div>
+  <div class="card-body">
+    <ol class="list-unstyled mb-0" id="erp-bdg-detail-chain-steps"></ol>
+  </div>
+</div>

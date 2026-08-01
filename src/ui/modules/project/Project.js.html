@@ -20,6 +20,8 @@
       clients: [],
       employees: [],
       filters: { query: '', clientId: '', status: '', priority: '', projectType: '' },
+      advancedFilter: null,  // Phase 2g
+      afHandle: null,        // Phase 2g
       formModal: null,
       formStep: 1,
       formMilestones: [],
@@ -123,13 +125,12 @@
       if (!tbody) return;
 
       if (!STATE.rows.length) {
-        var msg = hasActiveFilters()
-          ? 'No projects match the current filters.'
-          : 'No projects yet. Click <b>New project</b> to add one.';
-        tbody.innerHTML =
-          '<tr><td colspan="8" class="text-center text-muted py-5">' +
-          '<span class="material-icons d-block mb-2" style="font-size:36px;">folder_off</span>' +
-          msg + '</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(8, {
+          icon: hasActiveFilters() ? 'filter_alt_off' : 'folder_open',
+          message: hasActiveFilters()
+            ? 'No projects match the current filters.'
+            : 'No projects yet. Click <b>New project</b> to add one.',
+        });
         if (footer) footer.textContent = '0 projects';
         return;
       }
@@ -168,11 +169,7 @@
 
     function loadRows() {
       var tbody = document.getElementById('erp-prj-tbody');
-      if (tbody) {
-        tbody.innerHTML =
-          '<tr><td colspan="8" class="text-center text-muted py-4">' +
-          '<div class="spinner-border spinner-border-sm me-2"></div>Loading…</td></tr>';
-      }
+      if (tbody) tbody.innerHTML = ERP.ui.rowLoading(8);
       var payload = {
         query: STATE.filters.query || undefined,
         clientId: STATE.filters.clientId || undefined,
@@ -180,26 +177,17 @@
         priority: STATE.filters.priority || undefined,
         projectType: STATE.filters.projectType || undefined,
       };
+      if (STATE.advancedFilter) payload.advancedFilter = STATE.advancedFilter;
       return ERP.api('project.list', payload)
         .then(function (rows) {
           STATE.rows = Array.isArray(rows) ? rows : [];
           try { renderList(); }
           catch (renderErr) {
-            if (tbody) {
-              tbody.innerHTML =
-                '<tr><td colspan="8" class="text-danger text-center py-4">' +
-                'Render failed: ' + ERP.escapeHtml(String(renderErr && renderErr.message || renderErr)) +
-                '</td></tr>';
-            }
+            if (tbody) tbody.innerHTML = ERP.ui.rowError(8, renderErr);
           }
         })
         .catch(function (err) {
-          if (tbody) {
-            tbody.innerHTML =
-              '<tr><td colspan="8" class="text-danger text-center py-4">' +
-              ERP.escapeHtml((err && err.message) || 'Failed to load.') +
-              '</td></tr>';
-          }
+          if (tbody) tbody.innerHTML = ERP.ui.rowError(8, err);
         });
     }
 
@@ -264,9 +252,10 @@
       var tbody = document.getElementById('erp-prj-ms-tbody');
       if (!tbody) return;
       if (!STATE.formMilestones.length) {
-        tbody.innerHTML =
-          '<tr><td colspan="5" class="text-center text-muted small py-3">' +
-          'No milestones yet — click <b>Add milestone</b>.</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(5, {
+          icon: 'flag',
+          message: 'No milestones yet — click <b>Add milestone</b>.',
+        });
         document.getElementById('erp-prj-ms-total').textContent = '0';
         return;
       }
@@ -354,6 +343,10 @@
         form.currency.value = record.currency || 'IDR';
         form.description.value = record.description || '';
         form.notes.value = record.notes || '';
+        if (form.syncCalendar) {
+          form.syncCalendar.checked = record.syncCalendar !== false
+            && String(record.syncCalendar).toLowerCase() !== 'false';
+        }
         meta.textContent = record.projectNumber ? '#' + record.projectNumber : '';
       } else {
         title.textContent = 'New project';
@@ -361,6 +354,7 @@
         form.currency.value = 'IDR';
         form.priority.value = 'Medium';
         form.status.value = 'Draft';
+        if (form.syncCalendar) form.syncCalendar.checked = true;
         meta.textContent = 'Number auto-assigned on save';
       }
 
@@ -394,6 +388,7 @@
         currency: form.currency.value.trim() || 'IDR',
         description: form.description.value.trim(),
         notes: form.notes.value.trim(),
+        syncCalendar: form.syncCalendar ? !!form.syncCalendar.checked : true,
       };
 
       var id = form.id.value;
@@ -475,9 +470,7 @@
     function loadDetail(id) {
       var detail = document.getElementById('erp-prj-detail-view');
       showDetailView();
-      detail.innerHTML =
-        '<div class="text-center text-muted py-5">' +
-        '<div class="spinner-border spinner-border-sm me-2"></div>Loading project…</div>';
+      detail.innerHTML = ERP.ui.blockLoading('Loading project…');
 
       return ERP.api('project.get', { id: id })
         .then(function (rec) {
@@ -492,9 +485,10 @@
         })
         .catch(function (err) {
           detail.innerHTML =
-            '<div class="alert alert-danger m-3">' +
-            ERP.escapeHtml((err && err.message) || 'Failed to load project.') +
-            ' <a href="#/projects">Back to list</a></div>';
+            '<div class="p-3">' +
+            ERP.ui.blockError(err) +
+            '<div class="mt-2 small"><a href="#/projects">Back to project list</a></div>' +
+            '</div>';
         });
     }
 
@@ -552,9 +546,10 @@
       var tbody = document.getElementById('erp-prj-detail-ms-tbody');
       if (!tbody) return;
       if (!milestones.length) {
-        tbody.innerHTML =
-          '<tr><td colspan="6" class="text-center text-muted py-4">' +
-          'No milestones yet. Add one to start tracking progress.</td></tr>';
+        tbody.innerHTML = ERP.ui.rowEmpty(6, {
+          icon: 'flag',
+          message: 'No milestones yet. Add one to start tracking progress.',
+        });
         return;
       }
       tbody.innerHTML = milestones.map(function (m, i) {
@@ -596,6 +591,7 @@
           tabs.forEach(function (t) { t.classList.toggle('active', t === tab); });
           panels.forEach(function (p) { p.hidden = p.getAttribute('data-tab-panel') !== name; });
           if (name === 'team') loadTeamTab(project);
+          if (name === 'budget') loadBudgetTab(project);
         });
       });
 
@@ -632,8 +628,27 @@
         openFormModal(project);
       });
 
+      // Phase 3i — Handover PM (Admin + OM only, gated by data-role-any).
+      var handoverBtn = document.getElementById('erp-prj-detail-handover');
+      if (handoverBtn) {
+        handoverBtn.addEventListener('click', function () {
+          openHandoverModal(project);
+        });
+      }
+
       // Preload team so the tab badge shows the real count on first render.
       loadTeamTab(project);
+
+      // Budget tab (Phase 1e-α: read-only summary + link into full budget page).
+      var newBudgetBtn = document.getElementById('erp-prj-detail-budget-new');
+      if (newBudgetBtn) {
+        newBudgetBtn.addEventListener('click', function () {
+          // Deep-link to the budgets page with the project pre-selected via the
+          // filter dropdown. The user clicks "New budget" from there — the
+          // upsert form defaults to this year.
+          window.location.hash = '#/budgets';
+        });
+      }
 
       // Milestone actions
       document.getElementById('erp-prj-detail-ms-new').addEventListener('click', function () {
@@ -659,6 +674,58 @@
       }).then(function (rows) {
         if (count) count.textContent = Array.isArray(rows) ? rows.length : 0;
       });
+    }
+
+    function loadBudgetTab(project) {
+      var container = document.getElementById('erp-prj-detail-budget-container');
+      if (!container) return;
+      container.innerHTML = ERP.ui.blockLoading('Loading budgets…');
+      ERP.api('budget.list', { projectId: project.id })
+        .then(function (rows) {
+          if (!Array.isArray(rows) || !rows.length) {
+            container.innerHTML = ERP.ui.blockEmpty({
+              icon: 'savings',
+              title: 'No budgets yet',
+              subtitle: 'This project has no budgets defined.',
+              cta: '<a class="btn btn-sm btn-outline-primary" href="#/budgets">Create one</a>',
+            });
+            return;
+          }
+          var statusColor = {
+            Draft: 'secondary', Submitted: 'info', Approved: 'success',
+            Rejected: 'danger', Revised: 'warning',
+          };
+          var html =
+            '<div class="table-responsive"><table class="table table-sm align-middle mb-0">' +
+              '<thead class="table-light"><tr>' +
+                '<th style="width:110px;">FY</th>' +
+                '<th class="text-end">Planned</th>' +
+                '<th class="text-end">Realized</th>' +
+                '<th style="width:130px;">Status</th>' +
+                '<th style="width:110px;" class="text-end"></th>' +
+              '</tr></thead><tbody>' +
+              rows.map(function (b) {
+                var color = statusColor[b.status] || 'secondary';
+                var planned = 'IDR ' + (Number(b.totalPlanned) || 0).toLocaleString();
+                var realized = 'IDR ' + (Number(b.totalRealized) || 0).toLocaleString();
+                return (
+                  '<tr>' +
+                    '<td><span class="badge text-bg-light border">' + ERP.escapeHtml(String(b.fiscalYear || '—')) + '</span></td>' +
+                    '<td class="text-end">' + ERP.escapeHtml(planned) + '</td>' +
+                    '<td class="text-end">' + ERP.escapeHtml(realized) + '</td>' +
+                    '<td><span class="badge text-bg-' + color + '">' + ERP.escapeHtml(b.status) + '</span></td>' +
+                    '<td class="text-end">' +
+                      '<a class="btn btn-sm btn-outline-primary" href="#/budgets/' + ERP.escapeHtml(b.id) + '">Open</a>' +
+                    '</td>' +
+                  '</tr>'
+                );
+              }).join('') +
+            '</tbody></table></div>';
+          container.innerHTML = html;
+        })
+        .catch(function (err) {
+          container.innerHTML = ERP.ui.blockError(err);
+        });
     }
 
     function handleMilestoneAction(action, id, project) {
@@ -761,6 +828,105 @@
     }
 
     // ---------------------------------------------------------------
+    // Phase 3i — PM Handover modal
+    // ---------------------------------------------------------------
+
+    function openHandoverModal(project) {
+      var modalEl = document.getElementById('erp-prj-handover-modal');
+      var form = document.getElementById('erp-prj-handover-form');
+      if (!modalEl || !form) return;
+
+      form.reset();
+      document.getElementById('erp-prj-handover-project').textContent =
+        (project.projectCode || project.projectNumber || '—') +
+        ' · ' + (project.name || '');
+      document.getElementById('erp-prj-handover-from').value =
+        (project.managerName || '—') +
+        (project.managerEmployeeNumber ? ' (' + project.managerEmployeeNumber + ')' : '');
+      document.getElementById('erp-prj-handover-from-id').value = project.managerId || '';
+
+      var effEl = document.getElementById('erp-prj-handover-effective');
+      var today = new Date();
+      effEl.value = today.getFullYear() + '-' +
+        String(today.getMonth() + 1).padStart(2, '0') + '-' +
+        String(today.getDate()).padStart(2, '0');
+
+      // Populate incoming PM candidates — employees whose linked user
+      // account has roleCode='PM'. Exclude the current outgoing PM.
+      var toSel = document.getElementById('erp-prj-handover-to');
+      toSel.innerHTML = '<option value="">Loading candidates…</option>';
+      ERP.api('employee.listPmCandidates', { excludeEmployeeId: project.managerId || '' })
+        .then(function (rows) {
+          if (!Array.isArray(rows) || rows.length === 0) {
+            toSel.innerHTML = '<option value="">No available PM candidates found</option>';
+            return;
+          }
+          var opts = ['<option value="">— Select PM candidate —</option>'];
+          rows.forEach(function (e) {
+            var label = ((e.firstName || '') + ' ' + (e.lastName || '')).trim()
+              || e.email || e.id;
+            if (e.employeeNumber) label += ' · ' + e.employeeNumber;
+            opts.push('<option value="' + ERP.escapeHtml(e.id) + '">' + ERP.escapeHtml(label) + '</option>');
+          });
+          toSel.innerHTML = opts.join('');
+        })
+        .catch(function (err) {
+          toSel.innerHTML = '<option value="">' +
+            ERP.escapeHtml((err && err.message) || 'Failed to load candidates') + '</option>';
+        });
+
+      if (!STATE.handoverModal) {
+        STATE.handoverModal = new bootstrap.Modal(modalEl);
+        form.addEventListener('submit', function (e) {
+          e.preventDefault();
+          submitHandover(project);
+        });
+      }
+      STATE.handoverModal.show();
+    }
+
+    function submitHandover(project) {
+      var toId = document.getElementById('erp-prj-handover-to').value;
+      var fromId = document.getElementById('erp-prj-handover-from-id').value;
+      var effective = document.getElementById('erp-prj-handover-effective').value;
+      var reason = document.getElementById('erp-prj-handover-reason').value.trim();
+      var btn = document.getElementById('erp-prj-handover-submit');
+
+      if (!toId) {
+        ERP.toast('Please select the incoming PM.', 'warning');
+        return;
+      }
+
+      btn.disabled = true;
+      var origHtml = btn.innerHTML;
+      btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Processing…';
+
+      ERP.api('project.handover', {
+        projectId: project.id,
+        fromEmployeeId: fromId,
+        toEmployeeId: toId,
+        effectiveDate: effective,
+        reason: reason,
+      })
+        .then(function (result) {
+          STATE.handoverModal.hide();
+          ERP.toast('Handover complete — ' + (result.fromLabel || 'previous PM') +
+            ' → ' + (result.toLabel || 'new PM') + ' (' + result.effectiveDate + ')', 'success');
+          if (result.project) {
+            renderDetail(result.project);
+            loadTeamTab(result.project);
+          }
+        })
+        .catch(function (err) {
+          ERP.toast((err && err.message) || 'Handover failed.', 'danger');
+        })
+        .then(function () {
+          btn.disabled = false;
+          btn.innerHTML = origHtml;
+        });
+    }
+
+    // ---------------------------------------------------------------
     // Route registration
     // ---------------------------------------------------------------
 
@@ -782,6 +948,21 @@
       STATE.formModal = null;
       STATE.msModal = null;
       wireListOnce();
+
+      // Phase 2g — mount Advanced Filter toolbar.
+      var afMount = document.getElementById('erp-prj-af-mount');
+      if (afMount && ERP.advancedFilter) {
+        afMount.innerHTML = '';
+        STATE.advancedFilter = null;
+        STATE.afHandle = ERP.advancedFilter.mount({
+          resource: 'project',
+          container: afMount,
+          onChange: function (filter) {
+            STATE.advancedFilter = filter;
+            loadRows();
+          },
+        });
+      }
 
       var params = route && route.params ? route.params : [];
       if (params.length && params[0]) {

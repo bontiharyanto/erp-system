@@ -1,0 +1,255 @@
+<!--
+  Expense module — list view. The detail view lives in ExpenseDetail.html and
+  swaps in when the route contains an expense id (#/expenses/EXP_...).
+
+  Actions available depend on both status and the caller's permissions:
+    Draft      → owner: edit, delete, submit
+    Submitted  → approver: approve, reject; owner: view (cannot edit)
+    Approved   → finance: mark Paid
+    Rejected   → owner: revise (reopens as Draft)
+    Paid       → view only
+
+  Receipts (Drive attachments) are uploaded from the form modal + gallery on
+  the detail page.
+-->
+<div id="erp-exp-list-view">
+  <div class="d-flex align-items-center justify-content-between mb-3">
+    <div>
+      <h4 class="mb-1">Expenses</h4>
+      <p class="text-muted small mb-0">Draft &rarr; Manager On-site &rarr; Finance &rarr; Head of Operations &rarr; Paid, gated by amount. Paid expenses drawdown the MA line automatically.</p>
+    </div>
+    <div class="d-flex gap-2">
+      <a class="btn btn-outline-secondary" id="erp-exp-export-link" href="#/reports/ExpenseRegister" hidden>
+        <span class="material-icons align-middle me-1" style="font-size:18px;">insights</span>
+        Export register
+      </a>
+      <button class="btn btn-primary" id="erp-exp-new-btn">
+        <span class="material-icons align-middle me-1" style="font-size:18px;">receipt_long</span>
+        New expense
+      </button>
+    </div>
+  </div>
+
+  <div class="card mb-3">
+    <div class="card-body py-3">
+      <div class="row g-2">
+        <div class="col-md-3">
+          <label class="form-label small text-muted mb-1">Project</label>
+          <select class="form-select form-select-sm" id="erp-exp-filter-project">
+            <option value="">All projects</option>
+          </select>
+        </div>
+        <div class="col-md-2">
+          <label class="form-label small text-muted mb-1">Status</label>
+          <select class="form-select form-select-sm" id="erp-exp-filter-status">
+            <option value="">All statuses</option>
+            <option value="Draft">Draft</option>
+            <option value="PendingPM">Pending Manager On-site</option>
+            <option value="PendingOM">Pending Lead Operation Manager</option>
+            <option value="PendingFinance">Pending Finance</option>
+            <option value="PendingDirector">Pending Head of Operations</option>
+            <option value="Submitted">Submitted (legacy)</option>
+            <option value="Approved">Approved</option>
+            <option value="Rejected">Rejected</option>
+            <option value="Paid">Paid</option>
+          </select>
+        </div>
+        <div class="col-md-2">
+          <label class="form-label small text-muted mb-1">From</label>
+          <input type="date" class="form-control form-control-sm" id="erp-exp-filter-from" />
+        </div>
+        <div class="col-md-2">
+          <label class="form-label small text-muted mb-1">To</label>
+          <input type="date" class="form-control form-control-sm" id="erp-exp-filter-to" />
+        </div>
+        <div class="col-md-2 d-flex align-items-end">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="erp-exp-filter-mine" />
+            <label class="form-check-label small" for="erp-exp-filter-mine">Only mine</label>
+          </div>
+        </div>
+        <div class="col-md-1 d-flex align-items-end">
+          <button class="btn btn-outline-secondary btn-sm w-100" id="erp-exp-filter-clear">Clear</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Phase 2g — Advanced Filter builder mount point. The toolbar and
+       chip strip are injected here by ERP.advancedFilter.mount(). -->
+  <div id="erp-exp-af-mount"></div>
+
+  <div class="card">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th style="width:130px;">Number</th>
+            <th style="width:110px;">Date</th>
+            <th>Project · MA</th>
+            <th>Description</th>
+            <th class="text-end" style="width:150px;">Amount</th>
+            <th style="width:120px;">Status</th>
+            <th style="width:150px;">Requester</th>
+            <th style="width:70px;" class="text-end">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="erp-exp-tbody">
+          <tr><td colspan="8" class="text-center text-muted py-5">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card-footer bg-white text-muted small" id="erp-exp-footer">—</div>
+  </div>
+</div>
+
+<!-- Detail view is injected here by Expense.js when route is #/expenses/:id -->
+<div id="erp-exp-detail-view" hidden></div>
+
+<!-- ============================================================
+     Create / edit modal. Draft-only — Submitted+ can't be edited.
+============================================================= -->
+<div class="modal fade" tabindex="-1" id="erp-exp-form-modal" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+    <form class="modal-content" id="erp-exp-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title" id="erp-exp-form-title">New expense</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" name="id" />
+        <div class="alert alert-danger d-none" id="erp-exp-form-alert" role="alert"></div>
+        <div class="alert alert-warning d-none" id="erp-exp-form-warnings" role="alert"></div>
+
+        <div class="row g-3">
+          <div class="col-md-7">
+            <label class="form-label">Project <span class="text-danger">*</span></label>
+            <select class="form-select" name="projectId" required id="erp-exp-form-project">
+              <option value="">Select project…</option>
+            </select>
+            <div class="invalid-feedback d-block" data-field-error="projectId"></div>
+          </div>
+          <div class="col-md-5">
+            <label class="form-label">MA (budget line) <span class="text-danger">*</span></label>
+            <select class="form-select" name="budgetDetailId" required id="erp-exp-form-ma" disabled>
+              <option value="">Pick a project first…</option>
+            </select>
+            <div class="form-text small" id="erp-exp-form-ma-hint">
+              Only budget lines on an approved (or draft/submitted) budget for the project are shown.
+            </div>
+            <div class="invalid-feedback d-block" data-field-error="budgetDetailId"></div>
+          </div>
+
+          <div class="col-md-4">
+            <label class="form-label">Amount <span class="text-danger">*</span></label>
+            <div class="input-group">
+              <span class="input-group-text" id="erp-exp-form-currency-prefix">IDR</span>
+              <input type="number" min="0" step="0.01" class="form-control" name="amount" required />
+            </div>
+            <div class="invalid-feedback d-block" data-field-error="amount"></div>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label">Expense date <span class="text-danger">*</span></label>
+            <input type="date" class="form-control" name="expenseDate" required />
+            <div class="invalid-feedback d-block" data-field-error="expenseDate"></div>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label">Payment method</label>
+            <select class="form-select" name="paymentMethod">
+              <option value="Transfer">Bank transfer</option>
+              <option value="Cash">Cash</option>
+              <option value="Reimbursement">Reimbursement</option>
+              <option value="CorporateCard">Corporate card</option>
+            </select>
+          </div>
+
+          <div class="col-md-8">
+            <label class="form-label">Description <span class="text-danger">*</span></label>
+            <input type="text" class="form-control" name="description" required maxlength="2000" placeholder="What is this expense for?" />
+            <div class="invalid-feedback d-block" data-field-error="description"></div>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label">Vendor</label>
+            <input type="text" class="form-control" name="vendor" maxlength="200" placeholder="e.g. Grab, PT Sinar Baru" />
+          </div>
+
+          <div class="col-12">
+            <label class="form-label small text-muted">Notes</label>
+            <textarea class="form-control" name="notes" rows="2" maxlength="2000" placeholder="Extra context for reviewers…"></textarea>
+          </div>
+
+          <div class="col-12">
+            <label class="form-label mb-1">Receipts</label>
+            <div class="d-flex align-items-center gap-2 flex-wrap" id="erp-exp-form-receipts">
+              <label class="btn btn-outline-secondary btn-sm mb-0">
+                <span class="material-icons align-middle me-1" style="font-size:16px;">upload</span>
+                Add receipt
+                <input type="file" multiple accept="image/*,application/pdf" hidden id="erp-exp-form-file-input" />
+              </label>
+              <span class="text-muted small" id="erp-exp-form-receipts-empty">Attach photos or PDFs. Files upload after the draft is saved.</span>
+            </div>
+            <ul class="list-unstyled small mt-2 mb-0" id="erp-exp-form-receipts-list"></ul>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <div class="me-auto text-muted small" id="erp-exp-form-meta"></div>
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="erp-exp-form-save">Save draft</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Reject reason prompt -->
+<div class="modal fade" tabindex="-1" id="erp-exp-reject-modal" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="erp-exp-reject-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title">Reject expense</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" name="id" />
+        <div class="alert alert-danger d-none" data-alert></div>
+        <label class="form-label">Reason for rejection <span class="text-danger">*</span></label>
+        <textarea class="form-control" name="reason" rows="3" required maxlength="1000" placeholder="Tell the requester what to fix."></textarea>
+        <div class="invalid-feedback d-block" data-field-error="reason"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-danger">Reject &amp; return to author</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Mark-as-paid prompt -->
+<div class="modal fade" tabindex="-1" id="erp-exp-pay-modal" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="erp-exp-pay-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title">Mark expense as paid</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" name="id" />
+        <div class="alert alert-danger d-none" data-alert></div>
+        <p class="text-muted small mb-3">
+          On confirm, the amount will be added to the MA line's realized total and
+          the budget's totalRealized will be recalculated.
+        </p>
+        <label class="form-label">Payment reference</label>
+        <input type="text" class="form-control" name="paymentReference" maxlength="200" placeholder="Transfer receipt no., bank ref, invoice #, …" />
+        <div class="form-text small">Optional. Kept for finance reconciliation.</div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-success">
+          <span class="material-icons align-middle me-1" style="font-size:16px;">payments</span>
+          Confirm payment
+        </button>
+      </div>
+    </form>
+  </div>
+</div>

@@ -18,6 +18,7 @@
     var SESSION_KEY = 'erp.session';
     var USER_KEY = 'erp.user';
     var PERMS_KEY = 'erp.permissions';
+    var THEME_KEY = 'erp.theme';
 
     var ERP = (window.ERP = {
       env: '<?= env ?>',
@@ -79,6 +80,141 @@
       },
     };
 
+    /*
+     * ---------- Theme (Phase 2j) ----------
+     *
+     * Three-state preference — 'light' | 'dark' | 'auto'.
+     * The preference is stored in localStorage (key `erp.theme`) so the
+     * early-theme script in Head.html can read it before Bootstrap
+     * paints. It is ALSO persisted on the server per-user via
+     * `auth.setTheme`, so the next login on another device gets the
+     * same choice out of the box.
+     *
+     * On login / auth.me, `ERP.session.setUser(user)` mirrors
+     * `user.theme` into localStorage and applies it — see the wrapper
+     * further down. The `themechange` DOM event is dispatched on
+     * `document` after every apply so views (Dashboard.js.html) can
+     * re-render Chart.js palettes.
+     */
+    var THEME_META_LIGHT = '#0d6efd';
+    var THEME_META_DARK = '#151a24';
+
+    function _readSystemPref() {
+      try {
+        var mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+        return (mq && mq.matches) ? 'dark' : 'light';
+      } catch (_e) { return 'light'; }
+    }
+
+    function _resolveEffective(pref) {
+      if (pref === 'light' || pref === 'dark') return pref;
+      return _readSystemPref();
+    }
+
+    ERP.theme = {
+      // Raw user preference — 'light' | 'dark' | 'auto'
+      getPreference: function () {
+        try {
+          var v = localStorage.getItem(THEME_KEY);
+          if (v === 'light' || v === 'dark' || v === 'auto') return v;
+        } catch (_e) {}
+        return 'auto';
+      },
+      // Effective computed theme — 'light' | 'dark'
+      getEffective: function () {
+        return _resolveEffective(this.getPreference());
+      },
+      // Applies the given preference (or the current one if omitted) to
+      // <html>, <meta name="theme-color">, updates Chart.js defaults if
+      // Chart is loaded, dispatches a `themechange` event, and (unless
+      // silent) writes to localStorage.
+      apply: function (preference, opts) {
+        var pref = (preference === 'light' || preference === 'dark' || preference === 'auto')
+          ? preference
+          : this.getPreference();
+        var effective = _resolveEffective(pref);
+        var root = document.documentElement;
+        root.setAttribute('data-bs-theme', effective);
+        root.setAttribute('data-erp-theme-pref', pref);
+        var meta = document.getElementById('erp-meta-theme-color');
+        if (meta) meta.setAttribute('content', effective === 'dark' ? THEME_META_DARK : THEME_META_LIGHT);
+        if (!(opts && opts.silent)) {
+          try { localStorage.setItem(THEME_KEY, pref); } catch (_e) {}
+        }
+        // Update Chart.js global defaults so any chart built AFTER this
+        // point picks the correct palette. Existing charts are the
+        // responsibility of the view that owns them — we dispatch a
+        // themechange event so they can destroy+rebuild.
+        if (window.Chart && Chart.defaults) {
+          var styles = getComputedStyle(root);
+          Chart.defaults.color = styles.getPropertyValue('--erp-chart-tick').trim() || '#6c757d';
+          Chart.defaults.borderColor = styles.getPropertyValue('--erp-chart-grid').trim() || '#e9ecef';
+        }
+        try {
+          document.dispatchEvent(new CustomEvent('themechange', {
+            detail: { preference: pref, effective: effective },
+          }));
+        } catch (_e) {}
+      },
+      // Cycles through light → dark → auto → light. Called by the
+      // navbar toggle button.
+      cycle: function () {
+        var order = ['light', 'dark', 'auto'];
+        var cur = this.getPreference();
+        var next = order[(order.indexOf(cur) + 1) % order.length];
+        return this.set(next);
+      },
+      // Public setter — persists locally + on the server. The server
+      // call is fire-and-forget; failure toasts a warning but the local
+      // theme stays applied (survives reload via localStorage).
+      set: function (preference) {
+        if (preference !== 'light' && preference !== 'dark' && preference !== 'auto') return;
+        this.apply(preference);
+        // Only round-trip to the server if the user is signed in.
+        if (!ERP.session.get()) return;
+        ERP.api('auth.setTheme', { theme: preference }).then(function (data) {
+          if (data && data.user) {
+            // Server truth wins on the next auth.me — mirror now to keep
+            // ERP.session.getUser().theme fresh in the same session.
+            ERP.session.setUser(data.user);
+          }
+        }).catch(function (err) {
+          console.warn('[ERP] auth.setTheme failed', err);
+          ERP.toast('Theme saved locally, but the server could not persist it.', 'warning');
+        });
+      },
+    };
+
+    /*
+     * Re-apply on OS-level change while the user has selected 'auto'.
+     * matchMedia fires when the OS toggles dark mode.
+     */
+    (function () {
+      try {
+        var mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+        if (!mq) return;
+        var handler = function () {
+          if (ERP.theme.getPreference() === 'auto') ERP.theme.apply('auto', { silent: true });
+        };
+        if (mq.addEventListener) mq.addEventListener('change', handler);
+        else if (mq.addListener) mq.addListener(handler);
+      } catch (_e) {}
+    })();
+
+    /*
+     * Wrap ERP.session.setUser so login + auth.me flows automatically
+     * mirror the server's theme choice into localStorage and apply it.
+     * All existing call sites keep working unchanged.
+     */
+    var _originalSetUser = ERP.session.setUser;
+    ERP.session.setUser = function (user) {
+      _originalSetUser.call(ERP.session, user);
+      var pref = user && user.theme;
+      if (pref === 'light' || pref === 'dark' || pref === 'auto') {
+        ERP.theme.apply(pref);
+      }
+    };
+
     // ---------- RPC ----------
 
     ERP.api = function (action, payload) {
@@ -113,6 +249,17 @@
     }
     ERP.escapeHtml = escapeHtml;
 
+    /**
+     * Show a floating toast in the bottom-right corner.
+     *
+     * `type` maps to a Bootstrap 5 background utility:
+     *   - 'success' — green, for completed actions ("Saved", "Signed in")
+     *   - 'danger'  — red, for errors and destructive confirmations
+     *   - 'warning' — amber, for soft warnings that don't block
+     *   - 'info'    — blue, for neutral notices
+     *   - 'secondary' — grey, for low-priority messages
+     * Anything else falls back to 'info' so we never render an un-styled toast.
+     */
     ERP.toast = function (message, type) {
       var container = document.querySelector('.erp-toast-container');
       if (!container) {
@@ -120,9 +267,10 @@
         container.className = 'erp-toast-container';
         document.body.appendChild(container);
       }
+      var t = ({ success: 1, danger: 1, warning: 1, info: 1, secondary: 1 }[type]) ? type : 'info';
       var el = document.createElement('div');
       el.className =
-        'toast align-items-center text-bg-' + (type || 'primary') + ' border-0 mb-2 show';
+        'toast align-items-center text-bg-' + t + ' border-0 mb-2 show';
       el.setAttribute('role', 'alert');
       el.innerHTML =
         '<div class="d-flex"><div class="toast-body">' +
@@ -136,6 +284,118 @@
       setTimeout(function () {
         el.remove();
       }, 4500);
+    };
+
+    // ---------- Shared UI states (Phase 1g-α) ----------
+    //
+    // Every list view used to roll its own "Loading…", "No records", and
+    // "Failed to load" inline HTML. That worked but drifted per module —
+    // different spinners, different colspans, different phrasing. These
+    // helpers give every module the same look with one call.
+    //
+    // Two shapes:
+    //   ERP.ui.rowLoading / rowEmpty / rowError → returns a <tr> string for
+    //     <tbody>-typed containers (data tables).
+    //   ERP.ui.blockLoading / blockEmpty / blockError → returns a self-
+    //     contained <div> for non-table containers (dashboards, sidebars,
+    //     detail cards).
+
+    ERP.ui = {
+      /**
+       * Row-level loading spinner. Use inside a <tbody> during initial
+       * fetch and every refresh — never leave the table blank while
+       * waiting on the network.
+       */
+      rowLoading: function (colspan, text) {
+        return (
+          '<tr><td colspan="' + (colspan || 1) + '" class="text-center text-muted py-4">' +
+          '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>' +
+          escapeHtml(text || 'Loading…') +
+          '</td></tr>'
+        );
+      },
+
+      /**
+       * Row-level empty state. `opts.message` supports raw HTML
+       * (e.g. CTA anchors) since we can't wrap a CTA in escapeHtml.
+       * `opts.icon` is a Material Icon ligature; defaults to inbox.
+       */
+      rowEmpty: function (colspan, opts) {
+        opts = opts || {};
+        var icon = opts.icon || 'inbox';
+        var message = opts.message || 'No records to show.';
+        return (
+          '<tr><td colspan="' + (colspan || 1) + '" class="text-center text-muted py-5">' +
+          '<span class="material-icons align-middle text-muted-2 me-2" style="font-size:20px;vertical-align:-4px;">' +
+          escapeHtml(icon) +
+          '</span>' +
+          message +
+          '</td></tr>'
+        );
+      },
+
+      /**
+       * Row-level error state. Displays the server-provided message
+       * (falls back to a generic string) and — when `opts.onRetry` is
+       * given — a Retry link. `opts.onRetry` must be a JS function name
+       * or a `data-*` selector already bound by the caller; we can't
+       * pass closures through innerHTML.
+       */
+      rowError: function (colspan, err, opts) {
+        opts = opts || {};
+        var msg = (err && err.message) || 'Failed to load.';
+        var retry = opts.retrySelector
+          ? ' <a href="#" class="link-danger ms-2" data-role="' + escapeHtml(opts.retrySelector) + '">Retry</a>'
+          : '';
+        return (
+          '<tr><td colspan="' + (colspan || 1) + '" class="text-center text-danger py-4">' +
+          '<span class="material-icons align-middle me-2" style="font-size:20px;vertical-align:-4px;">error_outline</span>' +
+          escapeHtml(msg) + retry +
+          '</td></tr>'
+        );
+      },
+
+      /** Block-level loading spinner, centered. */
+      blockLoading: function (text) {
+        return (
+          '<div class="text-center text-muted py-5">' +
+          '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>' +
+          escapeHtml(text || 'Loading…') +
+          '</div>'
+        );
+      },
+
+      /** Block-level empty state matching the .erp-empty-state CSS. */
+      blockEmpty: function (opts) {
+        opts = opts || {};
+        var icon = opts.icon || 'inbox';
+        var title = opts.title || 'Nothing to show';
+        var subtitle = opts.subtitle || '';
+        var cta = opts.cta || '';
+        return (
+          '<div class="erp-empty-state">' +
+          '<span class="material-icons">' + escapeHtml(icon) + '</span>' +
+          '<h5 class="mt-3">' + escapeHtml(title) + '</h5>' +
+          (subtitle ? '<p class="mb-0">' + subtitle + '</p>' : '') +
+          (cta ? '<div class="mt-3">' + cta + '</div>' : '') +
+          '</div>'
+        );
+      },
+
+      /** Block-level error state with the server message. */
+      blockError: function (err, opts) {
+        opts = opts || {};
+        var msg = (err && err.message) || 'Failed to load.';
+        var retry = opts.retrySelector
+          ? ' <a href="#" class="link-danger ms-2" data-role="' + escapeHtml(opts.retrySelector) + '">Retry</a>'
+          : '';
+        return (
+          '<div class="alert alert-danger d-flex align-items-center mb-0" role="alert">' +
+          '<span class="material-icons me-2">error_outline</span>' +
+          '<div>' + escapeHtml(msg) + retry + '</div>' +
+          '</div>'
+        );
+      },
     };
 
     function showFieldErrors(errors, formEl) {
@@ -318,6 +578,20 @@
       var content = document.getElementById('erp-content-root');
       if (!content) return;
 
+      // Route guard — reject any hash route the current user's role has
+      // no permission for. Sidebar already hides the link, but users can
+      // still paste a URL or follow a bookmarked deep-link from a former
+      // role. Bounces to dashboard with a toast instead of rendering a
+      // module that will just error out at the API layer.
+      if (!ERP.canRoute(route.name)) {
+        ERP.toast(
+          'You do not have access to that module.',
+          'warning'
+        );
+        window.location.hash = '#/dashboard';
+        return;
+      }
+
       document.querySelectorAll('#erp-nav .nav-link').forEach(function (link) {
         var name = link.getAttribute('data-route');
         link.classList.toggle('active', name === route.name);
@@ -342,18 +616,113 @@
       }
     }
 
+    /*
+     * Route access rules. Two shapes are supported:
+     *   { perm: { resource, action, scope } }
+     *     → gated by ERP.can() (single tuple)
+     *   { roles: ['A', 'B', ...] }
+     *     → gated by exact role allowlist (used for Approvals, Reports,
+     *       Bulk import — see Sidebar.html for the rationale)
+     *
+     * Must stay in sync with the `data-perm` / `data-role-any` /
+     * `data-role` attributes in Sidebar.html.
+     *
+     * Modules that any signed-in user can hit (dashboard, notification
+     * bell, preferences, password change, sign-out) are intentionally
+     * absent — they're always allowed.
+     */
+    var ROUTE_ACCESS = {
+      employees:         { perm: { resource: 'employee',      action: 'read',         scope: 'team' } },
+      clients:           { perm: { resource: 'client',        action: 'read',         scope: 'all'  } },
+      projects:          { perm: { resource: 'project',       action: 'read',         scope: 'team' } },
+      assignments:       { perm: { resource: 'assignment',    action: 'read',         scope: 'own'  } },
+      budgets:           { perm: { resource: 'budget',        action: 'read',         scope: 'own'  } },
+      expenses:          { perm: { resource: 'expense',       action: 'read',         scope: 'own'  } },
+      'cash-advances':   { perm: { resource: 'cashAdvance',   action: 'read',         scope: 'own'  } },
+      'cash-advance-fieldops': { perm: { resource: 'cashAdvance', action: 'create',    scope: 'own'  } },
+      issues:            { perm: { resource: 'issue',         action: 'read',         scope: 'own'  } },
+      'petty-cash':      { perm: { resource: 'pettyCash',     action: 'read',         scope: 'own'  } },
+      'budget-requests': { perm: { resource: 'budgetRequest', action: 'read',         scope: 'own'  } },
+      timesheets:        { perm: { resource: 'timesheet',     action: 'read',         scope: 'own'  } },
+      approvals:         { roles: ['ADMIN', 'DIRECTOR', 'FINANCE', 'PM', 'OM'] },
+      reports:           { roles: ['ADMIN', 'DIRECTOR', 'FINANCE', 'OM', 'PM'] },
+      import:            { roles: ['ADMIN', 'FINANCE', 'PM', 'OM'] },
+      calendar:          { perm: { resource: 'calendar',      action: 'sync',         scope: 'own'  } },
+      settings:          { roles: ['ADMIN'] },
+    };
+
+    ERP.routeAccess = ROUTE_ACCESS;
+
+    /*
+     * Returns true if the signed-in user is allowed to render the given
+     * hash route. Falls back to `true` for routes that aren't in the map
+     * (public + always-allowed modules).
+     */
+    ERP.canRoute = function (routeName) {
+      var user = ERP.session.getUser();
+      if (!user) return false;
+      var rule = ROUTE_ACCESS[routeName];
+      if (!rule) return true;
+      if (rule.roles) return rule.roles.indexOf(user.roleCode) !== -1;
+      if (rule.perm) return ERP.can(rule.perm.resource, rule.perm.action, rule.perm.scope);
+      return true;
+    };
+
     function applyRoleAffordances() {
       var user = ERP.session.getUser();
-      // Hide nav items the user's role can't touch.
+
+      // Single-role exact match — kept for Settings which has no
+      // granular permission tuple.
       document.querySelectorAll('[data-role]').forEach(function (el) {
         var required = el.getAttribute('data-role');
         el.style.display = user && user.roleCode === required ? '' : 'none';
       });
-      // Hide feature-flagged nav items when the client can't access them.
-      // For MVP we keep them visible; individual views enforce authz at the
-      // API layer. This block is here so per-role hiding is easy to layer on.
+
+      // Role allowlist — for items whose "can meaningfully use" doesn't
+      // map to a single perm (Approvals, Reports, Bulk import).
+      document.querySelectorAll('[data-role-any]').forEach(function (el) {
+        var allowed = (el.getAttribute('data-role-any') || '').split(',')
+          .map(function (s) { return s.trim(); })
+          .filter(Boolean);
+        el.style.display = user && allowed.indexOf(user.roleCode) !== -1
+          ? '' : 'none';
+      });
+
+      // Permission gate — the primary sidebar hide/show mechanism.
+      // `data-perm` value is "resource:action" or "resource:action:scope";
+      // scope defaults to 'own' when omitted.
+      document.querySelectorAll('[data-perm]').forEach(function (el) {
+        var raw = el.getAttribute('data-perm') || '';
+        var parts = raw.split(':');
+        var resource = parts[0];
+        var action = parts[1];
+        var scope = parts[2] || 'own';
+        var allowed = !!(user && resource && action &&
+                         ERP.can(resource, action, scope));
+        el.style.display = allowed ? '' : 'none';
+      });
+
       var email = document.getElementById('erp-user-email');
       if (email && user && user.email) email.textContent = user.email;
+
+      // Topbar user chip: friendly name + role badge, so a signed-in
+      // user can see at a glance who they are and what role they're
+      // acting under (helpful when admins temporarily switch accounts).
+      var nameEl = document.getElementById('erp-user-name');
+      var badgeEl = document.getElementById('erp-user-role-badge');
+      if (user) {
+        var displayName = user.displayName || user.name
+          || (user.email ? String(user.email).split('@')[0] : 'User');
+        if (nameEl) nameEl.textContent = displayName;
+        if (badgeEl) {
+          var label = user.roleName || user.roleCode || '—';
+          badgeEl.textContent = label;
+          badgeEl.title = user.email || '';
+        }
+      } else {
+        if (nameEl) nameEl.textContent = '';
+        if (badgeEl) badgeEl.textContent = '';
+      }
     }
 
     window.addEventListener('hashchange', render);
@@ -384,7 +753,11 @@
             ERP.session.setPermissions(data.permissions || []);
             window.location.hash = '#/dashboard';
             render();
-            ERP.toast('Signed in as ' + data.user.email, 'success');
+            var who = (data.user && (data.user.displayName || data.user.name))
+              || (data.user && data.user.email) || 'you';
+            var roleLabel = (data.user && (data.user.roleName || data.user.roleCode)) || null;
+            var greeting = 'Welcome, ' + who + (roleLabel ? ' · ' + roleLabel : '');
+            ERP.toast(greeting, 'success');
           })
           .catch(function (err) {
             if (err && err.details && err.details.fields) {
@@ -563,8 +936,43 @@
       }
     }
 
+    /*
+     * Phase 2j — theme toggle in the navbar.
+     *
+     * The button cycles light → dark → auto. Its icon + title reflect
+     * the CURRENT preference (not the effective theme) so users always
+     * see which mode they've picked, especially the 'auto' state.
+     * A `themechange` event listener keeps the icon in sync when the
+     * theme changes via other channels (Preferences page, OS toggle).
+     */
+    var THEME_ICON = { light: 'light_mode', dark: 'dark_mode', auto: 'brightness_auto' };
+    var THEME_LABEL = { light: 'Light theme', dark: 'Dark theme', auto: 'Auto (follow OS)' };
+
+    function _updateThemeToggleUI() {
+      var btn = document.getElementById('erp-theme-toggle');
+      if (!btn) return;
+      var pref = ERP.theme.getPreference();
+      var icon = btn.querySelector('.material-icons');
+      if (icon) icon.textContent = THEME_ICON[pref] || 'light_mode';
+      btn.setAttribute('title', THEME_LABEL[pref] || 'Theme');
+      btn.setAttribute('aria-label', THEME_LABEL[pref] || 'Theme');
+    }
+
+    function bindThemeToggle() {
+      var btn = document.getElementById('erp-theme-toggle');
+      if (!btn || btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', function () {
+        ERP.theme.cycle();
+      });
+      _updateThemeToggleUI();
+    }
+
+    document.addEventListener('themechange', _updateThemeToggleUI);
+
     document.addEventListener('DOMContentLoaded', function () {
       bindSidebarToggle();
+      bindThemeToggle();
       bindLogout();
 
       // Auto-refresh the session bootstrap if we hold a token.

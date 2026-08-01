@@ -1,0 +1,856 @@
+<script>
+  /**
+   * Budget module — list, upsert-grid form, detail, and approval flow.
+   *
+   * Route surface (both handled by the 'budgets' route):
+   *   #/budgets         → list view
+   *   #/budgets/<id>    → detail view
+   *
+   * List + detail templates live in the same route so ref data (projects,
+   * categories) and form state (STATE.grid) survive in-app navigation.
+   */
+  (function () {
+    'use strict';
+
+    if (!window.ERP) return;
+
+    var STATE = {
+      rows: [],
+      projects: [],
+      categories: [],
+      current: null,
+      grid: [],
+      filters: { projectId: '', fiscalYear: '', status: '' },
+      formModal: null,
+      rejectModal: null,
+    };
+
+    var STATUS_BADGES = {
+      Draft: 'secondary',
+      Submitted: 'info',
+      Approved: 'success',
+      Rejected: 'danger',
+      Revised: 'warning',
+    };
+
+    var CURRENCY = 'IDR';
+
+    // -----------------------------------------------------------------
+    // Helpers
+    // -----------------------------------------------------------------
+
+    function fmt(v, fallback) {
+      return v == null || v === '' ? (fallback || '—') : ERP.escapeHtml(v);
+    }
+    function fmtCurrency(v) {
+      if (v == null || v === '') return '—';
+      var n = Number(v);
+      if (isNaN(n)) return ERP.escapeHtml(String(v));
+      return ERP.escapeHtml(CURRENCY + ' ' + n.toLocaleString());
+    }
+    function num(v) {
+      var n = Number(v);
+      return isNaN(n) ? 0 : n;
+    }
+    function maSeq(code) {
+      if (!code) return Number.MAX_SAFE_INTEGER;
+      var m = /^MA-(\d+)$/i.exec(String(code).trim());
+      return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
+    }
+
+    // Raw RPC that preserves meta.warnings (ERP.api unwraps to data only).
+    function rpcWithMeta(action, payload) {
+      var token = ERP.session.get();
+      return new Promise(function (resolve, reject) {
+        google.script.run
+          .withSuccessHandler(function (env) {
+            if (!env || env.ok !== true) reject((env && env.error) || { message: 'Save failed.' });
+            else resolve(env);
+          })
+          .withFailureHandler(function (err) { reject({ message: (err && err.message) || String(err) }); })
+          .api(action, payload || {}, token);
+      });
+    }
+
+    // -----------------------------------------------------------------
+    // Ref data (projects + categories) — used by list, detail, and form.
+    // -----------------------------------------------------------------
+
+    function loadRefData() {
+      return Promise.all([
+        ERP.api('project.list', {}).catch(function () { return []; }),
+        ERP.api('budgetCategory.list', {}).catch(function () { return []; }),
+      ]).then(function (r) {
+        STATE.projects = r[0] || [];
+        STATE.categories = (r[1] || []).slice().sort(function (a, b) {
+          return String(a.code || '').localeCompare(String(b.code || ''));
+        });
+        populateProjectDropdowns();
+        populateFilterDropdowns();
+      });
+    }
+
+    function populateProjectDropdowns() {
+      ['erp-bdg-filter-project', 'erp-bdg-form-project'].forEach(function (id) {
+        var sel = document.getElementById(id);
+        if (!sel) return;
+        var prompt = id === 'erp-bdg-filter-project' ? 'All projects' : 'Select project…';
+        var current = sel.value;
+        sel.innerHTML = '<option value="">' + prompt + '</option>' +
+          STATE.projects.map(function (p) {
+            return '<option value="' + ERP.escapeHtml(p.id) + '">' +
+              ERP.escapeHtml(p.projectNumber || p.id) + ' — ' +
+              ERP.escapeHtml(p.name || '') + '</option>';
+          }).join('');
+        if (current) sel.value = current;
+      });
+    }
+
+    function populateFilterDropdowns() {
+      var yearSel = document.getElementById('erp-bdg-filter-year');
+      if (!yearSel) return;
+      var years = {};
+      STATE.rows.forEach(function (b) { if (b.fiscalYear) years[b.fiscalYear] = true; });
+      var now = new Date().getFullYear();
+      [now - 1, now, now + 1].forEach(function (y) { years[y] = true; });
+      var list = Object.keys(years).map(Number).sort(function (a, b) { return b - a; });
+      var current = yearSel.value;
+      yearSel.innerHTML = '<option value="">All years</option>' +
+        list.map(function (y) {
+          return '<option value="' + y + '">' + y + '</option>';
+        }).join('');
+      if (current) yearSel.value = current;
+    }
+
+    // -----------------------------------------------------------------
+    // LIST VIEW
+    // -----------------------------------------------------------------
+
+    function renderTable() {
+      var tbody = document.getElementById('erp-bdg-tbody');
+      var footer = document.getElementById('erp-bdg-footer');
+      if (!tbody) return;
+
+      if (!STATE.rows.length) {
+        tbody.innerHTML = ERP.ui.rowEmpty(7, {
+          icon: 'savings',
+          message: 'No budgets match. Try clearing filters or click <b>New budget</b>.',
+        });
+        if (footer) footer.textContent = '0 budgets';
+        return;
+      }
+
+      var html = STATE.rows.map(function (b) {
+        var status = STATUS_BADGES[b.status] || 'secondary';
+        return (
+          '<tr data-id="' + ERP.escapeHtml(b.id) + '">' +
+            '<td><span class="badge text-bg-light border">' + ERP.escapeHtml(String(b.fiscalYear || '—')) + '</span></td>' +
+            '<td><a href="#/budgets/' + ERP.escapeHtml(b.id) + '" class="text-decoration-none fw-medium">' +
+              fmt(b.projectName) +
+              '</a>' +
+              (b.projectNumber ? '<div class="text-muted small">' + ERP.escapeHtml(b.projectNumber) + '</div>' : '') +
+            '</td>' +
+            '<td class="text-end">' + fmtCurrency(b.totalPlanned) + '</td>' +
+            '<td class="text-end">' + fmtCurrency(b.totalRealized) + '</td>' +
+            '<td><span class="badge text-bg-' + status + '">' + fmt(b.status) + '</span></td>' +
+            '<td>' + fmt(b.approvedByName, '<span class="text-muted">—</span>') + '</td>' +
+            '<td class="text-end">' +
+              '<a class="btn btn-sm btn-outline-primary" href="#/budgets/' + ERP.escapeHtml(b.id) + '" title="Open">' +
+                '<span class="material-icons" style="font-size:16px;">open_in_new</span></a>' +
+            '</td>' +
+          '</tr>'
+        );
+      }).join('');
+      tbody.innerHTML = html;
+      if (footer) {
+        footer.textContent = STATE.rows.length + ' budget' + (STATE.rows.length === 1 ? '' : 's');
+      }
+    }
+
+    function loadRows() {
+      var tbody = document.getElementById('erp-bdg-tbody');
+      if (tbody) tbody.innerHTML = ERP.ui.rowLoading(7);
+      var payload = {};
+      if (STATE.filters.projectId) payload.projectId = STATE.filters.projectId;
+      if (STATE.filters.fiscalYear) payload.fiscalYear = STATE.filters.fiscalYear;
+      if (STATE.filters.status) payload.status = STATE.filters.status;
+
+      return ERP.api('budget.list', payload)
+        .then(function (rows) {
+          STATE.rows = Array.isArray(rows) ? rows : [];
+          try {
+            renderTable();
+            populateFilterDropdowns();
+          } catch (err) {
+            if (tbody) tbody.innerHTML = ERP.ui.rowError(7, err);
+          }
+        })
+        .catch(function (err) {
+          if (tbody) tbody.innerHTML = ERP.ui.rowError(7, err);
+        });
+    }
+
+    function bindListFilters() {
+      var pid = document.getElementById('erp-bdg-filter-project');
+      var year = document.getElementById('erp-bdg-filter-year');
+      var status = document.getElementById('erp-bdg-filter-status');
+      var clear = document.getElementById('erp-bdg-filter-clear');
+      if (pid) pid.addEventListener('change', function () { STATE.filters.projectId = pid.value; loadRows(); });
+      if (year) year.addEventListener('change', function () { STATE.filters.fiscalYear = year.value; loadRows(); });
+      if (status) status.addEventListener('change', function () { STATE.filters.status = status.value; loadRows(); });
+      if (clear) clear.addEventListener('click', function () {
+        STATE.filters = { projectId: '', fiscalYear: '', status: '' };
+        if (pid) pid.value = '';
+        if (year) year.value = '';
+        if (status) status.value = '';
+        loadRows();
+      });
+    }
+
+    // -----------------------------------------------------------------
+    // FORM (create + edit — single upsert entry point)
+    // -----------------------------------------------------------------
+
+    function openFormModal(record) {
+      var form = document.getElementById('erp-bdg-form');
+      var title = document.getElementById('erp-bdg-form-title');
+      var meta = document.getElementById('erp-bdg-form-meta');
+      var alertEl = document.getElementById('erp-bdg-form-alert');
+      var warnEl = document.getElementById('erp-bdg-form-warnings');
+      form.reset();
+      alertEl.classList.add('d-none'); alertEl.textContent = '';
+      warnEl.classList.add('d-none'); warnEl.innerHTML = '';
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+
+      if (record) {
+        title.textContent = 'Edit budget';
+        form.id.value = record.id || '';
+        form.projectId.value = record.projectId || '';
+        form.projectId.disabled = true;
+        form.fiscalYear.value = record.fiscalYear || '';
+        form.fiscalYear.disabled = true;
+        form.notes.value = record.notes || '';
+        meta.textContent = record.projectNumber
+          ? '#' + record.projectNumber + ' • ' + record.status
+          : record.status || '';
+        STATE.grid = (record.details || []).map(function (d) {
+          return {
+            categoryId: d.categoryId,
+            maCode: d.maCode || '',
+            plannedAmount: num(d.plannedAmount),
+            notes: d.notes || '',
+          };
+        });
+      } else {
+        title.textContent = 'New budget';
+        form.id.value = '';
+        form.projectId.disabled = false;
+        form.fiscalYear.disabled = false;
+        form.fiscalYear.value = new Date().getFullYear();
+        form.notes.value = '';
+        meta.textContent = 'Draft — save first, then submit for review';
+        STATE.grid = defaultGridSeed();
+      }
+
+      renderGrid();
+      updateAddSelector();
+      updateGridTotal();
+
+      if (!STATE.formModal) {
+        STATE.formModal = new bootstrap.Modal(document.getElementById('erp-bdg-form-modal'));
+      }
+      STATE.formModal.show();
+    }
+
+    function defaultGridSeed() {
+      // Start with the four most common operational categories filled in.
+      // Users can add / remove rows freely afterwards.
+      var wanted = ['SALARY', 'TOOLS', 'TRAVEL', 'CONTINGENCY'];
+      var out = [];
+      wanted.forEach(function (code) {
+        var cat = STATE.categories.find(function (c) { return c.code === code; });
+        if (cat) out.push({ categoryId: cat.id, maCode: '', plannedAmount: 0, notes: '' });
+      });
+      return out;
+    }
+
+    function renderGrid() {
+      var tbody = document.getElementById('erp-bdg-form-grid-tbody');
+      if (!tbody) return;
+      if (!STATE.grid.length) {
+        tbody.innerHTML = ERP.ui.rowEmpty(6, {
+          icon: 'category',
+          message: 'No categories yet. Use <b>Add every category</b> or the picker below.',
+        });
+        return;
+      }
+      var catMap = {};
+      STATE.categories.forEach(function (c) { catMap[c.id] = c; });
+      tbody.innerHTML = STATE.grid.map(function (row, idx) {
+        var cat = catMap[row.categoryId];
+        var code = cat ? cat.code : '?';
+        var name = cat ? cat.name : row.categoryId;
+        var maCell = row.maCode
+          ? '<span class="badge text-bg-primary-subtle text-primary border border-primary-subtle">' +
+              ERP.escapeHtml(row.maCode) + '</span>'
+          : '<span class="badge text-bg-light border text-muted" title="Assigned on save">auto</span>';
+        return (
+          '<tr data-row="' + idx + '">' +
+            '<td>' + maCell + '</td>' +
+            '<td><code class="small">' + ERP.escapeHtml(code) + '</code></td>' +
+            '<td>' + ERP.escapeHtml(name) + '</td>' +
+            '<td>' +
+              '<div class="input-group input-group-sm">' +
+                '<span class="input-group-text">' + CURRENCY + '</span>' +
+                '<input type="number" min="0" step="1" class="form-control" data-role="amount" value="' +
+                  ERP.escapeHtml(String(row.plannedAmount || 0)) + '" />' +
+              '</div>' +
+            '</td>' +
+            '<td>' +
+              '<input type="text" class="form-control form-control-sm" data-role="notes" ' +
+                'maxlength="500" value="' + ERP.escapeHtml(row.notes || '') + '" />' +
+            '</td>' +
+            '<td class="text-center">' +
+              '<button type="button" class="btn btn-sm btn-outline-danger" data-role="remove" title="Remove row">' +
+                '<span class="material-icons" style="font-size:14px;">close</span>' +
+              '</button>' +
+            '</td>' +
+          '</tr>'
+        );
+      }).join('');
+    }
+
+    function updateGridTotal() {
+      var total = STATE.grid.reduce(function (s, r) { return s + num(r.plannedAmount); }, 0);
+      var el = document.getElementById('erp-bdg-form-total');
+      if (el) el.textContent = CURRENCY + ' ' + total.toLocaleString();
+    }
+
+    function updateAddSelector() {
+      var sel = document.getElementById('erp-bdg-form-add-cat');
+      if (!sel) return;
+      var usedIds = {};
+      STATE.grid.forEach(function (r) { usedIds[r.categoryId] = true; });
+      var available = STATE.categories.filter(function (c) { return !usedIds[c.id]; });
+      sel.innerHTML = '<option value="">Add another category…</option>' +
+        available.map(function (c) {
+          return '<option value="' + ERP.escapeHtml(c.id) + '">' +
+            ERP.escapeHtml(c.code) + ' — ' + ERP.escapeHtml(c.name) + '</option>';
+        }).join('');
+      sel.disabled = available.length === 0;
+    }
+
+    function handleGridEvent(e) {
+      var tr = e.target.closest('tr[data-row]');
+      if (!tr) return;
+      var idx = Number(tr.getAttribute('data-row'));
+      if (isNaN(idx) || !STATE.grid[idx]) return;
+
+      if (e.type === 'input' || e.type === 'change') {
+        var role = e.target.getAttribute('data-role');
+        if (role === 'amount') {
+          STATE.grid[idx].plannedAmount = num(e.target.value);
+          updateGridTotal();
+        } else if (role === 'notes') {
+          STATE.grid[idx].notes = e.target.value;
+        }
+      } else if (e.type === 'click') {
+        var btn = e.target.closest('button[data-role="remove"]');
+        if (!btn) return;
+        STATE.grid.splice(idx, 1);
+        renderGrid();
+        updateAddSelector();
+        updateGridTotal();
+      }
+    }
+
+    function bindFormOnce() {
+      var form = document.getElementById('erp-bdg-form');
+      if (!form || form.dataset.wired === '1') return;
+      form.dataset.wired = '1';
+
+      form.addEventListener('submit', submitForm);
+
+      var addBtn = document.getElementById('erp-bdg-form-add-cat-btn');
+      var addSel = document.getElementById('erp-bdg-form-add-cat');
+      if (addBtn && addSel) {
+        addBtn.addEventListener('click', function () {
+          if (!addSel.value) return;
+          STATE.grid.push({ categoryId: addSel.value, maCode: '', plannedAmount: 0, notes: '' });
+          renderGrid();
+          updateAddSelector();
+          updateGridTotal();
+        });
+      }
+      var addAllBtn = document.getElementById('erp-bdg-form-add-all');
+      if (addAllBtn) {
+        addAllBtn.addEventListener('click', function () {
+          var used = {};
+          STATE.grid.forEach(function (r) { used[r.categoryId] = true; });
+          STATE.categories.forEach(function (c) {
+            if (!used[c.id]) STATE.grid.push({ categoryId: c.id, maCode: '', plannedAmount: 0, notes: '' });
+          });
+          renderGrid();
+          updateAddSelector();
+          updateGridTotal();
+        });
+      }
+      var tbody = document.getElementById('erp-bdg-form-grid-tbody');
+      if (tbody) {
+        tbody.addEventListener('input', handleGridEvent);
+        tbody.addEventListener('change', handleGridEvent);
+        tbody.addEventListener('click', handleGridEvent);
+      }
+    }
+
+    function submitForm(e) {
+      e.preventDefault();
+      var form = e.currentTarget;
+      var alertEl = document.getElementById('erp-bdg-form-alert');
+      var warnEl = document.getElementById('erp-bdg-form-warnings');
+      var btn = document.getElementById('erp-bdg-form-save');
+
+      form.querySelectorAll('[data-field-error]').forEach(function (n) { n.textContent = ''; });
+      alertEl.classList.add('d-none'); alertEl.textContent = '';
+      warnEl.classList.add('d-none'); warnEl.innerHTML = '';
+
+      var details = STATE.grid
+        .filter(function (r) { return num(r.plannedAmount) > 0; })
+        .map(function (r) {
+          return {
+            categoryId: r.categoryId,
+            plannedAmount: num(r.plannedAmount),
+            notes: r.notes || '',
+          };
+        });
+
+      var payload = {
+        projectId: form.projectId.value,
+        fiscalYear: Number(form.fiscalYear.value),
+        notes: form.notes.value.trim(),
+        details: details,
+      };
+
+      btn.disabled = true;
+      btn.textContent = 'Saving…';
+
+      rpcWithMeta('budget.upsert', payload)
+        .then(function (env) {
+          var warnings = (env && env.meta && env.meta.warnings) || null;
+          if (warnings && warnings.length) {
+            warnEl.innerHTML = '<b>Saved with warnings:</b><br>' + warnings.map(function (w) {
+              return '• ' + ERP.escapeHtml(w.message);
+            }).join('<br>');
+            warnEl.classList.remove('d-none');
+          } else {
+            STATE.formModal.hide();
+          }
+          var saved = env.data;
+          ERP.toast('Budget saved.', 'success');
+          if (STATE.current && saved && STATE.current.id === saved.id) {
+            renderDetail(saved);
+          }
+          return loadRows();
+        })
+        .catch(function (err) {
+          if (err && err.details && err.details.fields) {
+            Object.keys(err.details.fields).forEach(function (name) {
+              var slot = form.querySelector('[data-field-error="' + name + '"]');
+              if (slot) slot.textContent = err.details.fields[name];
+            });
+          }
+          alertEl.textContent = (err && err.message) || 'Save failed.';
+          alertEl.classList.remove('d-none');
+        })
+        .then(function () {
+          btn.disabled = false;
+          btn.textContent = 'Save draft';
+        });
+    }
+
+    // -----------------------------------------------------------------
+    // DETAIL VIEW
+    // -----------------------------------------------------------------
+
+    function showListView() {
+      document.getElementById('erp-bdg-list-view').hidden = false;
+      var d = document.getElementById('erp-bdg-detail-view');
+      if (d) { d.hidden = true; d.innerHTML = ''; }
+    }
+    function showDetailView() {
+      document.getElementById('erp-bdg-list-view').hidden = true;
+      var d = document.getElementById('erp-bdg-detail-view');
+      if (!d) return;
+      d.hidden = false;
+      d.innerHTML = document.getElementById('erp-tpl-budget-detail').innerHTML;
+    }
+
+    function loadDetail(id) {
+      showDetailView();
+      var name = document.getElementById('erp-bdg-detail-project');
+      if (name) name.textContent = 'Loading…';
+      return ERP.api('budget.get', { id: id })
+        .then(function (rec) {
+          STATE.current = rec;
+          renderDetail(rec);
+        })
+        .catch(function (err) {
+          var view = document.getElementById('erp-bdg-detail-view');
+          if (view) {
+            view.innerHTML =
+              '<div class="p-3">' +
+              ERP.ui.blockError(err) +
+              '<div class="mt-2 small"><a href="#/budgets">Back to budgets</a></div>' +
+              '</div>';
+          }
+        });
+    }
+
+    function renderDetail(rec) {
+      if (!rec) return;
+      STATE.current = rec;
+      var $ = function (id) { return document.getElementById(id); };
+      $('erp-bdg-detail-project').textContent = rec.projectName || rec.projectId || '—';
+      $('erp-bdg-detail-year').textContent = rec.fiscalYear || '—';
+      $('erp-bdg-detail-code').innerHTML =
+        (rec.projectNumber ? '<code>' + ERP.escapeHtml(rec.projectNumber) + '</code>' : '—') +
+        ' <span class="text-muted">•</span> ' + ERP.escapeHtml(rec.id);
+      var statusEl = $('erp-bdg-detail-status');
+      var status = STATUS_BADGES[rec.status] || 'secondary';
+      statusEl.className = 'badge fs-6 text-bg-' + status;
+      statusEl.textContent = rec.status || '—';
+
+      // Deep-link the Budget-vs-Actual report only when a caller can
+      // actually see reports and the budget is Approved (BvA is meaningless
+      // on Draft/Rejected budgets).
+      var exportBtn = $('erp-bdg-detail-export');
+      if (exportBtn) {
+        if (ERP.can && ERP.can('report', 'read', 'own') && rec.status === 'Approved' && rec.projectId && rec.fiscalYear) {
+          exportBtn.href = '#/reports/BudgetVsActual?projectId=' +
+            encodeURIComponent(rec.projectId) + '&fiscalYear=' + encodeURIComponent(rec.fiscalYear);
+          exportBtn.hidden = false;
+        } else {
+          exportBtn.hidden = true;
+        }
+      }
+
+      $('erp-bdg-detail-planned').textContent = fmtCurrencyPlain(rec.totalPlanned);
+      $('erp-bdg-detail-realized').textContent = fmtCurrencyPlain(rec.totalRealized);
+      var planned = num(rec.totalPlanned), realized = num(rec.totalRealized);
+      var remaining = Math.max(planned - realized, 0);
+      $('erp-bdg-detail-remaining').textContent = fmtCurrencyPlain(remaining);
+      var pct = planned > 0 ? Math.min(100, Math.round((realized / planned) * 100)) : 0;
+      $('erp-bdg-detail-progress-bar').style.width = pct + '%';
+      $('erp-bdg-detail-planned-detail').textContent =
+        'across ' + (rec.details ? rec.details.length : 0) + ' categor' + ((rec.details && rec.details.length === 1) ? 'y' : 'ies');
+      $('erp-bdg-detail-realized-detail').textContent = pct + '% of total planned';
+
+      var tbody = $('erp-bdg-detail-tbody');
+      if (rec.details && rec.details.length) {
+        // Sort by MA sequence when available so line items read in MA order
+        // (matches Indonesian budget report conventions); fall back to
+        // category code for pre-migration rows.
+        var sorted = rec.details.slice().sort(function (a, b) {
+          var sa = maSeq(a.maCode), sb = maSeq(b.maCode);
+          if (sa !== sb) return sa - sb;
+          return String(a.categoryCode || '').localeCompare(String(b.categoryCode || ''));
+        });
+        tbody.innerHTML = sorted.map(function (d) {
+          var p = num(d.plannedAmount), r = num(d.realizedAmount);
+          var rem = d.remainingAmount != null ? num(d.remainingAmount) : (p - r);
+          var maCell = d.maCode
+            ? '<span class="badge text-bg-primary-subtle text-primary border border-primary-subtle">' +
+                ERP.escapeHtml(d.maCode) + '</span>'
+            : '<span class="text-muted small">—</span>';
+          // Highlight MA lines that are over-realized so overspend is
+          // visible at a glance without opening the expenses page.
+          var remClass = (p > 0 && r > p) ? 'text-danger fw-semibold' : '';
+          var canCreateExpense = ERP.can('expense', 'create');
+          var addExpenseBtn = canCreateExpense
+            ? '<button type="button" class="btn btn-sm btn-outline-primary" data-role="add-expense" ' +
+                'data-project="' + ERP.escapeHtml(rec.projectId) + '" ' +
+                'data-ma="' + ERP.escapeHtml(d.id) + '" ' +
+                'title="Log a new expense on ' + ERP.escapeHtml(d.maCode || d.categoryCode || '') + '">' +
+                '<span class="material-icons align-middle" style="font-size:14px;">add</span> Expense</button>'
+            : '';
+          return (
+            '<tr>' +
+              '<td>' + maCell + '</td>' +
+              '<td><code class="small">' + fmt(d.categoryCode) + '</code></td>' +
+              '<td>' + fmt(d.categoryName) + '</td>' +
+              '<td class="text-end">' + fmtCurrency(p) + '</td>' +
+              '<td class="text-end ' + remClass + '">' + fmtCurrency(r) + '</td>' +
+              '<td class="text-end">' + fmtCurrency(rem) + '</td>' +
+              '<td class="text-muted small">' + fmt(d.notes, '') + '</td>' +
+              '<td class="text-end">' + addExpenseBtn + '</td>' +
+            '</tr>'
+          );
+        }).join('');
+      } else {
+        tbody.innerHTML = ERP.ui.rowEmpty(7, {
+          icon: 'view_list',
+          message: 'No line items yet. Edit this budget to add categories.',
+        });
+      }
+      $('erp-bdg-detail-foot-planned').textContent = fmtCurrencyPlain(planned);
+      $('erp-bdg-detail-foot-realized').textContent = fmtCurrencyPlain(realized);
+      $('erp-bdg-detail-foot-remaining').textContent = fmtCurrencyPlain(remaining);
+
+      $('erp-bdg-detail-notes').textContent = rec.notes || '—';
+      $('erp-bdg-detail-created').textContent =
+        rec.createdAt ? String(rec.createdAt).replace('T', ' ').substring(0, 19) : '—';
+      $('erp-bdg-detail-updated').textContent =
+        rec.updatedAt ? String(rec.updatedAt).replace('T', ' ').substring(0, 19) : '—';
+      $('erp-bdg-detail-approver').textContent = rec.approvedByName || '—';
+      $('erp-bdg-detail-approved-at').textContent =
+        rec.approvedAt ? String(rec.approvedAt).replace('T', ' ').substring(0, 19) : '—';
+
+      renderChain(rec.chain, rec.totalPlanned);
+      renderDetailActions(rec);
+    }
+
+    // Same shape / behaviour as ExpenseDetail's chain renderer; kept
+    // local so Budget stays independent of Expense.
+    var CHAIN_STEP_LABEL = { PM: 'Manager On-site', FINANCE: 'Finance', DIRECTOR: 'Head of Operations', OM: 'Lead Operation Manager' };
+    var CHAIN_STEP_ICON = {
+      approved: { icon: 'check_circle', cls: 'text-success' },
+      rejected: { icon: 'cancel', cls: 'text-danger' },
+      skipped:  { icon: 'skip_next', cls: 'text-muted' },
+      pending:  { icon: 'schedule', cls: 'text-primary' },
+    };
+
+    function renderChain(chain, totalPlanned) {
+      var card = document.getElementById('erp-bdg-detail-chain-card');
+      var list = document.getElementById('erp-bdg-detail-chain-steps');
+      var rule = document.getElementById('erp-bdg-detail-chain-rule');
+      if (!card || !list) return;
+      if (!chain || !chain.steps || !chain.steps.length) {
+        card.hidden = true;
+        return;
+      }
+      card.hidden = false;
+
+      var n = num(totalPlanned);
+      var ruleLabel = n >= 50000000
+        ? 'Finance → Head of Operations (≥ IDR 50M)'
+        : 'Finance only (< IDR 50M)';
+      if (rule) rule.textContent = ruleLabel;
+
+      list.innerHTML = chain.steps.map(function (s, i) {
+        var icon = CHAIN_STEP_ICON[s.status] || CHAIN_STEP_ICON.pending;
+        var isActive = !chain.terminal && i === chain.currentIndex;
+        var actorText = '';
+        if (s.actorName && s.actorLabel !== 'system') {
+          actorText = ' · ' + ERP.escapeHtml(s.actorName);
+        } else if (s.actorLabel === 'system') {
+          actorText = ' · <em class="text-muted">system</em>';
+        }
+        var timestamp = s.actedAt ? ' <span class="text-muted small">' + ERP.escapeHtml(s.actedAt) + '</span>' : '';
+        var noteHtml = s.note
+          ? '<div class="small text-muted mt-1">' + ERP.escapeHtml(s.note) + '</div>'
+          : '';
+        return '<li class="d-flex align-items-start gap-2 py-2 border-bottom' + (isActive ? ' bg-primary-subtle rounded px-2' : '') + '">' +
+          '<span class="material-icons ' + icon.cls + '" style="line-height:1.5;">' + icon.icon + '</span>' +
+          '<div class="flex-grow-1">' +
+            '<div>' +
+              '<strong>' + ERP.escapeHtml(CHAIN_STEP_LABEL[s.role] || s.role) + '</strong>' +
+              (isActive ? ' <span class="badge bg-primary ms-1">Current</span>' : '') +
+              actorText + timestamp +
+            '</div>' +
+            noteHtml +
+          '</div>' +
+          '<span class="text-uppercase small text-muted">' + ERP.escapeHtml(s.status) + '</span>' +
+        '</li>';
+      }).join('');
+    }
+
+    function fmtCurrencyPlain(v) {
+      var n = num(v);
+      return CURRENCY + ' ' + n.toLocaleString();
+    }
+
+    function renderDetailActions(rec) {
+      var group = document.getElementById('erp-bdg-detail-actions');
+      if (!group) return;
+      var canEdit = ERP.can('budget', 'update', 'own');
+      var canApprove =
+        ERP.can('budget', 'update', 'all') || ERP.can('budget', 'approve.director', 'all');
+      var canRead = ERP.can('budget', 'read', 'own');
+
+      var buttons = [];
+      if (rec.status === 'Draft' || rec.status === 'Revised') {
+        if (canEdit) {
+          buttons.push({ label: 'Edit grid', icon: 'edit', variant: 'outline-secondary', action: 'edit' });
+          buttons.push({ label: 'Submit for review', icon: 'send', variant: 'primary', action: 'submit' });
+        }
+        if (canEdit && rec.status === 'Draft') {
+          buttons.push({ label: 'Delete', icon: 'delete', variant: 'outline-danger', action: 'delete' });
+        }
+      } else if (rec.status === 'Submitted') {
+        if (canApprove) {
+          buttons.push({ label: 'Approve', icon: 'check_circle', variant: 'success', action: 'approve' });
+          buttons.push({ label: 'Reject', icon: 'cancel', variant: 'outline-danger', action: 'reject' });
+        }
+      } else if (rec.status === 'Rejected') {
+        if (canEdit) {
+          buttons.push({ label: 'Revise', icon: 'undo', variant: 'warning', action: 'revise' });
+        }
+      }
+      // Approved has no further actions here — expense drawdown is Phase 1e-β.
+
+      if (!buttons.length) {
+        if (!canRead) {
+          group.innerHTML = '';
+        } else {
+          group.innerHTML = '<span class="text-muted small">No further actions.</span>';
+        }
+        return;
+      }
+      group.innerHTML = buttons.map(function (b) {
+        return '<button class="btn btn-sm btn-' + b.variant + '" data-action="' + b.action + '">' +
+          '<span class="material-icons align-middle me-1" style="font-size:16px;">' + b.icon + '</span>' +
+          ERP.escapeHtml(b.label) + '</button>';
+      }).join('');
+    }
+
+    function handleDetailAction(e) {
+      // Deep link from an MA line row → open the expense form pre-filled
+      // for that (project, MA) pair. Uses sessionStorage as the transport
+      // because the router doesn't parse query strings on hash routes.
+      var addExp = e.target.closest('button[data-role="add-expense"]');
+      if (addExp) {
+        try {
+          sessionStorage.setItem('erp:expensePrefill', JSON.stringify({
+            projectId: addExp.getAttribute('data-project'),
+            budgetDetailId: addExp.getAttribute('data-ma'),
+          }));
+        } catch (_e) { /* private mode etc.; the target page will just show a blank form */ }
+        window.location.hash = '#/expenses';
+        return;
+      }
+
+      var btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+      var action = btn.getAttribute('data-action');
+      var rec = STATE.current;
+      if (!rec) return;
+
+      if (action === 'edit') return openFormModal(rec);
+      if (action === 'submit') return submitDetail('submit', 'Budget submitted for review.');
+      if (action === 'approve') {
+        if (!confirm('Approve budget for FY ' + rec.fiscalYear + '?')) return;
+        return submitDetail('approve', 'Budget approved.');
+      }
+      if (action === 'revise') return submitDetail('revise', 'Budget reopened for revision.');
+      if (action === 'delete') {
+        if (!confirm('Delete this draft budget?\n\nAll line items will be removed.')) return;
+        return submitDetail('delete', 'Budget deleted.', function () {
+          window.location.hash = '#/budgets';
+        });
+      }
+      if (action === 'reject') return openRejectModal(rec);
+    }
+
+    function submitDetail(op, successMsg, onDone) {
+      var rec = STATE.current;
+      if (!rec) return;
+      var actionName = 'budget.' + op;
+      return rpcWithMeta(actionName, { id: rec.id })
+        .then(function (env) {
+          var updated = env.data;
+          ERP.toast(successMsg, 'success');
+          if (typeof onDone === 'function') {
+            onDone();
+          } else if (updated) {
+            renderDetail(updated);
+          }
+          loadRows();
+        })
+        .catch(function (err) {
+          ERP.toast((err && err.message) || 'Action failed.', 'danger');
+        });
+    }
+
+    function openRejectModal(rec) {
+      var form = document.getElementById('erp-bdg-reject-form');
+      if (!form) return;
+      form.reset();
+      form.id.value = rec.id;
+      form.querySelector('[data-alert]').classList.add('d-none');
+      form.querySelector('[data-alert]').textContent = '';
+      if (!STATE.rejectModal) {
+        STATE.rejectModal = new bootstrap.Modal(document.getElementById('erp-bdg-reject-modal'));
+      }
+      STATE.rejectModal.show();
+    }
+
+    function submitRejectForm(e) {
+      e.preventDefault();
+      var form = e.currentTarget;
+      var alertEl = form.querySelector('[data-alert]');
+      alertEl.classList.add('d-none'); alertEl.textContent = '';
+      var payload = { id: form.id.value, reason: form.reason.value.trim() };
+      if (!payload.reason) {
+        alertEl.textContent = 'Please provide a reason.';
+        alertEl.classList.remove('d-none');
+        return;
+      }
+      rpcWithMeta('budget.reject', payload)
+        .then(function (env) {
+          STATE.rejectModal.hide();
+          ERP.toast('Budget rejected — returned to author.', 'warning');
+          if (env && env.data) renderDetail(env.data);
+          loadRows();
+        })
+        .catch(function (err) {
+          alertEl.textContent = (err && err.message) || 'Reject failed.';
+          alertEl.classList.remove('d-none');
+        });
+    }
+
+    function bindRejectFormOnce() {
+      var form = document.getElementById('erp-bdg-reject-form');
+      if (!form || form.dataset.wired === '1') return;
+      form.dataset.wired = '1';
+      form.addEventListener('submit', submitRejectForm);
+    }
+
+    // Delegated detail action binding: the detail view is injected dynamically
+    // into #erp-bdg-detail-view. Bind on the container once.
+    function bindDetailContainerOnce() {
+      var host = document.getElementById('erp-bdg-detail-view');
+      if (!host || host.dataset.wired === '1') return;
+      host.dataset.wired = '1';
+      host.addEventListener('click', handleDetailAction);
+    }
+
+    // -----------------------------------------------------------------
+    // Route
+    // -----------------------------------------------------------------
+
+    ERP.registerRoute('budgets', function (content, route) {
+      content.innerHTML = document.getElementById('erp-tpl-budgets').innerHTML;
+      // Template was replaced — drop stale modal + wired flags.
+      STATE.formModal = null;
+      STATE.rejectModal = null;
+      STATE.current = null;
+
+      document.getElementById('erp-bdg-new-btn').addEventListener('click', function () {
+        openFormModal(null);
+      });
+      bindListFilters();
+      bindFormOnce();
+      bindRejectFormOnce();
+      bindDetailContainerOnce();
+
+      var params = route && route.params ? route.params : [];
+      if (params.length && params[0]) {
+        showDetailView();
+        loadRefData().then(function () { return loadDetail(params[0]); });
+      } else {
+        showListView();
+        loadRefData().then(loadRows);
+      }
+    });
+  })();
+</script>
