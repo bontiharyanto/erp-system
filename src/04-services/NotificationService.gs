@@ -234,6 +234,73 @@ const NotificationService = (function () {
   }
 
   /**
+   * Employee contract-expiry reminder — sent by the daily reminder
+   * worker at the offsets in `Config.REMINDERS.EMPLOYEE_CONTRACT_OFFSETS_DAYS`
+   * (default 30/14/7/1 days out, day-of, +1d expired).
+   *
+   *   kind = 'soon'    → contract ends in >0 days (30 / 14 / 7 / 1)
+   *   kind = 'today'   → endDate = today
+   *   kind = 'expired' → endDate has already passed (+1 grace ping)
+   *
+   * `daysUntil` is passed in verbatim from ReminderService so the
+   * template can render an accurate countdown without recomputing it.
+   * Recipients are resolved upstream (HR/Admin + the employee's login
+   * + their department manager) and freshness-filtered per-day before
+   * we get here, so this function is a pure emitter.
+   */
+  function emitEmployeeContractEnding(employee, department, recipientUserIds, kind, daysUntil, ctx) {
+    if (!employee || !recipientUserIds || !recipientUserIds.length) return;
+    _safe(function () {
+      const label = _employeeLabel(employee);
+      const endLabel = employee.endDate || 'tanggal tidak tercatat';
+      const deptLabel = (department && department.name) ? ' (' + department.name + ')' : '';
+
+      let type;
+      let title;
+      let body;
+      if (kind === 'expired') {
+        type = NOTIFICATION_TYPE.EMPLOYEE_CONTRACT_EXPIRED;
+        title = 'Kontrak karyawan sudah berakhir';
+        body = 'Kontrak ' + label + deptLabel +
+          ' telah berakhir pada ' + endLabel + '. ' +
+          'Mohon segera diperpanjang atau lakukan proses off-boarding.';
+      } else if (kind === 'today') {
+        type = NOTIFICATION_TYPE.EMPLOYEE_CONTRACT_ENDING_TODAY;
+        title = 'Kontrak karyawan berakhir hari ini';
+        body = 'Kontrak ' + label + deptLabel +
+          ' berakhir hari ini (' + endLabel + '). ' +
+          'Mohon dipastikan perpanjangan atau off-boarding sudah dijadwalkan.';
+      } else {
+        type = NOTIFICATION_TYPE.EMPLOYEE_CONTRACT_ENDING_SOON;
+        const dayWord = Math.abs(daysUntil) === 1 ? 'hari' : 'hari';
+        title = 'Kontrak karyawan akan berakhir dalam ' + daysUntil + ' ' + dayWord;
+        body = 'Kontrak ' + label + deptLabel +
+          ' dijadwalkan berakhir pada ' + endLabel +
+          ' (kurang lebih ' + daysUntil + ' ' + dayWord +
+          ' lagi). Mohon dipertimbangkan perpanjangan atau proses off-boarding.';
+      }
+
+      _emitToMany(recipientUserIds, {
+        category: NOTIFICATION_CATEGORY.EMPLOYEE,
+        type: type,
+        title: title,
+        body: body,
+        link: '#/employees/' + employee.id,
+        relatedType: 'employee',
+        relatedId: employee.id,
+      }, ctx);
+    });
+  }
+
+  function _employeeLabel(employee) {
+    const name = [employee.firstName, employee.lastName].filter(Boolean).join(' ').trim();
+    if (name && employee.employeeNumber) return name + ' (' + employee.employeeNumber + ')';
+    if (name) return name;
+    if (employee.employeeNumber) return employee.employeeNumber;
+    return 'karyawan';
+  }
+
+  /**
    * Assignment "ending soon" or "ending today" reminder — sent to the
    * assigned employee's user if they have a login, and to every PM on
    * the project (so the PM has a chance to extend before it lapses).
@@ -1576,6 +1643,8 @@ const NotificationService = (function () {
     // Reminders (Phase 1f-β2)
     emitMilestoneReminder: emitMilestoneReminder,
     emitAssignmentEndingReminder: emitAssignmentEndingReminder,
+    // Employee contract expiry reminder (Phase 3g-β).
+    emitEmployeeContractEnding: emitEmployeeContractEnding,
     // Timesheet (Phase 3a)
     emitTimesheetSubmitted: emitTimesheetSubmitted,
     emitTimesheetApproved: emitTimesheetApproved,

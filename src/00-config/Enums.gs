@@ -344,6 +344,7 @@ const NOTIFICATION_CATEGORY = Object.freeze({
   PETTY_CASH: 'PettyCash',
   TIMESHEET: 'Timesheet',
   PROJECT: 'Project',
+  EMPLOYEE: 'Employee',
   SYSTEM: 'System',
 });
 
@@ -415,6 +416,14 @@ const NOTIFICATION_TYPE = Object.freeze({
   // and incoming PM) plus OM + Head of Operations so the org has full
   // visibility of who owns which project at any point in time.
   PROJECT_HANDOVER: 'ProjectHandover',
+  // Employee — contract reminder. Fires at the offsets configured in
+  // Config.REMINDERS.EMPLOYEE_CONTRACT_OFFSETS_DAYS (default 30/14/7/1/0/-1
+  // days from endDate). Recipients: HR/Admin users, the employee's user
+  // account (if they have a login), and the department manager if set.
+  // Idempotent per (recipient × employee × day) via _filterFreshRecipients.
+  EMPLOYEE_CONTRACT_ENDING_SOON: 'EmployeeContractEndingSoon', // 30 / 14 / 7 / 1 days out
+  EMPLOYEE_CONTRACT_ENDING_TODAY: 'EmployeeContractEndingToday', // endDate = today
+  EMPLOYEE_CONTRACT_EXPIRED: 'EmployeeContractExpired',        // endDate has passed
 });
 
 /** Delivery status for the email side-channel (β2). */

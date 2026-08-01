@@ -42,6 +42,12 @@ const OnInstall = (function () {
     [SHEETS.EMPLOYEES]: [
       'id', 'employeeNumber', 'firstName', 'lastName', 'email', 'phone',
       'departmentId', 'positionId', 'joinDate',
+      // Contract end date + reminder bookkeeping. Only meaningful when
+      // employmentStatus === 'Contract'. contractReminderState is an
+      // opaque JSON string maintained by ReminderService so it can
+      // record which offsets have already been notified for this row.
+      'endDate',
+      'contractReminderState',
       'employmentStatus', 'availabilityStatus',
       'skills', 'certificates',
       'emergencyContactName', 'emergencyContactPhone',
@@ -1860,6 +1866,29 @@ const OnInstall = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // migrateEmployeeContract
+  //
+  // Adds `endDate` and `contractReminderState` to the Employees sheet on
+  // workspaces that pre-date the contract-expiry reminder. Idempotent —
+  // _ensureColumns only appends columns that aren't already present.
+  //
+  // No row-level backfill is needed: existing employees will simply have
+  // an empty endDate, which the ReminderService's sweep treats as "not a
+  // fixed-term contract" and skips.
+  // -------------------------------------------------------------------------
+  function migrateEmployeeContract() {
+    const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+    const result = { sheetsCreated: [], columnsAdded: {} };
+    _ensureColumns(ss, SHEETS.EMPLOYEES,
+      ['endDate', 'contractReminderState'], result);
+    console.log('EmployeeContract migration:');
+    Object.keys(result.columnsAdded).forEach(function (name) {
+      console.log('  ' + name + ' — added columns: ' + result.columnsAdded[name].join(', '));
+    });
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
   // migratePettyCash — Phase 2d retrofit
   //
   // Creates the four petty-cash sheets (funds, entries, attachments, recons)
@@ -2258,6 +2287,7 @@ const OnInstall = (function () {
       ['migrateNotificationChannels', migrateNotificationChannels],
       ['migrateIssueEscalation', migrateIssueEscalation],
       ['migrateFieldOpsCashAdvance', migrateFieldOpsCashAdvance],
+      ['migrateEmployeeContract', migrateEmployeeContract],
     ];
     const summary = { ok: [], failed: [] };
     steps.forEach(function (pair) {
@@ -2377,6 +2407,7 @@ const OnInstall = (function () {
     migrateClientPortal: migrateClientPortal,
     migrateNotificationChannels: migrateNotificationChannels,
     migrateFieldOpsCashAdvance: migrateFieldOpsCashAdvance,
+    migrateEmployeeContract: migrateEmployeeContract,
     migrateAll: migrateAll,
     authorizeAllScopes: authorizeAllScopes,
     installNotificationTriggers: installNotificationTriggers,
@@ -2488,6 +2519,10 @@ function migrateIssueEscalation() {
 
 function migrateFieldOpsCashAdvance() {
   return OnInstall.migrateFieldOpsCashAdvance();
+}
+
+function migrateEmployeeContract() {
+  return OnInstall.migrateEmployeeContract();
 }
 
 function migrateBudgetRequests() {

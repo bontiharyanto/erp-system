@@ -26,6 +26,11 @@ const UserPreferencesService = (function () {
     [NOTIFICATION_CATEGORY.ASSIGNMENT]:{ inAppEnabled: true, emailEnabled: false, telegramEnabled: false, chatEnabled: false },
     [NOTIFICATION_CATEGORY.ISSUE]:     { inAppEnabled: true, emailEnabled: false, telegramEnabled: true,  chatEnabled: false },
     [NOTIFICATION_CATEGORY.TIMESHEET]: { inAppEnabled: true, emailEnabled: true,  telegramEnabled: false, chatEnabled: false },
+    // Employee category ships default-on for email + telegram — contract
+    // reminders are low-frequency (fires only in the last 30 days of a
+    // fixed-term contract) but high-stakes for HR, so we prefer to reach
+    // recipients even when they don't have the ERP open.
+    [NOTIFICATION_CATEGORY.EMPLOYEE]:  { inAppEnabled: true, emailEnabled: true,  telegramEnabled: true,  chatEnabled: false },
     [NOTIFICATION_CATEGORY.SYSTEM]:    { inAppEnabled: true, emailEnabled: true,  telegramEnabled: true,  chatEnabled: false },
   });
 
@@ -38,6 +43,7 @@ const UserPreferencesService = (function () {
     NOTIFICATION_CATEGORY.MILESTONE,
     NOTIFICATION_CATEGORY.ASSIGNMENT,
     NOTIFICATION_CATEGORY.TIMESHEET,
+    NOTIFICATION_CATEGORY.EMPLOYEE,
     NOTIFICATION_CATEGORY.SYSTEM,
   ];
 
@@ -47,6 +53,7 @@ const UserPreferencesService = (function () {
     [NOTIFICATION_CATEGORY.MILESTONE]: { title: 'Milestones',   subtitle: 'Upcoming and overdue milestone reminders.' },
     [NOTIFICATION_CATEGORY.ASSIGNMENT]:{ title: 'Assignments',  subtitle: 'Assignment ending or already ended.' },
     [NOTIFICATION_CATEGORY.TIMESHEET]: { title: 'Timesheets',   subtitle: 'Submit / approve / reject events + weekly reminder.' },
+    [NOTIFICATION_CATEGORY.EMPLOYEE]:  { title: 'Employees',    subtitle: 'Contract expiry reminders for fixed-term staff (30 / 14 / 7 / 1 days out).' },
     [NOTIFICATION_CATEGORY.SYSTEM]:    { title: 'System',       subtitle: 'Account and infrastructure notices.' },
   });
 

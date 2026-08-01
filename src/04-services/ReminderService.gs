@@ -96,6 +96,13 @@ const ReminderService = (function () {
       summary.calendar.errors++;
       console.warn('Calendar sweep failed: ' + e.message);
     }
+    summary.employeeContracts = { checked: 0, notified: 0, skipped: 0, errors: 0 };
+    try {
+      _runEmployeeContractEndingSweep(summary.employeeContracts);
+    } catch (e) {
+      summary.employeeContracts.errors++;
+      console.warn('Employee-contract sweep failed: ' + e.message);
+    }
     // Phase 3a — Timesheet weekly reminder + auto-lock. The service
     // guards internally on `Config.TIMESHEET.REMINDER_DAY` /
     // `AUTO_LOCK_AFTER_DAYS`, so calling every day is safe and the
@@ -520,6 +527,102 @@ const ReminderService = (function () {
     stats.synced += Number(result.synced) || 0;
     stats.failed += Number(result.failed) || 0;
     stats.skipped += Number(result.skipped) || 0;
+  }
+
+  // -----------------------------------------------------------------
+  // Employee contract-ending sweep
+  //
+  // Sweeps every non-deleted employee with `employmentStatus === Contract`
+  // and an `endDate` set, computes days-until-endDate, and emits a
+  // reminder when the offset matches Config.REMINDERS.EMPLOYEE_CONTRACT_OFFSETS_DAYS.
+  //
+  // Recipients (deduped per row):
+  //   - HR/Admin users (ADMIN role — HR sits under Admin in this org)
+  //   - the employee themselves, if they have a linked active user account
+  //   - the manager of the employee's department, if the manager has an
+  //     active user account
+  //
+  // Freshness: `_filterFreshRecipients` guarantees at most one row per
+  // (recipient × employee × day) so Apps Script's occasional double-fire
+  // is a no-op.
+  //
+  // Design choice: we do NOT use `contractReminderState` to gate emits.
+  // The per-day dedup via _filterFreshRecipients is enough for correctness
+  // and keeps the sweep stateless — a future admin who bumps the offsets
+  // in Config gets immediate coverage instead of being locked into
+  // whatever state was persisted last month.
+  // -----------------------------------------------------------------
+
+  function _runEmployeeContractEndingSweep(stats) {
+    const offsets = (Config.REMINDERS && Config.REMINDERS.EMPLOYEE_CONTRACT_OFFSETS_DAYS)
+      || [30, 14, 7, 1, 0, -1];
+    const today = _today();
+    const todayStr = _todayStr();
+
+    const contracts = EmployeeRepository.findAll().filter(function (e) {
+      return !e.isDeleted
+        && e.employmentStatus === EMPLOYMENT_STATUS.CONTRACT
+        && e.endDate;
+    });
+    if (!contracts.length) return;
+
+    // Pre-index departments + users → employees so we can attach the
+    // employee's login and their department manager's login without an
+    // extra sheet round-trip per row.
+    const departmentsById = {};
+    DepartmentRepository.findAll().forEach(function (d) { departmentsById[d.id] = d; });
+    const usersByEmployee = _usersByEmployee();
+    const hrAdminUserIds = _usersWithRoleCode(ROLE_CODES.ADMIN);
+
+    const sysCtx = _systemCtx();
+
+    contracts.forEach(function (emp) {
+      stats.checked++;
+      const endDate = _asDate(String(emp.endDate).substring(0, 10));
+      if (!endDate) { stats.skipped++; return; }
+      const daysUntil = _daysBetween(today, endDate);
+      if (isNaN(daysUntil)) { stats.skipped++; return; }
+      if (offsets.indexOf(daysUntil) === -1) return;
+
+      // Compose recipient set.
+      const recipients = {};
+      hrAdminUserIds.forEach(function (uid) { recipients[uid] = true; });
+      const empUserId = usersByEmployee[emp.id];
+      if (empUserId) recipients[empUserId] = true;
+
+      const dept = emp.departmentId ? departmentsById[emp.departmentId] : null;
+      if (dept && dept.managerId) {
+        // department.managerId points at an EMPLOYEE id, not a user id.
+        // Resolve one hop via usersByEmployee so the manager receives
+        // the row on the same channel as everyone else.
+        const managerUserId = usersByEmployee[dept.managerId];
+        if (managerUserId) recipients[managerUserId] = true;
+      }
+      const userIds = Object.keys(recipients);
+      if (!userIds.length) { stats.skipped++; return; }
+
+      // Kind mapping matches emitEmployeeContractEnding's contract.
+      let kind;
+      if (daysUntil < 0) kind = 'expired';
+      else if (daysUntil === 0) kind = 'today';
+      else kind = 'soon';
+
+      // The three notification types share a subject (this employee) but
+      // are distinct types, so `_filterFreshRecipients` must check the
+      // specific type of the day — otherwise switching from 'soon' to
+      // 'today' at the boundary would silently drop the day-of ping.
+      const type = kind === 'expired'
+        ? NOTIFICATION_TYPE.EMPLOYEE_CONTRACT_EXPIRED
+        : (kind === 'today'
+          ? NOTIFICATION_TYPE.EMPLOYEE_CONTRACT_ENDING_TODAY
+          : NOTIFICATION_TYPE.EMPLOYEE_CONTRACT_ENDING_SOON);
+
+      const fresh = _filterFreshRecipients(userIds, type, emp.id, todayStr);
+      if (!fresh.length) { stats.skipped++; return; }
+
+      NotificationService.emitEmployeeContractEnding(emp, dept, fresh, kind, daysUntil, sysCtx);
+      stats.notified += fresh.length;
+    });
   }
 
   function _usersWithRoleCode(roleCode) {
