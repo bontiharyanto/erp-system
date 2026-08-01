@@ -103,10 +103,17 @@ const OnInstall = (function () {
       'title', 'body', 'link',
       'relatedType', 'relatedId',
       'isRead', 'readAt',
-      // Email delivery columns are written by Phase 1f-β2's EmailService.
-      // β1 sets emailStatus='pending' if the user opted in; leaves blank
-      // otherwise. Columns are here now so the schema is stable.
+      // Email delivery columns written by Phase 1f-β2's EmailService.
+      // NotificationService sets emailStatus='pending' if the user opted
+      // in for the category; the hourly worker flips it to 'sent'/'failed'.
       'emailStatus', 'emailAttempts', 'emailSentAt', 'emailError',
+    ],
+
+    // One row per (userId, category). Missing rows fall back to the
+    // hard-coded defaults in UserPreferencesService.
+    [SHEETS.USER_PREFERENCES]: [
+      'id', 'userId', 'category',
+      'inAppEnabled', 'emailEnabled',
     ],
 
     [SHEETS.AUDIT_LOGS]: [
@@ -820,6 +827,76 @@ const OnInstall = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // Phase 1f-β2 — Notification triggers installer
+  //
+  // Registers two time-driven triggers on the current script:
+  //   - Daily @ 07:00 → `runDailyReminders` (milestones + assignments)
+  //   - Hourly       → `processEmailQueue` (send pending notif emails)
+  //
+  // Idempotent — checks for existing triggers targeting the same
+  // handler function and skips those. Safe to re-run after
+  // deployments so triggers survive script republish (Apps Script
+  // preserves triggers by handler name across redeploys, but this
+  // still lets us fix trigger drift without editing by hand).
+  //
+  // Deployment tip: whoever runs this function becomes the trigger
+  // owner. Run as the same account you want appearing in the "From"
+  // field of outbound emails.
+  // -------------------------------------------------------------------------
+
+  function installNotificationTriggers() {
+    const installed = { created: [], skipped: [] };
+    const existing = ScriptApp.getProjectTriggers();
+    const byHandler = {};
+    existing.forEach(function (t) {
+      byHandler[t.getHandlerFunction()] = true;
+    });
+
+    if (!byHandler['runDailyReminders']) {
+      ScriptApp.newTrigger('runDailyReminders')
+        .timeBased()
+        .atHour(7)
+        .everyDays(1)
+        .create();
+      installed.created.push('runDailyReminders (daily @ 07:00)');
+    } else {
+      installed.skipped.push('runDailyReminders (already installed)');
+    }
+
+    if (!byHandler['processEmailQueue']) {
+      ScriptApp.newTrigger('processEmailQueue')
+        .timeBased()
+        .everyHours(1)
+        .create();
+      installed.created.push('processEmailQueue (hourly)');
+    } else {
+      installed.skipped.push('processEmailQueue (already installed)');
+    }
+
+    console.log('installNotificationTriggers: ' + JSON.stringify(installed));
+    return installed;
+  }
+
+  /**
+   * Sibling of the installer: removes both notification triggers.
+   * Useful when moving a deployment between accounts or when
+   * dropping the whole notification subsystem for a test run.
+   */
+  function uninstallNotificationTriggers() {
+    const targets = { runDailyReminders: true, processEmailQueue: true };
+    const removed = [];
+    ScriptApp.getProjectTriggers().forEach(function (t) {
+      const fn = t.getHandlerFunction();
+      if (targets[fn]) {
+        ScriptApp.deleteTrigger(t);
+        removed.push(fn);
+      }
+    });
+    console.log('uninstallNotificationTriggers: ' + JSON.stringify(removed));
+    return { removed: removed };
+  }
+
+  // -------------------------------------------------------------------------
   // Phase 1f-β1 migration
   //
   // Ensures the Notifications sheet exists (older installs stubbed it with
@@ -837,33 +914,44 @@ const OnInstall = (function () {
       throw ConflictError('migrateNotifications', 'Another migration is already running.');
     }
     try {
-      const result = { columnsAdded: {}, sheetCreated: false };
+      const result = { columnsAdded: {}, sheetsCreated: [] };
       const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
 
-      let sheet = ss.getSheetByName(SHEETS.NOTIFICATIONS);
-      if (!sheet) {
-        // Cold install path — build the sheet from scratch using SCHEMA
-        // so the audit columns are appended correctly.
-        sheet = ss.insertSheet(SHEETS.NOTIFICATIONS);
-        const cols = columnsFor(SHEETS.NOTIFICATIONS);
-        sheet.getRange(1, 1, 1, cols.length).setValues([cols]);
-        sheet.getRange(1, 1, 1, cols.length)
-          .setFontWeight('bold')
-          .setBackground('#f1f3f5');
-        sheet.setFrozenRows(1);
-        result.sheetCreated = true;
-      } else {
-        _ensureColumns(ss, SHEETS.NOTIFICATIONS, [
-          'type', 'relatedType', 'relatedId',
-          'emailStatus', 'emailAttempts', 'emailSentAt', 'emailError',
-        ], result);
-      }
+      _ensureSheet(ss, SHEETS.NOTIFICATIONS, [
+        'type', 'relatedType', 'relatedId',
+        'emailStatus', 'emailAttempts', 'emailSentAt', 'emailError',
+      ], result);
+      _ensureSheet(ss, SHEETS.USER_PREFERENCES, [], result);
 
-      console.log('Notifications migration: created=' + result.sheetCreated +
+      console.log('Notifications migration: sheets created=' +
+        JSON.stringify(result.sheetsCreated) +
         ', columns added=' + JSON.stringify(result.columnsAdded));
       return result;
     } finally {
       try { lock.releaseLock(); } catch (_e) { /* ignore */ }
+    }
+  }
+
+  /**
+   * Ensures a sheet exists with its full schema. If the sheet is
+   * missing it's built from the SCHEMA + AUDIT_COLUMNS. If it exists
+   * but is missing new columns, those are appended in place.
+   */
+  function _ensureSheet(ss, sheetName, columnsToEnsure, result) {
+    const sheet = ss.getSheetByName(sheetName);
+    if (!sheet) {
+      const created = ss.insertSheet(sheetName);
+      const cols = columnsFor(sheetName);
+      created.getRange(1, 1, 1, cols.length).setValues([cols]);
+      created.getRange(1, 1, 1, cols.length)
+        .setFontWeight('bold')
+        .setBackground('#f1f3f5');
+      created.setFrozenRows(1);
+      if (result && result.sheetsCreated) result.sheetsCreated.push(sheetName);
+      return;
+    }
+    if (columnsToEnsure && columnsToEnsure.length) {
+      _ensureColumns(ss, sheetName, columnsToEnsure, result);
     }
   }
 
@@ -909,6 +997,8 @@ const OnInstall = (function () {
     migrateExpenseSheets: migrateExpenseSheets,
     migrateApprovalChain: migrateApprovalChain,
     migrateNotifications: migrateNotifications,
+    installNotificationTriggers: installNotificationTriggers,
+    uninstallNotificationTriggers: uninstallNotificationTriggers,
     _SCHEMA: SCHEMA,
   };
 })();
@@ -972,6 +1062,14 @@ function migrateExpenseSheets() {
 
 function migrateNotifications() {
   return OnInstall.migrateNotifications();
+}
+
+function installNotificationTriggers() {
+  return OnInstall.installNotificationTriggers();
+}
+
+function uninstallNotificationTriggers() {
+  return OnInstall.uninstallNotificationTriggers();
 }
 
 function migrateApprovalChain() {

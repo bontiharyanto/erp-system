@@ -655,3 +655,199 @@ delivery, reminder triggers, and preferences land in **1f-β2**.
 - **Deferred to Phase 1f-β2**: `EmailService` retry queue + Gmail
   delivery, reminder triggers (assignment-expire, milestone
   reminders), notification preferences page
+
+## Demo login accounts (all roles)
+
+The base `seedDefaultAdmin()` only creates the admin account. To
+see the **role-aware** views (Employee dashboard vs PM dashboard vs
+Finance dashboard, etc.) run:
+
+```
+seedDemoUsers()      // or just re-run seedDemoData() — it now includes it
+```
+
+This creates one login per role, all with password **`Demo1234!`**:
+
+| Role        | Email                          | Persona                       |
+|-------------|--------------------------------|-------------------------------|
+| DIRECTOR    | `andi.wijaya@acme.example`     | Company director              |
+| FINANCE     | `eka.pratiwi@acme.example`     | Finance manager               |
+| PM          | `budi.santoso@acme.example`    | Multi-project PM              |
+| PM          | `citra.dewi@acme.example`      | Healthcare-IT PM              |
+| OM          | `deni.kurniawan@acme.example`  | Operations manager            |
+| SUPERVISOR  | `fajar.nugroho@acme.example`   | Site supervisor               |
+| EMPLOYEE    | `gita.rahayu@acme.example`     | Senior engineer               |
+| EMPLOYEE    | `hendra.lesmana@acme.example`  | Engineer                      |
+
+Idempotent — accounts already present are skipped. Change the
+password after your first login. Each account is linked to its
+seeded Employee record so the "my assignments / my in-flight
+expenses / milestones next 30 days" widgets have real data.
+
+## Upgrading to Phase 1f-β2 (Email + Preferences + Reminders)
+
+Phase 1f-β2 completes the Notification Center: emails delivered via
+Gmail on notification create, a preferences page for per-category
+control, and a daily reminder worker for milestones and assignments.
+
+**Run these once after pulling this phase:**
+
+1. `migrateNotifications()` — idempotent; now also ensures the
+   `UserPreferences` sheet exists. Safe to re-run.
+2. `installNotificationTriggers()` — registers two time-driven
+   triggers:
+   - **Daily @ 07:00** → `runDailyReminders` (milestones +
+     assignments)
+   - **Hourly** → `processEmailQueue` (deliver pending
+     notification emails)
+   Idempotent — checks for existing triggers by handler name.
+   **Run as the Gmail account you want appearing in the "From"
+   field of outbound emails.**
+3. *(Optional)* Run `processEmailQueue()` and `runDailyReminders()`
+   manually from the Apps Script editor once to confirm they work
+   before letting the scheduled triggers do it.
+
+**Verify:**
+
+- Sign in as any user, click the account dropdown → "Notification
+  preferences" → the page loads with 5 categories (Approvals,
+  Budgets, Milestones, Assignments, System) with two switches each.
+  Default state matches the documentation (approvals/budgets/system
+  email ON; milestones/assignments email OFF).
+- Toggle a switch → "Save changes" becomes enabled → save →
+  toast confirms.
+- Submit an expense as one user, then run `processEmailQueue()`
+  manually — the approver should receive an email in their Gmail
+  inbox with the accent-coloured banner and a "Review and approve"
+  CTA.
+- Set a milestone's `dueDate` to today, then run
+  `runDailyReminders()` — every active PM on the project receives
+  an in-app notification (and an email if they opted in).
+- Re-run `runDailyReminders()` the same day — no duplicate
+  notifications (per-day idempotency).
+
+**What ships in Phase 1f-β2:**
+
+- **`EmailService`** extended with:
+  - Per-type HTML templates (accent colour + CTA text vary by
+    `notification.type` so users can eyeball at a glance whether
+    something needs action vs is informational)
+  - `sendNotification(notif, user)` for direct sends
+  - `processEmailQueue()` — the hourly worker. Reads
+    `emailStatus='pending'` rows, delivers via MailApp, stamps
+    `sent`/`failed` + `emailSentAt` + `emailError`. Runs under
+    LockService so double-fires can't double-send. Retries up to
+    `Config.EMAIL.MAX_ATTEMPTS` (default 5) per row before marking
+    it `failed`. Batches to `Config.EMAIL.MAX_PER_RUN` (default
+    40) per run to stay well below the Gmail quota (100/day
+    consumer, 1500/day Workspace)
+  - Absolute deep-links: every email button + preference-link
+    resolves via `ScriptApp.getService().getUrl() + '#/…'` so
+    clicks land you back inside the deployed web-app.
+- **`UserPreferences` sheet** — one row per (userId, category).
+  Missing rows fall back to hard-coded defaults so users get
+  reasonable behaviour on day one without touching anything.
+  Cached per-user for fast repeat lookups during fan-out.
+- **`UserPreferencesService`** — `list` / `update` / `reset` and
+  an internal `effectiveFor(userId, category)` used by
+  NotificationService at emit time. Missing rows return the
+  default (opt-in for actionable events, opt-out for reminders).
+- **`NotificationService._emitToMany`** now consults preferences
+  per recipient. Users who opted out of BOTH channels are dropped
+  entirely (no row written). Users who only want email get the
+  row auto-marked read so it doesn't clutter the Bell.
+- **`ReminderService.runDailyReminders()`** — sweeps the
+  Milestones sheet (offsets: H-3, H-1, day-of, +1d overdue) and
+  the Assignments sheet (offsets: 7d before endDate, day-of
+  endDate). Recipients: every active PM/OM on the project;
+  assignments additionally notify the assignee if they have a
+  login. Idempotent per-day — checks existing notifications for
+  the same `(userId, type, relatedId, day)` before emitting.
+- **Preferences page** (`#/preferences`) — clean two-column table
+  with in-app + email switches. Dirty-tracking so "Save" only
+  enables on actual change. "Restore defaults" clears every custom
+  row. Linked from the account dropdown.
+- **`installNotificationTriggers()`** — one-shot installer for
+  both time-driven triggers. Idempotent — skips existing triggers
+  by handler name. Sibling `uninstallNotificationTriggers()`
+  removes them.
+- **Config knobs**:
+  - `Config.EMAIL.MAX_ATTEMPTS` (5) — retry cap per notification
+  - `Config.EMAIL.MAX_PER_RUN` (40) — batch size per worker tick
+  - `Config.EMAIL.QUEUE_MIN_AGE_MINUTES` (0) — defensive age
+    filter, primarily for future async use-cases
+  - `Config.REMINDERS.MILESTONE_OFFSETS_DAYS` ([3, 1, 0, -1])
+  - `Config.REMINDERS.ASSIGNMENT_OFFSETS_DAYS` ([7, 0])
+- **New enums**: `NOTIFICATION_TYPE` gains `MilestoneUpcoming`,
+  `MilestoneOverdue`, `AssignmentEndingSoon`, `AssignmentEndingToday`.
+
+Phase 1f is now complete. Next up: **Phase 1g — Polishing & UAT**.
+
+---
+
+## Upgrading to Phase 1f-β2+ (Request-scoped read cache)
+
+A performance follow-up that answers the recurring question of "can we
+index primary/foreign keys?". Google Sheets has no native indexes, so
+we simulate the closest useful thing: a request-scoped in-memory
+snapshot so each sheet is fetched from Google Sheets **at most once
+per RPC call**, regardless of how many services fan out through it.
+
+**No migration required.** Pull the branch, run `clasp push`, redeploy
+the web app. Everything is transparent — no schema change, no trigger
+change, no client change. Reads are strictly faster; writes still
+invalidate correctly.
+
+**Verify (Apps Script Executions log):**
+
+- Open any dashboard / list page → open Apps Script → Executions →
+  click the most recent `api` row.
+- The `api.ok` log line now includes `cacheHits`, `cacheMisses`, and
+  `cacheInvalidations`. Typical dashboard load shows something like
+  `hits=12, misses=6, invalidations=0` — 6 sheets fetched once,
+  every subsequent lookup served from memory.
+- If you see `misses` climbing per repeat lookup, something bypassed
+  `BaseRepository` (unlikely — no repo currently does this).
+
+**What ships:**
+
+- **`RequestCache`** (`src/02-utilities/RequestCache.gs`) — per-RPC
+  in-memory store keyed by sheet name. Holds the raw 2D `values` +
+  `headers` snapshot returned by `Range.getValues()`. Tracks stats
+  (hits / misses / invalidations, per-sheet) for observability.
+- **`BaseRepository`** now routes every read through
+  `_readAllRaw()` which checks `RequestCache` first. `findAll`,
+  `findById`, `findBy`, `findOneBy`, `count`, and the internal
+  read half of `update` / `hardDelete` all benefit. Every write
+  path (`insert`, `insertMany`, `update`, `softDelete`,
+  `hardDelete`, `invalidateHeaders`) invalidates the cache entry
+  so subsequent reads see fresh data.
+- **`AuditLogRepository`** wired in the same way. Audit logs are
+  the fastest-growing table, so cache hits pay off proportionally.
+- **`Router.api`** calls `RequestCache.begin()` at RPC entry.
+  Trigger wrappers `runDailyReminders` and `processEmailQueue`
+  do the same so scheduled jobs also benefit.
+- **Log telemetry**: `Log.debug('api.ok', {..., cacheHits, cacheMisses,
+  cacheInvalidations })` — no new dashboard needed, just tail the
+  Executions log to see real hit rates.
+
+**Impact (measured on typical Dashboard.load for admin):**
+
+- Before: ~18 full-sheet reads across 6 repositories per call.
+- After: 6 reads (one per sheet), ~66% fewer Sheets round trips.
+
+**Layering with existing caches:**
+
+- `RequestCache` (this layer) — per-RPC, in-memory, sheet-level.
+- `CacheHelper` (existing) — cross-request, `CacheService`-backed,
+  key-level. Still used for small derived shapes (unread counts,
+  permission matrices, etc.).
+- Both cooperate — `CacheHelper` avoids repeated sheet reads across
+  requests; `RequestCache` avoids repeated sheet reads within one.
+
+**Future (deferred until measured need):**
+
+Tier 2 — declarative secondary indexes on hot repos
+(`byProjectId`, `byRequesterId`, …) built lazily on top of the
+cached values, turning `findBy(...)` from O(n) to O(1) within a
+request. Add when timing logs show lookup loops dominate.

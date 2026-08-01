@@ -83,6 +83,39 @@ const Config = Object.freeze({
   /** Notification retention (days). */
   NOTIFICATION_RETENTION_DAYS: 90,
 
+  /**
+   * Email delivery — Gmail quotas apply.
+   *   - Consumer Gmail: 100 recipients/day
+   *   - Google Workspace: 1500 recipients/day
+   *
+   * The retry worker respects MAX_ATTEMPTS to avoid burning quota
+   * on permanently-broken addresses.
+   */
+  EMAIL: {
+    MAX_ATTEMPTS: 5,
+    // Rows in Notifications with emailStatus='pending' become eligible
+    // for delivery after this delay (min). Gives the emitter's parent
+    // transaction time to commit before we fetch the row.
+    QUEUE_MIN_AGE_MINUTES: 0,
+    // How many rows to send per worker invocation. Keep well under
+    // the Gmail quota so ad-hoc emails (password resets) still work.
+    MAX_PER_RUN: 40,
+  },
+
+  /**
+   * Reminder cadence. Each entry is a number of days relative to the
+   * subject's due-date/end-date. Positive = before, 0 = day-of,
+   * negative = overdue.
+   *
+   * Idempotency window: the reminder worker only emits one row per
+   * (recipient × subject × day-bucket) so re-running the same day is
+   * a no-op.
+   */
+  REMINDERS: {
+    MILESTONE_OFFSETS_DAYS: [3, 1, 0, -1],
+    ASSIGNMENT_OFFSETS_DAYS: [7, 0],
+  },
+
   /** Audit log retention (days). Set to 0 for indefinite. */
   AUDIT_LOG_RETENTION_DAYS: 0,
 

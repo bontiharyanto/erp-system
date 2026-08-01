@@ -12,6 +12,12 @@
  * IMPORTANT: All write methods MUST be called inside LockHelper.withLock by
  * the service layer. The repository does NOT acquire locks itself, so that
  * a service can compose multiple repository operations atomically.
+ *
+ * Performance: sheet reads are backed by RequestCache — each sheet is
+ * fetched from Google Sheets at most once per RPC invocation, regardless
+ * of how many services fan out through it. Every write (insert / update /
+ * softDelete / hardDelete) invalidates the request-cached entry so
+ * subsequent reads see the fresh row set. See RequestCache.gs for details.
  */
 
 function BaseRepository(config) {
@@ -94,21 +100,48 @@ BaseRepository.prototype.afterUpdate = function (_record, _oldRecord) {};
 BaseRepository.prototype.afterDelete = function (_record) {};
 
 /**
+ * Read the full sheet body ONCE per request. Backed by RequestCache so
+ * that repeated findAll() / findById() / findBy() calls within a single
+ * google.script.run invocation hit the Sheets service at most once per
+ * repository, no matter how many services fan out through it.
+ *
+ * Returns { values, headers } where `values` is the raw 2D array from
+ * Range.getValues() and `headers` is the resolved header row. Callers
+ * MUST NOT mutate `values` — the same reference is served to every
+ * subsequent reader in the current request.
+ *
+ * @returns {{values: any[][], headers: string[]}}
+ */
+BaseRepository.prototype._readAllRaw = function () {
+  const cached = RequestCache.get(this.sheetName);
+  if (cached) return cached;
+
+  const sheet = this._sheet();
+  const lastRow = sheet.getLastRow();
+  const headers = this._headers();
+  if (lastRow < 2) {
+    const empty = { values: [], headers: headers };
+    RequestCache.set(this.sheetName, empty);
+    return empty;
+  }
+  const lastCol = sheet.getLastColumn();
+  const values = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+  const entry = { values: values, headers: headers };
+  RequestCache.set(this.sheetName, entry);
+  return entry;
+};
+
+/**
  * Return all rows as objects. Excludes soft-deleted by default.
  * @param {{includeDeleted?: boolean}=} opts
  */
 BaseRepository.prototype.findAll = function (opts) {
   const includeDeleted = opts && opts.includeDeleted;
-  const sheet = this._sheet();
-  const lastRow = sheet.getLastRow();
-  const lastCol = sheet.getLastColumn();
-  if (lastRow < 2) return [];
-  const headers = this._headers();
-  const rows = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+  const raw = this._readAllRaw();
   const self = this;
   const out = [];
-  for (let i = 0; i < rows.length; i++) {
-    const obj = self._rowToObject(rows[i], headers);
+  for (let i = 0; i < raw.values.length; i++) {
+    const obj = self._rowToObject(raw.values[i], raw.headers);
     if (!includeDeleted && obj.isDeleted === true) continue;
     if (obj.id === '' || obj.id === null || obj.id === undefined) continue;
     out.push(obj);
@@ -116,7 +149,12 @@ BaseRepository.prototype.findAll = function (opts) {
   return out;
 };
 
-/** Linear scan by id. Callers that need O(1) lookups should cache in the service. */
+/**
+ * Linear scan by id. Backed by the request-scoped cache in _readAllRaw so
+ * repeated calls within one RPC are effectively free after the first hit.
+ * For true O(1) cross-request lookups, individual repositories layer their
+ * own byId cache on top via CacheHelper.
+ */
 BaseRepository.prototype.findById = function (id, opts) {
   if (!id) return null;
   const all = this.findAll(opts);
@@ -165,6 +203,7 @@ BaseRepository.prototype.insert = function (data, ctx) {
   const massaged = this.beforeInsert(record);
   const row = this._objectToRow(massaged, headers);
   this._sheet().appendRow(row);
+  RequestCache.invalidate(this.sheetName);
   this.afterInsert(massaged);
   return massaged;
 };
@@ -197,6 +236,7 @@ BaseRepository.prototype.insertMany = function (records, ctx) {
   });
   const sheet = this._sheet();
   sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, headers.length).setValues(rows);
+  RequestCache.invalidate(this.sheetName);
   massaged.forEach(function (r) {
     self.afterInsert(r);
   });
@@ -211,13 +251,12 @@ BaseRepository.prototype.update = function (id, patch, ctx) {
   if (!id) throw ValidationError('update() requires an id.');
   if (!ctx || !ctx.userId) throw new Error('update() requires ctx.userId');
 
-  const headers = this._headers();
-  const sheet = this._sheet();
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 2) throw NotFoundError(this.sheetName, id);
+  const raw = this._readAllRaw();
+  const values = raw.values;
+  const headers = raw.headers;
+  if (values.length === 0) throw NotFoundError(this.sheetName, id);
 
-  const range = sheet.getRange(2, 1, lastRow - 1, headers.length);
-  const values = range.getValues();
+  const sheet = this._sheet();
   const self = this;
 
   for (let i = 0; i < values.length; i++) {
@@ -240,7 +279,8 @@ BaseRepository.prototype.update = function (id, patch, ctx) {
     merged.createdBy = oldRecord.createdBy;
 
     const newRow = self._objectToRow(merged, headers);
-    range.offset(i, 0, 1, headers.length).setValues([newRow]);
+    sheet.getRange(i + 2, 1, 1, headers.length).setValues([newRow]);
+    RequestCache.invalidate(this.sheetName);
     self.afterUpdate(merged, oldRecord);
     return { oldRecord: oldRecord, newRecord: merged };
   }
@@ -263,14 +303,14 @@ BaseRepository.prototype.restore = function (id, ctx) {
 
 /** Hard delete — physically removes the row. Use with extreme care. */
 BaseRepository.prototype.hardDelete = function (id) {
-  const headers = this._headers();
+  const raw = this._readAllRaw();
+  const values = raw.values;
+  if (values.length === 0) throw NotFoundError(this.sheetName, id);
   const sheet = this._sheet();
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 2) throw NotFoundError(this.sheetName, id);
-  const values = sheet.getRange(2, 1, lastRow - 1, headers.length).getValues();
   for (let i = 0; i < values.length; i++) {
     if (values[i][0] === id) {
       sheet.deleteRow(i + 2);
+      RequestCache.invalidate(this.sheetName);
       return true;
     }
   }
@@ -278,8 +318,11 @@ BaseRepository.prototype.hardDelete = function (id) {
 };
 
 /**
- * Reset the header cache (call after schema/setup changes).
+ * Reset the header cache (call after schema/setup changes). Also drops
+ * the request cache entry for this sheet since its cached headers no
+ * longer match the underlying columns.
  */
 BaseRepository.prototype.invalidateHeaders = function () {
   this._headerCache = null;
+  RequestCache.invalidate(this.sheetName);
 };

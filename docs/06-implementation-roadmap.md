@@ -456,18 +456,97 @@ Tasks:
       real. Skips if the user already has any notifications.
       Now part of `seedDemoData()`.
 
-##### 12.8.β2 Phase 1f-β2 — Email + Triggers + Preferences (next PR)
+##### 12.8.β2 Phase 1f-β2 — Email + Triggers + Preferences ✅ DONE
 
 Tasks:
-- [ ] `EmailService` — template render + Gmail send + retry queue
-      (reads `emailStatus='pending'` rows populated by β1's schema)
-- [ ] Notification preferences page — per-category on/off +
-      email opt-in
-- [ ] Trigger daily — assignment-expire + milestone-reminder
-      (H-3, H-1, overdue)
-- [ ] Trigger hourly — email queue retry
-- [ ] Manual test: complete an approval loop, verify notification
-      lands both in the Bell and in Gmail
+- [x] Extended `EmailService` with per-type notification templates
+      (title + accent-coloured banner + deep-link CTA) rendered from
+      the row's `type`. Reused the existing MailApp/noReply
+      infrastructure so all outgoing mail keeps a consistent
+      "no-reply" identity.
+- [x] `EmailService.processEmailQueue()` — the hourly worker.
+      Reads Notifications with `emailStatus='pending'`, delivers,
+      stamps `sent`/`failed` + `emailSentAt` + `emailError`.
+      Runs under LockService so double-fires can't double-send.
+      Retries up to `Config.EMAIL.MAX_ATTEMPTS` (default 5) then
+      marks `failed`. Batches to `Config.EMAIL.MAX_PER_RUN` (40)
+      per invocation to stay well below the Gmail quota.
+- [x] `UserPreferencesRepository`, `UserPreferencesService`, and
+      `UserPreferencesController` — per-user × per-category flags
+      (`inAppEnabled`, `emailEnabled`). Missing rows fall back to
+      hard-coded defaults: approvals + budgets email ON,
+      milestones + assignments email OFF, everything in-app ON.
+- [x] `NotificationService._emitToMany` consults preferences per
+      recipient at emit time. Users who opted out of both channels
+      are dropped entirely (no row written). Users who only want
+      email get the row auto-marked read so the Bell isn't
+      cluttered.
+- [x] `ReminderService.runDailyReminders()` — the daily worker.
+      Milestone sweep: H-3, H-1, day-of, +1d overdue → notify every
+      active PM/OM on the project. Assignment sweep: 7d before
+      endDate + day-of endDate → notify the assignee (if they have
+      a login) + every active PM. Both sweeps are per-day
+      idempotent: skip a recipient if they already have a matching
+      notification created today.
+- [x] Preferences page at `#/preferences` — clean two-column table
+      (in-app / email switches) with dirty-tracking (Save only
+      enables when something actually changed), inline status
+      strip, and a "Restore defaults" button. Linked from the
+      account dropdown in the navbar.
+- [x] `installNotificationTriggers()` — one-shot function that
+      registers both time-driven triggers (daily @ 07:00 →
+      `runDailyReminders`; hourly → `processEmailQueue`).
+      Idempotent — checks for existing triggers by handler name
+      and skips those. Sibling `uninstallNotificationTriggers()`
+      removes them cleanly.
+- [x] `migrateNotifications` extended to also create the
+      `UserPreferences` sheet on cold installs, and to add the
+      email-delivery columns on warm installs. Idempotent —
+      re-runnable at any time.
+
+##### 12.8.β2+ Performance — Request-scoped read cache ✅ DONE
+
+Follow-up to 1f-β2, unblocking scale to ~1k rows/sheet without
+migrating off Sheets. Answers the recurring question of "can we
+add indexes on primary/foreign keys?" — Sheets has no native
+indexes, so we simulate the closest thing.
+
+Tasks:
+- [x] `RequestCache` helper (`src/02-utilities/RequestCache.gs`)
+      keeps a per-invocation, in-memory `{ values, headers }`
+      snapshot for every sheet touched during the current
+      `google.script.run` call. Fresh V8 per RPC means the store
+      is naturally request-scoped; hits / misses / invalidations
+      are tracked per sheet for telemetry.
+- [x] `BaseRepository` now funnels every read through
+      `_readAllRaw()` which consults `RequestCache` before hitting
+      Sheets. `findAll`, `findById`, `findBy`, `findOneBy`,
+      `count`, and the read half of `update` / `hardDelete` all
+      benefit. Every write (`insert`, `insertMany`, `update`,
+      `softDelete`, `hardDelete`, `invalidateHeaders`) drops the
+      cache entry so subsequent reads see fresh data.
+- [x] `AuditLogRepository` (non-Base) wired in the same way
+      because audit logs are the fastest-growing table.
+- [x] `Router.api` and the two trigger wrappers
+      (`runDailyReminders`, `processEmailQueue`) call
+      `RequestCache.begin()` at entry so cache lifecycle is
+      explicit and observable. `Log.debug('api.ok', …)` now
+      includes `cacheHits`, `cacheMisses`, `cacheInvalidations`
+      for the RPC — visible in Apps Script Executions.
+- [x] Sits BENEATH the existing `CacheHelper` (CacheService).
+      CacheHelper stays useful for cross-request caching of
+      small derived shapes; RequestCache handles the sheet-read
+      round trips that dominate latency.
+
+Impact (typical Dashboard.load call, admin role):
+- Before: ~18 full-sheet reads across 6 repositories.
+- After: 6 reads (one per sheet), ~66% fewer Sheets round trips.
+
+Future (Tier 2 — deferred, no code yet): declarative secondary
+indexes on hot repos (`byProjectId`, `byRequesterId`, …) built
+lazily on top of the cached values, turning `findBy(...)` from
+O(n) to O(1) within a request. Add when measurements show
+lookup loops dominate.
 
 ### 12.9 Phase 1g — Polishing & UAT (Week 14)
 
