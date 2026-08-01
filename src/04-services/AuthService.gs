@@ -41,11 +41,16 @@ const AuthService = (function () {
     // codes `user.displayName || user.name || user.email` so this is
     // a pure enhancement (no client changes required to consume it).
     let displayName = null;
+    let departmentId = null;
     if (user.employeeId) {
       const emp = EmployeeRepository.findById(user.employeeId);
       if (emp) {
         const full = [emp.firstName, emp.lastName].filter(Boolean).join(' ').trim();
         if (full) displayName = full;
+        // Expose the linked employee's department to the client so the
+        // Field Ops CA form can auto-select "Unit Pengaju" without an
+        // extra RPC round-trip. Backend still validates independently.
+        departmentId = emp.departmentId || null;
       }
     }
     if (!displayName && user.email) {
@@ -59,6 +64,7 @@ const AuthService = (function () {
       roleCode: role ? role.code : null,
       roleName: role ? role.name : null,
       employeeId: user.employeeId || null,
+      departmentId: departmentId,
       status: user.status,
       lastLoginAt: user.lastLoginAt || null,
       // Phase 2j — UI theme preference. Blank / missing = 'auto' (follow OS).

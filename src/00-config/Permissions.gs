@@ -291,6 +291,10 @@ const PERMISSION_MATRIX = Object.freeze({
   SUPERVISOR: [
     { resource: 'dashboard', action: 'read', scope: 'own' },
     { resource: 'employee', action: 'read', scope: 'team' },
+    // Phase 3j — Supervisor sees their own dept + depts of the team
+    // members assigned to projects they supervise. Enforced in
+    // DepartmentService.list via role + scope check.
+    { resource: 'department', action: 'read', scope: 'team' },
     { resource: 'project', action: 'read', scope: 'team' },
     { resource: 'milestone', action: 'read', scope: 'team' },
     { resource: 'milestone', action: 'update', scope: 'team' },
@@ -353,6 +357,11 @@ const PERMISSION_MATRIX = Object.freeze({
   EMPLOYEE: [
     { resource: 'dashboard', action: 'read', scope: 'own' },
     { resource: 'employee', action: 'read', scope: 'own' },
+    // Phase 3j — Employee sees only their OWN department for the
+    // "Unit Pengaju" picker on the Field Ops CA form. The service
+    // filters the department.list return set by scope, so `read:own`
+    // effectively hides all other units from the employee.
+    { resource: 'department', action: 'read', scope: 'own' },
     { resource: 'project', action: 'read', scope: 'own' },
     { resource: 'milestone', action: 'read', scope: 'own' },
     { resource: 'assignment', action: 'read', scope: 'own' },

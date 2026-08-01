@@ -560,6 +560,21 @@ const CashAdvanceService = (function () {
         throw ValidationError('Missing required Field Ops fields.', missing);
       }
 
+      // Phase 3j — defense-in-depth for "Unit Pengaju".
+      //
+      // The UI dropdown already filters units based on caller role,
+      // but a malicious/mis-configured client could still POST an
+      // arbitrary departmentId. Reject up-front if the value isn't
+      // in the caller's allowed set. `allowedUnitIdsFor` returns
+      // null for callers with `department:read:all` (unrestricted).
+      if (payload.unitPengajuId) {
+        const allowedUnits = DepartmentService.allowedUnitIdsFor(ctx);
+        if (allowedUnits !== null
+          && allowedUnits.indexOf(payload.unitPengajuId) === -1) {
+          throw PermissionError('department', 'read');
+        }
+      }
+
       // Resolve the MA line and validate it belongs to the selected
       // project. Sets budgetId + categoryId + maCode so disburse /
       // settle updates outstandingAdvanceAmount + realizedAmount for

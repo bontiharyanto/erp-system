@@ -156,12 +156,75 @@
       populateSelect('unitPengajuId', deps.map(function (d) {
         return { value: d.id, label: (d.code ? '[' + d.code + '] ' : '') + d.name };
       }), 'Pilih Unit');
+      // Phase 3j — RBAC hardening for "Unit Pengaju".
+      //
+      // Backend already auto-scopes department.list (Employee → own dept
+      // only, Supervisor → team depts, higher roles → all). On top of
+      // that we lock the dropdown for the terminal-scope cases so the
+      // user can't accidentally pick a stale value, and we surface a
+      // clear helper caption explaining why.
+      applyUnitPengajuLock(deps);
+
       populateSelect('projectId', pjs.filter(function (p) {
         return p.status !== 'Cancelled';
       }).map(function (p) {
         return { value: p.id, label: (p.projectNumber ? '[' + p.projectNumber + '] ' : '') + p.name };
       }), 'Pilih Project...');
     });
+  }
+
+  function applyUnitPengajuLock(deps) {
+    var sel = document.querySelector('[name="unitPengajuId"]');
+    if (!sel) return;
+    var me = (ERP.session && ERP.session.getUser && ERP.session.getUser()) || {};
+    var roleCode = String(me.roleCode || '').toUpperCase();
+    var isEmployee = roleCode === 'EMPLOYEE';
+    var isSupervisor = roleCode === 'SUPERVISOR';
+
+    var hint = document.getElementById('erp-fo-unit-hint');
+    if (!hint) {
+      hint = document.createElement('div');
+      hint.id = 'erp-fo-unit-hint';
+      hint.className = 'form-text small text-muted mt-1';
+      sel.parentNode.appendChild(hint);
+    }
+
+    // Terminal-scope: 1 (or 0) options → lock + preselect.
+    if (isEmployee || deps.length <= 1) {
+      if (deps.length === 1) {
+        sel.value = deps[0].id;
+      } else if (me.departmentId) {
+        // Fallback — backend returned nothing (edge case), but the
+        // login payload knows the department. Still preselect so the
+        // form remains submittable.
+        var hasOption = Array.from(sel.options).some(function (o) { return o.value === me.departmentId; });
+        if (!hasOption) {
+          var opt = document.createElement('option');
+          opt.value = me.departmentId;
+          opt.textContent = 'Unit Anda';
+          sel.appendChild(opt);
+        }
+        sel.value = me.departmentId;
+      }
+      sel.disabled = true;
+      sel.classList.add('bg-light');
+      hint.textContent = isEmployee
+        ? 'Unit Pengaju otomatis diambil dari department Anda dan tidak dapat diubah.'
+        : 'Hanya tersedia satu unit yang relevan untuk Anda.';
+      return;
+    }
+
+    // Supervisor: dropdown open, but scoped to their team by backend.
+    // We just surface the scope in the helper text.
+    if (isSupervisor) {
+      sel.disabled = false;
+      hint.textContent = 'Pilihan dibatasi pada unit tempat Anda dan tim di-assign ke project.';
+      return;
+    }
+
+    // OM / Finance / PM / Admin / Director: unrestricted list.
+    sel.disabled = false;
+    hint.textContent = '';
   }
 
   function populateSelect(name, options, placeholder) {
