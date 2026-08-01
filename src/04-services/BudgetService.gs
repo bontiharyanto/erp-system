@@ -473,6 +473,8 @@ const BudgetService = (function () {
         newValue: result.newRecord,
       }, ctx);
 
+      NotificationService.emitBudgetSubmitted(result.newRecord, chain, ctx);
+
       return Response.ok(_expand(result.newRecord, { includeDetails: true }), {
         warnings: _softWarnings(Number(rec.totalPlanned) || 0, details),
       });
@@ -515,6 +517,12 @@ const BudgetService = (function () {
         newValue: result.newRecord,
       }, ctx);
 
+      if (updated.terminal && updated.terminalReason === 'approved') {
+        NotificationService.emitBudgetApproved(result.newRecord, updated, ctx);
+      } else {
+        NotificationService.emitBudgetStepAdvanced(result.newRecord, updated, ctx);
+      }
+
       return Response.ok(_expand(result.newRecord, { includeDetails: true }));
     });
   }
@@ -556,6 +564,8 @@ const BudgetService = (function () {
         oldValue: rec,
         newValue: result.newRecord,
       }, ctx);
+
+      NotificationService.emitBudgetRejected(result.newRecord, updated, ctx, reason);
 
       return Response.ok(_expand(result.newRecord, { includeDetails: true }));
     });

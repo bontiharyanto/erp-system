@@ -579,3 +579,79 @@ Email delivery + reminder triggers land in **1f-β**.
 - **Deferred to Phase 1f-β**: `NotificationService`, `EmailService`
   retry queue + templates, Bell icon + unread count in the navbar,
   daily reminder triggers, notification preferences page
+
+## Upgrading to Phase 1f-β1 (In-app notifications + Bell)
+
+Phase 1f-β1 introduces the Notification Center's in-app half: the
+Bell icon in the navbar with a live unread count, a dropdown list of
+recent activity, and automatic emit from every approval action. Email
+delivery, reminder triggers, and preferences land in **1f-β2**.
+
+**Run these once after pulling this phase:**
+
+1. `migrateNotifications()` — idempotent. Creates the `Notifications`
+   sheet if it doesn't exist and adds the new columns (`type`,
+   `relatedType`, `relatedId`, `emailStatus`, `emailAttempts`,
+   `emailSentAt`, `emailError`) to existing installs. Older rows keep
+   their values; missing values render as "unknown" in the Bell
+   (never crashes).
+2. *(Optional)* `seedDemoNotifications()` — inserts 5 sample rows for
+   the default admin (unread + read mix, spanning
+   `ExpenseStepPending`, `BudgetStepPending`, `ExpenseApproved`,
+   `ExpensePaid`, `ExpenseRejected`) so the Bell has content on first
+   load. Skips if any notifications already exist for the target
+   user. Now also part of `seedDemoData()`.
+
+**Verify:**
+
+- Refresh `/dev`, log in, click the Bell in the top-right corner —
+  the dropdown loads sample notifications and the red badge shows
+  the unread count.
+- Submit an expense — the requester and the current approver both
+  receive rows. Approve it as the approver — the requester receives
+  an "Approved" (if terminal) or the next approver receives a "Step
+  advanced" row.
+- Reject an expense — the requester receives a "Rejected" row with
+  the reason.
+- Mark one as paid — the requester receives a "Paid" row.
+- Click any row → routes to the deep-link and marks it read
+  (optimistically decrements the badge).
+- "Mark all read" button on the dropdown header clears everything
+  for the caller.
+
+**What ships in Phase 1f-β1:**
+
+- **Sheet schema**: `Notifications` grows from 9 → 15 columns. Email
+  columns (`emailStatus` / `emailAttempts` / `emailSentAt` /
+  `emailError`) are present but unused this PR — β2 wires them.
+- **`NotificationRepository`** — `findByUser` cached per user; the
+  Bell polls `unreadCount` every 60s and hits cache 99% of the time.
+  `insertMany` is a single sheet append for fan-outs.
+- **`NotificationService`** — the fan-out layer. Emit helpers are
+  named by domain event (`emitExpenseApproved`, `emitBudgetSubmitted`,
+  …) — the caller doesn't need to know which role is on the hook.
+  Recipient resolution supports role-wide targets (Finance,
+  Director) and project-scoped targets (PM via ProjectAssignments).
+  **Emits never throw** — swallowed with `console.warn` so a broken
+  notification can never take down the parent business action.
+- **`NotificationController`** — 4 routes: `notification.list` /
+  `notification.unreadCount` / `notification.markRead` /
+  `notification.markAllRead`. Ownership is enforced — a user cannot
+  read or mutate anyone else's rows.
+- **Emitted events (this PR)**:
+  - `ExpenseSubmitted` → next approver (or requester if the chain
+    auto-approves on submit)
+  - `ExpenseStepPending` → next approver on every step advance
+  - `ExpenseApproved` → requester on terminal approve
+  - `ExpenseRejected` → requester with the reason
+  - `ExpensePaid` → requester after Finance marks paid
+  - `BudgetSubmitted` / `BudgetStepPending` / `BudgetApproved` /
+    `BudgetRejected` — same shape for budgets
+- **Bell UI** — Bootstrap dropdown anchored on the existing bell
+  button. Lazy-loads content on open (one RPC per open), badge polls
+  every 60s while dropdown is closed. Row click routes to the
+  deep-link + marks read optimistically (rollback on failure).
+  "You're all caught up" empty state; graceful error fallback.
+- **Deferred to Phase 1f-β2**: `EmailService` retry queue + Gmail
+  delivery, reminder triggers (assignment-expire, milestone
+  reminders), notification preferences page

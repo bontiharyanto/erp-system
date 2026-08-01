@@ -38,6 +38,7 @@
     "src/03-repositories/BudgetDetailRepository.gs",
     "src/03-repositories/ExpenseRepository.gs",
     "src/03-repositories/ExpenseAttachmentRepository.gs",
+    "src/03-repositories/NotificationRepository.gs",
     "src/04-services/AuditService.gs",
     "src/04-services/PermissionService.gs",
     "src/04-services/EmailService.gs",
@@ -54,6 +55,7 @@
     "src/04-services/BudgetService.gs",
     "src/04-services/ExpenseService.gs",
     "src/04-services/DashboardService.gs",
+    "src/04-services/NotificationService.gs",
     "src/05-validators/AuthValidator.gs",
     "src/05-validators/MasterDataValidator.gs",
     "src/05-validators/EmployeeValidator.gs",
@@ -72,6 +74,7 @@
     "src/06-controllers/ExpenseController.gs",
     "src/06-controllers/ApprovalController.gs",
     "src/06-controllers/DashboardController.gs",
+    "src/06-controllers/NotificationController.gs",
     "src/07-triggers/OnInstall.gs",
     "src/07-triggers/SeedDemoData.gs"
   ]

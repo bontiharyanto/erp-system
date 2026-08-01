@@ -99,8 +99,14 @@ const OnInstall = (function () {
     ],
 
     [SHEETS.NOTIFICATIONS]: [
-      'id', 'userId', 'category', 'title', 'body', 'link',
-      'isRead', 'readAt', 'emailSent',
+      'id', 'userId', 'category', 'type',
+      'title', 'body', 'link',
+      'relatedType', 'relatedId',
+      'isRead', 'readAt',
+      // Email delivery columns are written by Phase 1f-β2's EmailService.
+      // β1 sets emailStatus='pending' if the user opted in; leaves blank
+      // otherwise. Columns are here now so the schema is stable.
+      'emailStatus', 'emailAttempts', 'emailSentAt', 'emailError',
     ],
 
     [SHEETS.AUDIT_LOGS]: [
@@ -813,6 +819,54 @@ const OnInstall = (function () {
     return result;
   }
 
+  // -------------------------------------------------------------------------
+  // Phase 1f-β1 migration
+  //
+  // Ensures the Notifications sheet exists (older installs stubbed it with
+  // 9 columns; β1 uses 15) and adds any missing columns. Idempotent —
+  // safe to re-run any number of times.
+  //
+  // Note: existing rows in an older schema keep their values; the newly
+  // added columns are simply left blank, which the Bell renders as
+  // "unknown type / no link" gracefully.
+  // -------------------------------------------------------------------------
+
+  function migrateNotifications() {
+    const lock = LockService.getScriptLock();
+    if (!lock.tryLock(30 * 1000)) {
+      throw ConflictError('migrateNotifications', 'Another migration is already running.');
+    }
+    try {
+      const result = { columnsAdded: {}, sheetCreated: false };
+      const ss = SpreadsheetApp.openById(Config.SPREADSHEET_ID);
+
+      let sheet = ss.getSheetByName(SHEETS.NOTIFICATIONS);
+      if (!sheet) {
+        // Cold install path — build the sheet from scratch using SCHEMA
+        // so the audit columns are appended correctly.
+        sheet = ss.insertSheet(SHEETS.NOTIFICATIONS);
+        const cols = columnsFor(SHEETS.NOTIFICATIONS);
+        sheet.getRange(1, 1, 1, cols.length).setValues([cols]);
+        sheet.getRange(1, 1, 1, cols.length)
+          .setFontWeight('bold')
+          .setBackground('#f1f3f5');
+        sheet.setFrozenRows(1);
+        result.sheetCreated = true;
+      } else {
+        _ensureColumns(ss, SHEETS.NOTIFICATIONS, [
+          'type', 'relatedType', 'relatedId',
+          'emailStatus', 'emailAttempts', 'emailSentAt', 'emailError',
+        ], result);
+      }
+
+      console.log('Notifications migration: created=' + result.sheetCreated +
+        ', columns added=' + JSON.stringify(result.columnsAdded));
+      return result;
+    } finally {
+      try { lock.releaseLock(); } catch (_e) { /* ignore */ }
+    }
+  }
+
   function _headerIndex(headers) {
     const idx = {};
     for (let i = 0; i < headers.length; i++) {
@@ -854,6 +908,7 @@ const OnInstall = (function () {
     migrateBudgetAddMaCode: migrateBudgetAddMaCode,
     migrateExpenseSheets: migrateExpenseSheets,
     migrateApprovalChain: migrateApprovalChain,
+    migrateNotifications: migrateNotifications,
     _SCHEMA: SCHEMA,
   };
 })();
@@ -913,6 +968,10 @@ function migrateBudgetAddMaCode() {
 
 function migrateExpenseSheets() {
   return OnInstall.migrateExpenseSheets();
+}
+
+function migrateNotifications() {
+  return OnInstall.migrateNotifications();
 }
 
 function migrateApprovalChain() {

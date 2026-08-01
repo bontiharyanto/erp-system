@@ -402,17 +402,67 @@ Tasks:
 - [x] Empty state when the caller has no widgets to show (e.g. a
       brand-new employee with no assignments or expenses yet).
 
-#### 12.8.β Phase 1f-β — Notifications + Email (next PR)
+#### 12.8.β Phase 1f-β — Notifications + Email
+
+Sliced into two sub-PRs: **1f-β1 In-app notifications + Bell** ships
+first (this PR), **1f-β2 Email delivery + reminder triggers +
+preferences** follows.
+
+##### 12.8.β1 Phase 1f-β1 — In-app notifications + Bell (this PR) ✅ DONE
 
 Tasks:
-- [ ] `NotificationRepository` + `NotificationService` +
-      `NotificationController`
+- [x] Extended `NOTIFICATIONS` sheet schema — added `type`,
+      `relatedType`, `relatedId`, and 4 email-delivery columns
+      (`emailStatus`, `emailAttempts`, `emailSentAt`, `emailError`)
+      that β2 will start writing to. Idempotent migration
+      (`migrateNotifications`) creates the sheet on cold installs and
+      adds only the missing columns on warm installs.
+- [x] Added `NOTIFICATION_TYPE` + `NOTIFICATION_EMAIL_STATUS` enums.
+- [x] `NotificationRepository`
+      (`src/03-repositories/NotificationRepository.gs`) — findByUser
+      (cached), findUnreadForUser, insert, insertMany (single sheet
+      append), markManyRead.
+- [x] `NotificationService`
+      (`src/04-services/NotificationService.gs`) — the fan-out layer.
+      Emit helpers per event type: `emitExpenseSubmitted`,
+      `emitExpenseStepAdvanced`, `emitExpenseApproved`,
+      `emitExpenseRejected`, `emitExpensePaid`, `emitBudgetSubmitted`,
+      `emitBudgetStepAdvanced`, `emitBudgetApproved`,
+      `emitBudgetRejected`. Recipient resolution centralised — each
+      emitter names *which* audience (`next-approver` / `requester`);
+      the resolver maps role codes to user ids. PM step is
+      project-scoped via ProjectAssignments. Emits **never throw** —
+      a broken notification never takes down the parent business
+      action.
+- [x] `NotificationController` — 4 routes: `notification.list`,
+      `notification.unreadCount`, `notification.markRead`,
+      `notification.markAllRead`. All scoped to `ctx.userId`.
+- [x] Wired `ExpenseService.submit / approve / reject / pay` and
+      `BudgetService.submit / approve / reject` to emit notifications
+      after persistence but before the response returns.
+- [x] Bell dropdown UI (`src/ui/modules/notification/Notification.js`) —
+      Bootstrap dropdown with the unread badge (polled every 60s),
+      lazy-loaded content on open, per-row deep-link + mark-as-read,
+      and "Mark all read" action. Icon + colour vary by notification
+      type. Rendered "You're all caught up" empty state and a
+      graceful error fallback.
+- [x] Two-line body truncation CSS (`.text-truncate-2`) so long
+      notification bodies don't blow up the dropdown height.
+- [x] Idempotent `seedNotifications()` — inserts 5 sample rows
+      (unread + read mix, covering `ExpenseStepPending`,
+      `BudgetStepPending`, `ExpenseApproved`, `ExpensePaid`,
+      `ExpenseRejected`) so the Bell has content on first load.
+      Back-dates `createdAt` so the "5m ago / 3h ago" labels look
+      real. Skips if the user already has any notifications.
+      Now part of `seedDemoData()`.
+
+##### 12.8.β2 Phase 1f-β2 — Email + Triggers + Preferences (next PR)
+
+Tasks:
 - [ ] `EmailService` — template render + Gmail send + retry queue
-- [ ] Emit notifications from `ApprovalService` on
-      submit / approve / reject / pay
-- [ ] Bell icon in the navbar with unread count + dropdown list
-- [ ] Notification preferences page (per-category on/off + email
-      opt-in)
+      (reads `emailStatus='pending'` rows populated by β1's schema)
+- [ ] Notification preferences page — per-category on/off +
+      email opt-in
 - [ ] Trigger daily — assignment-expire + milestone-reminder
       (H-3, H-1, overdue)
 - [ ] Trigger hourly — email queue retry

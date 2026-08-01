@@ -471,6 +471,10 @@ const ExpenseService = (function () {
         newValue: result.newRecord,
       }, ctx);
 
+      // Emit notifications after persistence so failures here never
+      // prevent the submit itself. NotificationService swallows errors.
+      NotificationService.emitExpenseSubmitted(result.newRecord, chain, ctx);
+
       const detail = BudgetDetailRepository.findById(rec.budgetDetailId);
       const budget = detail ? BudgetRepository.findById(detail.budgetId) : null;
       const warnings = _softWarnings(result.newRecord, detail, budget);
@@ -526,6 +530,15 @@ const ExpenseService = (function () {
         newValue: result.newRecord,
       }, ctx);
 
+      // Two notification branches:
+      //   - Chain is complete → tell the requester (fully approved).
+      //   - Chain has more steps → tell the next approver they're up.
+      if (updated.terminal && updated.terminalReason === 'approved') {
+        NotificationService.emitExpenseApproved(result.newRecord, updated, ctx);
+      } else {
+        NotificationService.emitExpenseStepAdvanced(result.newRecord, updated, ctx);
+      }
+
       const detail = BudgetDetailRepository.findById(rec.budgetDetailId);
       const budget = detail ? BudgetRepository.findById(detail.budgetId) : null;
       return Response.ok(_expand(result.newRecord, { includeAttachments: true }), {
@@ -571,6 +584,8 @@ const ExpenseService = (function () {
         oldValue: rec,
         newValue: result.newRecord,
       }, ctx);
+
+      NotificationService.emitExpenseRejected(result.newRecord, updated, ctx, reason);
 
       return Response.ok(_expand(result.newRecord, { includeAttachments: true }));
     });
@@ -647,6 +662,8 @@ const ExpenseService = (function () {
         oldValue: rec,
         newValue: result.newRecord,
       }, ctx);
+
+      NotificationService.emitExpensePaid(result.newRecord, ctx);
 
       return Response.ok(_expand(result.newRecord, { includeAttachments: true }));
     });
