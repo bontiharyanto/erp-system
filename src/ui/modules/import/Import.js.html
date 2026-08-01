@@ -8,6 +8,15 @@
    * Talks to the server via seven RPCs:
    *   import.metadata / .template / .dryRun / .run / .listJobs /
    *   .getJob / .downloadErrors
+   *
+   * Excel support
+   * -------------
+   * The server's wire format is CSV; SheetJS is lazy-loaded in the
+   * browser only when the user actually picks Excel. That keeps app
+   * startup unchanged for people who never touch bulk import, avoids
+   * shipping ~1 MB of parsing code on the main bundle, and stays
+   * within GAS's ScriptApp / Apps Script quota by leaving xlsx blob
+   * work on the client.
    */
   (function () {
     'use strict';
@@ -23,6 +32,101 @@
       limits: null,
       history: [],
     };
+
+    // ---- SheetJS lazy loader -----------------------------------------
+    // Cached at module scope so repeated downloads / uploads on the
+    // same page load don't re-fetch the CDN bundle. The library
+    // publishes a global `XLSX`; we resolve to that once the <script>
+    // fires `onload`.
+    var _xlsxPromise = null;
+    function loadXLSX() {
+      if (window.XLSX) return Promise.resolve(window.XLSX);
+      if (_xlsxPromise) return _xlsxPromise;
+      _xlsxPromise = new Promise(function (resolve, reject) {
+        var s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+        s.async = true;
+        s.onload = function () {
+          if (window.XLSX) resolve(window.XLSX);
+          else reject(new Error('SheetJS loaded but XLSX global is missing.'));
+        };
+        s.onerror = function () {
+          _xlsxPromise = null;
+          reject(new Error('Failed to load Excel support (SheetJS). Check your network and try again, or use the CSV format.'));
+        };
+        document.head.appendChild(s);
+      });
+      return _xlsxPromise;
+    }
+
+    function isExcelFile(file) {
+      if (!file) return false;
+      var name = String(file.name || '').toLowerCase();
+      if (name.endsWith('.xlsx') || name.endsWith('.xls') || name.endsWith('.xlsm')) return true;
+      var t = String(file.type || '').toLowerCase();
+      if (t.indexOf('spreadsheetml') !== -1) return true;
+      if (t.indexOf('ms-excel') !== -1) return true;
+      return false;
+    }
+
+    // Read the first sheet of `file` and return its CSV serialization.
+    // `defval:''` keeps blank cells as empty strings so ImportValidator
+    // treats them the same as a blank CSV cell (rather than the string
+    // "undefined" from a plain toString).
+    function xlsxFileToCsv(file) {
+      return loadXLSX().then(function (XLSX) {
+        return new Promise(function (resolve, reject) {
+          var reader = new FileReader();
+          reader.onload = function () {
+            try {
+              var data = new Uint8Array(reader.result);
+              var wb = XLSX.read(data, { type: 'array' });
+              var firstSheetName = wb.SheetNames[0];
+              if (!firstSheetName) throw new Error('Workbook has no sheets.');
+              var ws = wb.Sheets[firstSheetName];
+              var csv = XLSX.utils.sheet_to_csv(ws, { blankrows: false, forceQuotes: false });
+              resolve(csv);
+            } catch (e) {
+              reject(e);
+            }
+          };
+          reader.onerror = function () {
+            reject(new Error('Failed to read the Excel file.'));
+          };
+          reader.readAsArrayBuffer(file);
+        });
+      });
+    }
+
+    // Convert a CSV blob (as returned by the server) into an xlsx
+    // workbook and trigger a file save. Uses SheetJS' string parser so
+    // we don't have to duplicate quoting rules on the client.
+    function csvTextToXlsxBlob(csvText, sheetName) {
+      return loadXLSX().then(function (XLSX) {
+        var wb = XLSX.read(csvText || '', { type: 'string' });
+        // XLSX.read from CSV always yields a single sheet named
+        // "Sheet1"; rename so downstream file managers show a friendlier
+        // tab title, but keep it under Excel's 31-char sheet limit.
+        var srcName = wb.SheetNames[0];
+        var friendly = String(sheetName || 'Sheet1').substring(0, 31);
+        if (srcName && srcName !== friendly) {
+          wb.Sheets[friendly] = wb.Sheets[srcName];
+          delete wb.Sheets[srcName];
+          wb.SheetNames = [friendly];
+        }
+        var out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+        return new Blob([out], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        });
+      });
+    }
+
+    function swapExt(filename, newExt) {
+      if (!filename) return 'template.' + newExt;
+      var dot = filename.lastIndexOf('.');
+      var base = dot > 0 ? filename.substring(0, dot) : filename;
+      return base + '.' + newExt;
+    }
 
     function esc(v) { return ERP.escapeHtml(v == null ? '' : v); }
     function rpc(action, payload) { return ERP.api(action, payload || {}); }
@@ -147,6 +251,8 @@
       renderNotes(rc);
 
       document.getElementById('erp-import-download-tpl').disabled = false;
+      var moreBtn = document.getElementById('erp-import-download-more');
+      if (moreBtn) moreBtn.disabled = false;
       document.getElementById('erp-import-upload-label').hidden = false;
       document.getElementById('erp-import-file').value = '';
       document.getElementById('erp-import-filename').textContent = '';
@@ -191,11 +297,24 @@
     }
 
     // ---- template download ----
-    function downloadTemplate() {
+    //
+    // The server always returns CSV; we choose the serialization here
+    // so the two format branches share validation, encoding and RBAC
+    // paths. `format` is 'xlsx' (default) or 'csv'.
+    function downloadTemplate(format) {
       if (!STATE.selected) return;
+      var fmt = format === 'csv' ? 'csv' : 'xlsx';
       rpc('import.template', { resource: STATE.selected.key }).then(function (res) {
-        var blob = new Blob([res.csv], { type: 'text/csv;charset=utf-8;' });
-        triggerBlobDownload(blob, res.filename || (STATE.selected.key + '-template.csv'));
+        var csvName = res.filename || (STATE.selected.key + '-template.csv');
+        if (fmt === 'csv') {
+          var blob = new Blob([res.csv], { type: 'text/csv;charset=utf-8;' });
+          triggerBlobDownload(blob, csvName);
+          return;
+        }
+        return csvTextToXlsxBlob(res.csv, (STATE.selected && STATE.selected.label) || 'Template')
+          .then(function (blob) {
+            triggerBlobDownload(blob, swapExt(csvName, 'xlsx'));
+          });
       }).catch(function (err) {
         showAlert(err && err.message ? err.message : 'Failed to load template.');
       });
@@ -215,23 +334,55 @@
     }
 
     // ---- file upload ----
+    //
+    // Excel files are converted to CSV in the browser and then travel
+    // through the exact same server pipeline as a native CSV upload.
+    // Filename kept as the original so the audit log / history table
+    // shows what the user actually clicked.
     function onFileChosen(evt) {
       hideAlert();
       var f = evt.target && evt.target.files && evt.target.files[0];
       if (!f) return;
-      if (STATE.limits && f.size > STATE.limits.maxFileSizeBytes) {
+      // Raw-bytes pre-check is skipped for Excel files (compressed
+      // xlsx bytes don't map cleanly to the CSV bytes the server
+      // measures); we re-check after conversion in `done` below.
+      if (!isExcelFile(f) && STATE.limits && f.size > STATE.limits.maxFileSizeBytes) {
         showAlert('File is larger than the ' + Math.round(STATE.limits.maxFileSizeBytes / 1024 / 1024) + ' MB limit.');
         return;
       }
       document.getElementById('erp-import-filename').textContent = f.name;
       STATE.csvName = f.name;
-      var reader = new FileReader();
-      reader.onload = function () {
-        STATE.csvText = String(reader.result || '');
+
+      var maxBytes = STATE.limits && STATE.limits.maxFileSizeBytes;
+
+      var done = function (csv) {
+        var text = String(csv || '');
+        // Re-check size against the CSV representation for Excel
+        // uploads — the compressed xlsx bytes and the CSV text bytes
+        // don't compare cleanly, so we defer the gate until after
+        // conversion. Server enforces the same limit as a belt.
+        if (maxBytes && text.length > maxBytes) {
+          showAlert('Converted CSV is larger than the ' + Math.round(maxBytes / 1024 / 1024) + ' MB limit. Split the sheet into smaller batches and try again.');
+          document.getElementById('erp-import-status').textContent = '—';
+          return;
+        }
+        STATE.csvText = text;
         document.getElementById('erp-import-dryrun-btn').disabled = false;
         document.getElementById('erp-import-run-btn').disabled = false;
         document.getElementById('erp-import-status').textContent = 'Ready — click Dry-run preview to validate.';
       };
+
+      if (isExcelFile(f)) {
+        document.getElementById('erp-import-status').textContent = 'Converting Excel to CSV…';
+        xlsxFileToCsv(f).then(done).catch(function (err) {
+          showAlert((err && err.message) || 'Failed to read the Excel file. Try re-saving it or upload as CSV instead.');
+          document.getElementById('erp-import-status').textContent = '—';
+        });
+        return;
+      }
+
+      var reader = new FileReader();
+      reader.onload = function () { done(reader.result); };
       reader.onerror = function () {
         showAlert('Failed to read the file. Try re-saving it as UTF-8 CSV.');
       };
@@ -373,16 +524,25 @@
       });
     }
 
+    // Errors download defaults to xlsx so it can be opened directly in
+    // Excel by non-technical users; SheetJS load failure gracefully
+    // falls back to CSV so the errors file is never blocked by a
+    // flaky network.
     function downloadErrors(jobId) {
       rpc('import.downloadErrors', { id: jobId }).then(function (res) {
         if (!res || !res.csv) {
-          ERP.toast('No errors CSV attached to this job.', 'info');
+          ERP.toast('No errors file attached to this job.', 'info');
           return;
         }
-        var blob = new Blob([res.csv], { type: 'text/csv;charset=utf-8;' });
-        triggerBlobDownload(blob, res.filename || ('import-errors-' + jobId + '.csv'));
+        var baseName = res.filename || ('import-errors-' + jobId + '.csv');
+        csvTextToXlsxBlob(res.csv, 'Errors').then(function (blob) {
+          triggerBlobDownload(blob, swapExt(baseName, 'xlsx'));
+        }).catch(function () {
+          var blob = new Blob([res.csv], { type: 'text/csv;charset=utf-8;' });
+          triggerBlobDownload(blob, baseName);
+        });
       }).catch(function (err) {
-        ERP.toast((err && err.message) || 'Failed to fetch errors CSV.', 'danger');
+        ERP.toast((err && err.message) || 'Failed to fetch errors file.', 'danger');
       });
     }
 
@@ -404,7 +564,15 @@
     }
 
     function bindActions() {
-      document.getElementById('erp-import-download-tpl').addEventListener('click', downloadTemplate);
+      // Primary "Download template" button = Excel; the split dropdown
+      // exposes both formats explicitly for people who need CSV for
+      // scripting or a different tool.
+      document.getElementById('erp-import-download-tpl').addEventListener('click', function () { downloadTemplate('xlsx'); });
+      var xlsxLink = document.getElementById('erp-import-download-xlsx');
+      if (xlsxLink) xlsxLink.addEventListener('click', function (e) { e.preventDefault(); downloadTemplate('xlsx'); });
+      var csvLink = document.getElementById('erp-import-download-csv');
+      if (csvLink) csvLink.addEventListener('click', function (e) { e.preventDefault(); downloadTemplate('csv'); });
+
       document.getElementById('erp-import-file').addEventListener('change', onFileChosen);
       document.getElementById('erp-import-dryrun-btn').addEventListener('click', doDryRun);
       document.getElementById('erp-import-run-btn').addEventListener('click', doRun);

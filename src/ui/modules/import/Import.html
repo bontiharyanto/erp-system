@@ -1,13 +1,20 @@
 <!--
-  Bulk import module (Phase 2h) — pick a resource, download the CSV
-  template, upload a filled file, preview validation, then run the
-  import for real.
+  Bulk import module (Phase 2h) — pick a resource, download the Excel
+  (or CSV) template, upload a filled file, preview validation, then run
+  the import for real.
 
   Layout:
     ┌── LEFT: resource picker (one entry per RBAC-allowed target)
     └── RIGHT: template download + file upload + preview table + action bar
 
-  Below the two columns: recent import history strip.
+  File formats
+  ------------
+  • Server wire format is CSV — the client keeps the on-wire payload
+    small and never uploads binary xlsx blobs to Apps Script.
+  • Excel support (.xlsx / .xls) is a UI-only affordance: SheetJS is
+    lazy-loaded when the user picks Excel, then it converts the sheet
+    to CSV in the browser before we hit the RPC. Same conversion is
+    used going the other way for template + error downloads.
 
   RBAC:
     • `import.<resource>` gates each resource in the picker
@@ -18,7 +25,7 @@
     <div>
       <h4 class="mb-1">Bulk import</h4>
       <p class="text-muted small mb-0">
-        Upload CSV files to create Employees, Clients, Projects, Budget line items, Expenses, or Petty Cash entries in batch. Every file is dry-run first &mdash; nothing is written until you click <em>Run import</em>.
+        Upload Excel (.xlsx / .xls) or CSV files to create Employees, Clients, Projects, Budget line items, Expenses, or Petty Cash entries in batch. Every file is dry-run first &mdash; nothing is written until you click <em>Run import</em>.
       </p>
     </div>
     <div class="d-flex align-items-center gap-2">
@@ -56,14 +63,30 @@
           <div id="erp-import-notes" class="alert alert-info small d-none" role="note"></div>
 
           <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
-            <button type="button" class="btn btn-outline-secondary btn-sm" id="erp-import-download-tpl" disabled>
-              <span class="material-icons align-middle me-1" style="font-size:18px;">download</span>
-              Download template
-            </button>
+            <!--
+              Split-button: primary action downloads Excel (default expectation
+              for most operators); the caret exposes the CSV alternative for
+              tooling / server-to-server workflows. Both routes hit the same
+              `import.template` RPC and only differ in the client-side
+              serialization step.
+            -->
+            <div class="btn-group btn-group-sm" role="group" aria-label="Download template">
+              <button type="button" class="btn btn-outline-secondary" id="erp-import-download-tpl" disabled>
+                <span class="material-icons align-middle me-1" style="font-size:18px;">download</span>
+                Download template (Excel)
+              </button>
+              <button type="button" class="btn btn-outline-secondary dropdown-toggle dropdown-toggle-split" id="erp-import-download-more" data-bs-toggle="dropdown" aria-expanded="false" disabled>
+                <span class="visually-hidden">More formats</span>
+              </button>
+              <ul class="dropdown-menu">
+                <li><a class="dropdown-item" href="#" id="erp-import-download-xlsx">Excel (.xlsx)</a></li>
+                <li><a class="dropdown-item" href="#" id="erp-import-download-csv">CSV (.csv)</a></li>
+              </ul>
+            </div>
             <label class="btn btn-outline-primary btn-sm mb-0" id="erp-import-upload-label" hidden>
               <span class="material-icons align-middle me-1" style="font-size:18px;">upload</span>
-              Choose CSV file
-              <input type="file" id="erp-import-file" accept=".csv,text/csv" hidden>
+              Choose Excel/CSV file
+              <input type="file" id="erp-import-file" accept=".xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
             </label>
             <span class="small text-muted" id="erp-import-filename"></span>
           </div>
@@ -135,7 +158,7 @@
             <th class="text-end">OK</th>
             <th class="text-end">Errors</th>
             <th>Status</th>
-            <th class="text-end">Errors CSV</th>
+            <th class="text-end">Errors file</th>
           </tr>
         </thead>
         <tbody id="erp-import-history-body">
