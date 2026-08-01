@@ -13,6 +13,8 @@
       departments: [],
       positions: [],
       filters: { query: '', departmentId: '', availabilityStatus: '', employmentStatus: '' },
+      advancedFilter: null,  // Phase 2g
+      afHandle: null,        // Phase 2g
       modal: null,
     };
 
@@ -58,7 +60,7 @@
       if (!tbody) return;
 
       if (!STATE.rows.length) {
-        tbody.innerHTML = ERP.ui.rowEmpty(7, {
+        tbody.innerHTML = ERP.ui.rowEmpty(8, {
           icon: hasActiveFilters() ? 'filter_alt_off' : 'people',
           message: hasActiveFilters()
             ? 'No employees match the current filters.'
@@ -84,6 +86,7 @@
               (e.positionLevel ? ' <span class="text-muted small">· ' + fmt(e.positionLevel) + '</span>' : '') +
             '</td>' +
             '<td><span class="badge text-bg-' + badge + '">' + fmt(e.availabilityStatus) + '</span></td>' +
+            '<td>' + fmtContractCell(e) + '</td>' +
             '<td class="text-end">' +
               '<a class="btn btn-sm btn-outline-primary me-1" href="#/employees/' + ERP.escapeHtml(e.id) + '" title="Open profile">' +
                 '<span class="material-icons" style="font-size:16px;">open_in_new</span></a>' +
@@ -99,10 +102,48 @@
       if (footer) footer.textContent = STATE.rows.length + ' employee' + (STATE.rows.length === 1 ? '' : 's');
     }
 
+    /*
+     * Renders the Contract column. Empty for non-Contract rows.
+     * For contracts, shows the endDate + a countdown badge whose colour
+     * mirrors the reminder cadence:
+     *   ≤ 0d      → danger (expired / due today)
+     *   ≤ 7d      → warning
+     *   ≤ 30d    → info
+     *   > 30d    → secondary (silent for the sweep)
+     * We rely on the server-computed `daysUntilContractEnd` so the
+     * client never disagrees with the backend on the boundary math.
+     */
+    function fmtContractCell(e) {
+      if (e.employmentStatus !== 'Contract' || !e.endDate) return '<span class="text-muted">—</span>';
+      var days = (typeof e.daysUntilContractEnd === 'number') ? e.daysUntilContractEnd : null;
+      var badgeClass = 'text-bg-secondary';
+      var label = '';
+      if (days === null) {
+        label = ERP.escapeHtml(String(e.endDate).substring(0, 10));
+      } else if (days < 0) {
+        badgeClass = 'text-bg-danger';
+        label = 'Expired ' + Math.abs(days) + 'd ago';
+      } else if (days === 0) {
+        badgeClass = 'text-bg-danger';
+        label = 'Ends today';
+      } else if (days <= 7) {
+        badgeClass = 'text-bg-warning';
+        label = days + 'd left';
+      } else if (days <= 30) {
+        badgeClass = 'text-bg-info';
+        label = days + 'd left';
+      } else {
+        badgeClass = 'text-bg-light border';
+        label = days + 'd left';
+      }
+      return '<div class="small text-muted">' + ERP.escapeHtml(String(e.endDate).substring(0, 10)) + '</div>' +
+        '<span class="badge ' + badgeClass + '">' + label + '</span>';
+    }
+
     function loadRows() {
       var tbody = document.getElementById('erp-emp-tbody');
       if (tbody) {
-        tbody.innerHTML = ERP.ui.rowLoading(7);
+        tbody.innerHTML = ERP.ui.rowLoading(8);
       }
       var payload = {
         query: STATE.filters.query || undefined,
@@ -110,6 +151,7 @@
         availabilityStatus: STATE.filters.availabilityStatus || undefined,
         employmentStatus: STATE.filters.employmentStatus || undefined,
       };
+      if (STATE.advancedFilter) payload.advancedFilter = STATE.advancedFilter;
       return ERP.api('employee.list', payload)
         .then(function (rows) {
           if (window.console) console.log('[Employee.list]', payload, '→', rows);
@@ -118,12 +160,12 @@
             renderTable();
           } catch (renderErr) {
             if (window.console) console.error('[Employee.renderTable] failed', renderErr, STATE.rows);
-            if (tbody) tbody.innerHTML = ERP.ui.rowError(7, renderErr);
+            if (tbody) tbody.innerHTML = ERP.ui.rowError(8, renderErr);
           }
         })
         .catch(function (err) {
           if (window.console) console.error('[Employee.list] error', err);
-          if (tbody) tbody.innerHTML = ERP.ui.rowError(7, err);
+          if (tbody) tbody.innerHTML = ERP.ui.rowError(8, err);
         });
     }
 
@@ -166,6 +208,34 @@
       }
     }
 
+    /*
+     * End-date input is only meaningful for fixed-term contracts. The
+     * server-side validator requires it when employmentStatus === 'Contract'
+     * and rejects endDate ≤ joinDate. Mirror that on the client so the
+     * user sees the field light up / grey out in real time, and so we
+     * don't post a stale endDate for a Permanent employee.
+     *
+     * Idempotent — safe to call on every openModal + every change of
+     * the Employment select.
+     */
+    function syncEndDateAffordance(form) {
+      var wrap = document.getElementById('erp-emp-form-enddate-wrap');
+      var input = document.getElementById('erp-emp-form-enddate');
+      if (!wrap || !input) return;
+      var requiredMarker = wrap.querySelector('[data-required-marker]');
+      var hint = document.getElementById('erp-emp-form-enddate-hint');
+      var isContract = (form.employmentStatus && form.employmentStatus.value) === 'Contract';
+      input.disabled = !isContract;
+      input.required = isContract;
+      if (requiredMarker) requiredMarker.classList.toggle('d-none', !isContract);
+      if (hint) {
+        hint.textContent = isContract
+          ? 'HR will be reminded 30 / 14 / 7 / 1 days before this date.'
+          : 'Only used for fixed-term contracts. HR gets a reminder 30 / 14 / 7 / 1 days before the end date.';
+      }
+      if (!isContract) input.value = '';
+    }
+
     function openModal(record) {
       var form = document.getElementById('erp-emp-form');
       var title = document.getElementById('erp-emp-modal-title');
@@ -186,6 +256,7 @@
         form.joinDate.value = record.joinDate || '';
         form.employmentStatus.value = record.employmentStatus || 'Permanent';
         form.availabilityStatus.value = record.availabilityStatus || 'Available';
+        form.endDate.value = record.endDate || '';
         form.skills.value = arrayToCsv(record.skills);
         form.certificates.value = arrayToCsv(record.certificates);
         form.emergencyContactName.value = record.emergencyContactName || '';
@@ -198,6 +269,16 @@
         form.employmentStatus.value = 'Permanent';
         form.availabilityStatus.value = 'Available';
         meta.textContent = '';
+      }
+
+      syncEndDateAffordance(form);
+
+      var empSelect = document.getElementById('erp-emp-form-employment');
+      if (empSelect && !empSelect.dataset.endDateBound) {
+        empSelect.dataset.endDateBound = '1';
+        empSelect.addEventListener('change', function () {
+          syncEndDateAffordance(form);
+        });
       }
 
       if (!STATE.modal) {
@@ -232,6 +313,15 @@
         emergencyContactPhone: form.emergencyContactPhone.value.trim(),
         notes: form.notes.value.trim(),
       };
+
+      // Only forward endDate when Employment = Contract. For any other
+      // status we send an empty string so the server-side normaliser
+      // (EmployeeService) reliably clears any stale value from an
+      // earlier contract stint — otherwise a Permanent employee could
+      // end up receiving reminder pings for an old endDate.
+      payload.endDate = payload.employmentStatus === 'Contract'
+        ? (form.endDate.value || '')
+        : '';
 
       var id = form.id.value;
       var action = id ? 'employee.update' : 'employee.create';
@@ -337,6 +427,17 @@
       document.getElementById('erp-emp-detail-email').textContent = e.email || '—';
       document.getElementById('erp-emp-detail-phone').textContent = e.phone || '—';
       document.getElementById('erp-emp-detail-join').textContent = fmtDate(e.joinDate);
+      // Contract end row (only rendered for fixed-term rows). We show the
+      // date + a colour-coded countdown badge so HR immediately sees
+      // whether the row is on the reminder radar.
+      var endLabel = document.getElementById('erp-emp-detail-end-label');
+      var endValue = document.getElementById('erp-emp-detail-end');
+      if (endLabel && endValue) {
+        var isContract = e.employmentStatus === 'Contract' && !!e.endDate;
+        endLabel.hidden = !isContract;
+        endValue.hidden = !isContract;
+        if (isContract) endValue.innerHTML = fmtContractCell(e);
+      }
       document.getElementById('erp-emp-detail-dept').textContent = e.departmentName || '—';
       document.getElementById('erp-emp-detail-position').textContent = e.positionName || '—';
       document.getElementById('erp-emp-detail-skills').innerHTML =
@@ -448,6 +549,21 @@
       document.getElementById('erp-emp-form').addEventListener('submit', submitForm);
       document.getElementById('erp-emp-tbody').addEventListener('click', handleRowAction);
       bindFilters();
+
+      // Phase 2g — mount Advanced Filter toolbar.
+      var afMount = document.getElementById('erp-emp-af-mount');
+      if (afMount && ERP.advancedFilter) {
+        afMount.innerHTML = '';
+        STATE.advancedFilter = null;
+        STATE.afHandle = ERP.advancedFilter.mount({
+          resource: 'employee',
+          container: afMount,
+          onChange: function (filter) {
+            STATE.advancedFilter = filter;
+            loadRows();
+          },
+        });
+      }
 
       loadRefData().then(loadRows).then(function () {
         if (pendingEditId) {

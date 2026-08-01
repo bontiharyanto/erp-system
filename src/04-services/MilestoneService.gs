@@ -19,7 +19,10 @@ const MilestoneService = (function () {
     PermissionService.require(ctx, 'milestone', 'read', 'own');
     if (!payload || !payload.projectId) throw ValidationError('projectId is required.');
     const rows = MilestoneRepository.findByProject(payload.projectId);
-    return Response.ok(rows);
+    // Milestone visibility follows project visibility. If the caller
+    // can't see this project, the list must come back empty even if
+    // they know the projectId.
+    return Response.ok(ScopeService.scopeRows(rows, ctx, 'milestone'));
   }
 
   function get(payload, ctx) {
@@ -27,6 +30,7 @@ const MilestoneService = (function () {
     if (!payload || !payload.id) throw ValidationError('id is required.');
     const rec = MilestoneRepository.findById(payload.id);
     if (!rec) throw NotFoundError('Milestone', payload.id);
+    ScopeService.requireRowVisible(rec, ctx, 'milestone');
     return Response.ok(rec);
   }
 
@@ -41,6 +45,9 @@ const MilestoneService = (function () {
         { action: AUDIT_ACTION.CREATE, module: AUDIT_MODULE.MILESTONE, entityId: rec.id, newValue: rec },
         ctx
       );
+      _syncCalendarBestEffort('milestone', function () {
+        CalendarService.syncMilestone(rec, ctx);
+      });
       return Response.ok(rec);
     });
   }
@@ -65,6 +72,9 @@ const MilestoneService = (function () {
         { action: AUDIT_ACTION.UPDATE, module: AUDIT_MODULE.MILESTONE, entityId: id, oldValue: result.oldRecord, newValue: result.newRecord },
         ctx
       );
+      _syncCalendarBestEffort('milestone', function () {
+        CalendarService.syncMilestone(result.newRecord, ctx);
+      });
       return Response.ok(result.newRecord);
     });
   }
@@ -89,8 +99,19 @@ const MilestoneService = (function () {
         { action: AUDIT_ACTION.DELETE, module: AUDIT_MODULE.MILESTONE, entityId: payload.id, oldValue: rec },
         ctx
       );
+      _syncCalendarBestEffort('milestone.delete', function () {
+        CalendarService.deleteMilestoneEvent(payload.id, ctx);
+      });
       return Response.ok({ ok: true });
     });
+  }
+
+  function _syncCalendarBestEffort(phase, fn) {
+    try { fn(); }
+    catch (e) {
+      try { Log.warn('milestone.calendar_sync_failed', { phase: phase, error: String(e) }); }
+      catch (_) { /* logging is best-effort too */ }
+    }
   }
 
   return {

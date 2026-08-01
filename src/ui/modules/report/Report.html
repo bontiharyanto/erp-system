@@ -1,0 +1,109 @@
+<!--
+  Reports module (Phase 2f) — pick a report, tune its parameters, preview
+  the resulting table on-screen, then export as PDF, XLSX, or CSV.
+
+  Layout:
+    ┌── LEFT: report picker + description
+    ├── RIGHT: dynamic parameter form + Preview / Export buttons
+    └── BELOW: preview meta cards + preview table (populated after Preview)
+
+  RBAC:
+    • `report.read`  gates seeing the catalogue at all
+    • `report.export` gates the Export buttons — hidden if the user can't
+      export (they can still preview on-screen).
+-->
+<div id="erp-report-view">
+  <div class="d-flex align-items-center justify-content-between mb-3">
+    <div>
+      <h4 class="mb-1">Reports</h4>
+      <p class="text-muted small mb-0">
+        Analytical exports: budget vs actual, expense &amp; cash-advance registers, petty-cash statements, project portfolio, and budget-request register.
+      </p>
+    </div>
+    <div class="d-flex align-items-center gap-2">
+      <span class="badge bg-light text-muted small">Scope: <span id="erp-report-scope">—</span></span>
+    </div>
+  </div>
+
+  <div class="row g-3">
+    <!-- Left: report picker -->
+    <div class="col-lg-4">
+      <div class="card">
+        <div class="card-header bg-white">
+          <strong>Choose a report</strong>
+        </div>
+        <ul class="list-group list-group-flush" id="erp-report-picker">
+          <li class="list-group-item text-muted small">Loading catalogue&hellip;</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- Right: parameter form + actions -->
+    <div class="col-lg-8">
+      <div class="card">
+        <div class="card-header bg-white d-flex justify-content-between align-items-center">
+          <div>
+            <strong id="erp-report-title">Select a report to begin</strong>
+            <div class="small text-muted" id="erp-report-description">
+              Pick one from the list on the left.
+            </div>
+          </div>
+        </div>
+        <div class="card-body">
+          <form id="erp-report-form" novalidate>
+            <div class="alert alert-danger d-none" id="erp-report-alert" role="alert"></div>
+            <div id="erp-report-params" class="row g-3">
+              <div class="col-12 text-muted small">
+                Report parameters will appear here after you pick a report.
+              </div>
+            </div>
+          </form>
+        </div>
+        <div class="card-footer bg-white d-flex justify-content-between align-items-center">
+          <div class="small text-muted" id="erp-report-status">&mdash;</div>
+          <div class="d-flex gap-2">
+            <button type="button" class="btn btn-outline-secondary" id="erp-report-preview-btn" disabled>
+              <span class="material-icons align-middle me-1" style="font-size:18px;">visibility</span>
+              Preview
+            </button>
+            <div class="btn-group" role="group" aria-label="Export format">
+              <button type="button" class="btn btn-primary" id="erp-report-export-pdf" disabled>
+                <span class="material-icons align-middle me-1" style="font-size:18px;">picture_as_pdf</span>
+                PDF
+              </button>
+              <button type="button" class="btn btn-outline-primary" id="erp-report-export-xlsx" disabled>
+                <span class="material-icons align-middle me-1" style="font-size:18px;">grid_on</span>
+                XLSX
+              </button>
+              <button type="button" class="btn btn-outline-primary" id="erp-report-export-csv" disabled>
+                <span class="material-icons align-middle me-1" style="font-size:18px;">description</span>
+                CSV
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Preview area -->
+  <div class="card mt-3" id="erp-report-preview" hidden>
+    <div class="card-header bg-white d-flex justify-content-between align-items-center">
+      <div>
+        <strong id="erp-report-preview-title">Preview</strong>
+        <div class="small text-muted" id="erp-report-preview-subtitle"></div>
+      </div>
+      <div class="small text-muted" id="erp-report-preview-count"></div>
+    </div>
+    <div class="card-body pb-1" id="erp-report-preview-meta"></div>
+    <div class="table-responsive" id="erp-report-preview-tables"></div>
+  </div>
+
+  <!-- Exported files (session-scoped log) -->
+  <div class="card mt-3" id="erp-report-history" hidden>
+    <div class="card-header bg-white">
+      <strong>Recent exports (this session)</strong>
+    </div>
+    <ul class="list-group list-group-flush" id="erp-report-history-list"></ul>
+  </div>
+</div>

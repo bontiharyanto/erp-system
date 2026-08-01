@@ -46,6 +46,9 @@
   </div>
 </div>
 
+<!-- Phase 2g — Advanced Filter builder mount point. -->
+<div id="erp-emp-af-mount"></div>
+
 <div class="card">
   <div class="table-responsive">
     <table class="table table-hover align-middle mb-0" id="erp-emp-table">
@@ -57,11 +60,16 @@
           <th scope="col">Department</th>
           <th scope="col">Position</th>
           <th scope="col" style="width:110px;">Availability</th>
+          <!--
+            Contract column shows the endDate + a color-coded days-left
+            badge for Contract rows. Empty for Permanent / Intern / etc.
+          -->
+          <th scope="col" style="width:150px;">Contract</th>
           <th scope="col" style="width:120px;" class="text-end">Actions</th>
         </tr>
       </thead>
       <tbody id="erp-emp-tbody">
-        <tr><td colspan="7" class="text-center text-muted py-5">Loading…</td></tr>
+        <tr><td colspan="8" class="text-center text-muted py-5">Loading…</td></tr>
       </tbody>
     </table>
   </div>
@@ -113,21 +121,37 @@
             <div class="invalid-feedback d-block" data-field-error="positionId"></div>
           </div>
 
-          <div class="col-md-4">
+          <div class="col-md-3">
             <label class="form-label">Join date <span class="text-danger">*</span></label>
             <input type="date" class="form-control" name="joinDate" required />
             <div class="invalid-feedback d-block" data-field-error="joinDate"></div>
           </div>
-          <div class="col-md-4">
+          <div class="col-md-3">
             <label class="form-label">Employment</label>
-            <select class="form-select" name="employmentStatus">
+            <select class="form-select" name="employmentStatus" id="erp-emp-form-employment">
               <option value="Permanent">Permanent</option>
               <option value="Contract">Contract</option>
               <option value="Probation">Probation</option>
               <option value="Intern">Intern</option>
             </select>
           </div>
-          <div class="col-md-4">
+          <!--
+            Contract end date. Wired in Employee.js so it becomes
+            required + enabled when Employment = Contract, and disabled +
+            cleared otherwise (matches the server-side validator which
+            requires an endDate only for fixed-term rows).
+          -->
+          <div class="col-md-3" id="erp-emp-form-enddate-wrap">
+            <label class="form-label" id="erp-emp-form-enddate-label">
+              End date <span class="text-danger d-none" data-required-marker>*</span>
+            </label>
+            <input type="date" class="form-control" name="endDate" id="erp-emp-form-enddate" disabled />
+            <div class="form-text" id="erp-emp-form-enddate-hint">
+              Only used for fixed-term contracts. HR gets a reminder 30 / 14 / 7 / 1 days before the end date.
+            </div>
+            <div class="invalid-feedback d-block" data-field-error="endDate"></div>
+          </div>
+          <div class="col-md-3">
             <label class="form-label">Availability</label>
             <select class="form-select" name="availabilityStatus">
               <option value="Available">Available</option>

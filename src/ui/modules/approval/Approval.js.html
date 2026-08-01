@@ -30,14 +30,31 @@
       if (!isFinite(n)) return '—';
       return ERP.escapeHtml(CURRENCY + ' ' + n.toLocaleString());
     }
+    /**
+     * Row's "amount" column formatter. Timesheets pass `currency: 'h'`
+     * as a hint from the server (see ApprovalController._rowFromTimesheet)
+     * so the inbox can render "12.5 h" without a currency prefix. Other
+     * kinds (expense/budget/cashAdvance) use the shared IDR formatter.
+     */
+    function fmtAmount(row) {
+      if (row.kind === 'timesheet') {
+        var n = Number(row.amount);
+        return isFinite(n) ? ERP.escapeHtml(n.toFixed(2) + ' h') : '—';
+      }
+      return fmtCurrency(row.amount);
+    }
     function typeBadge(kind) {
       if (kind === 'expense') return '<span class="badge bg-info-subtle text-info-emphasis"><span class="material-icons small align-middle">receipt_long</span> Expense</span>';
+      if (kind === 'cashAdvance') return '<span class="badge bg-warning-subtle text-warning-emphasis"><span class="material-icons small align-middle">account_balance_wallet</span> Advance</span>';
+      if (kind === 'timesheet') return '<span class="badge bg-primary-subtle text-primary-emphasis"><span class="material-icons small align-middle">schedule</span> Timesheet</span>';
       return '<span class="badge bg-warning-subtle text-warning-emphasis"><span class="material-icons small align-middle">savings</span> Budget</span>';
     }
     function stepLabel(role) {
-      if (role === 'PM') return 'Project Manager';
+      if (role === 'SUPERVISOR') return 'Supervisor';
+      if (role === 'PM') return 'Manager On-site';
       if (role === 'FINANCE') return 'Finance';
-      if (role === 'DIRECTOR') return 'Director';
+      if (role === 'DIRECTOR') return 'Head of Operations';
+      if (role === 'OM') return 'Lead Operation Manager';
       return role || '—';
     }
     function progressDots(current, total) {
@@ -53,6 +70,8 @@
     }
     function detailLink(row) {
       if (row.kind === 'expense') return '#/expenses/' + encodeURIComponent(row.id);
+      if (row.kind === 'cashAdvance') return '#/cash-advances/' + encodeURIComponent(row.id);
+      if (row.kind === 'timesheet') return '#/timesheets/' + encodeURIComponent(row.id);
       return '#/budgets/' + encodeURIComponent(row.id);
     }
 
@@ -111,7 +130,7 @@
               '<div>' + fmt(r.description) + '</div>' +
               (r.maCode ? '<div class="text-muted small">' + fmt(r.maCode) + '</div>' : '') +
             '</td>' +
-            '<td class="text-end">' + fmtCurrency(r.amount) + '</td>' +
+            '<td class="text-end">' + fmtAmount(r) + '</td>' +
             '<td>' +
               '<span class="badge bg-primary-subtle text-primary-emphasis">' + fmt(stepLabel(r.currentStepRole)) + '</span>' +
             '</td>' +
@@ -149,9 +168,17 @@
       });
     }
 
+    function _routeForKind(kind, action) {
+      // action ∈ 'approve' | 'reject'.
+      if (kind === 'expense') return 'expense.' + action;
+      if (kind === 'budget') return 'budget.' + action;
+      if (kind === 'cashAdvance') return 'cashAdvance.' + action;
+      if (kind === 'timesheet') return 'timesheet.' + action;
+      return kind + '.' + action;
+    }
+
     function approveItem(kind, id) {
-      var route = kind === 'expense' ? 'expense.approve' : 'budget.approve';
-      return ERP.api(route, { id: id }).then(function () {
+      return ERP.api(_routeForKind(kind, 'approve'), { id: id }).then(function () {
         ERP.toast('Approved.', 'success');
         loadRows();
       }).catch(function (err) {
@@ -181,8 +208,7 @@
         var kind = document.getElementById('erp-approval-reject-target-kind').value;
         var reason = document.getElementById('erp-approval-reject-reason').value.trim();
         if (!reason) return;
-        var route = kind === 'expense' ? 'expense.reject' : 'budget.reject';
-        return ERP.api(route, { id: id, reason: reason }).then(function () {
+        return ERP.api(_routeForKind(kind, 'reject'), { id: id, reason: reason }).then(function () {
           ERP.toast('Rejected.', 'warning');
           if (STATE.rejectModal) STATE.rejectModal.hide();
           loadRows();

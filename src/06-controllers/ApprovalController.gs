@@ -3,12 +3,14 @@
  *
  * Routes:
  *   approval.inbox     → items currently waiting on ctx.userId to act
- *                        (merged expenses + budgets). Payload:
- *                          { kinds?: 'expense'|'budget'|'all' (default 'all'),
+ *                        (merged expenses + budgets + cash advances).
+ *                        Payload:
+ *                          { kinds?: 'expense'|'budget'|'cashAdvance'|'all'
+ *                            (default 'all'),
  *                            limit?: number }
  *                        Returns an array of:
  *                          {
- *                            kind: 'expense' | 'budget',
+ *                            kind: 'expense' | 'budget' | 'cashAdvance',
  *                            id, number, projectId, projectName,
  *                            requesterName, amount, status,
  *                            currentStepRole, currentStepIndex,
@@ -70,10 +72,67 @@
     };
   }
 
+  function _rowFromCashAdvance(a) {
+    const chain = a.chain || null;
+    const step = chain && !chain.terminal ? chain.steps[chain.currentIndex] : null;
+    return {
+      kind: 'cashAdvance',
+      id: a.id,
+      number: a.advanceNumber,
+      projectId: a.projectId,
+      projectName: a.projectName,
+      requesterName: a.requesterName,
+      amount: Number(a.amount) || 0,
+      currency: a.currency,
+      status: a.status,
+      currentStepRole: step ? step.role : null,
+      currentStepIndex: chain ? chain.currentIndex : 0,
+      totalSteps: chain ? chain.steps.length : 1,
+      submittedAt: a.submittedAt,
+      sortKey: a.submittedAt || a.createdAt || '',
+      description: a.purpose,
+      maCode: a.maCode,
+      expectedSettlementDate: a.expectedSettlementDate,
+    };
+  }
+
+  /**
+   * Phase 3a — Timesheet approval row. Timesheets don't run through
+   * ApprovalService's multi-step chain (they're single-approval), so
+   * `currentStepRole` is fixed to 'PM' and `totalSteps` = 1. The
+   * amount field carries the total hours (not currency) so the inbox
+   * UI can render "12.5 h" instead of "IDR 12.5" — the client keys off
+   * `kind` to decide the formatter.
+   */
+  function _rowFromTimesheet(t) {
+    return {
+      kind: 'timesheet',
+      id: t.id,
+      number: t.number,
+      projectId: t.primaryProjectId || null,
+      projectName: null,
+      requesterName: t.employeeName,
+      amount: Number(t.totalHours) || 0,
+      currency: 'h', // hint for client-side formatting
+      status: t.status,
+      currentStepRole: 'PM',
+      currentStepIndex: 0,
+      totalSteps: 1,
+      submittedAt: t.submittedAt,
+      sortKey: t.submittedAt || t.weekStartDate || '',
+      description: t.weekLabel + ' — ' + (t.totalBillableHours || 0) + 'h billable',
+      weekLabel: t.weekLabel,
+      weekStartDate: t.weekStartDate,
+      weekEndDate: t.weekEndDate,
+    };
+  }
+
   registerRoute('approval.inbox', function (payload, ctx) {
     const kinds = (payload && payload.kinds) || 'all';
     const wantExpense = kinds === 'all' || kinds === 'expense';
     const wantBudget = kinds === 'all' || kinds === 'budget';
+    const wantCashAdvance = kinds === 'all' || kinds === 'cashAdvance';
+    const wantTimesheet = kinds === 'all' || kinds === 'timesheet';
 
     const out = [];
     if (wantExpense) {
@@ -85,6 +144,22 @@
       const res = BudgetService.list({ awaitingMe: true }, ctx);
       const rows = (res && res.data) || [];
       rows.forEach(function (b) { out.push(_rowFromBudget(b)); });
+    }
+    if (wantCashAdvance && typeof CashAdvanceService !== 'undefined') {
+      const res = CashAdvanceService.list({ awaitingMe: true }, ctx);
+      const rows = (res && res.data) || [];
+      rows.forEach(function (a) { out.push(_rowFromCashAdvance(a)); });
+    }
+    if (wantTimesheet && typeof TimesheetService !== 'undefined'
+        && Config.FEATURES && Config.FEATURES.TIMESHEET) {
+      try {
+        const res = TimesheetService.list({ awaitingMe: true }, ctx);
+        const rows = (res && res.data && res.data.rows) || [];
+        rows.forEach(function (t) { out.push(_rowFromTimesheet(t)); });
+      } catch (e) {
+        // Never fail the inbox because timesheet lookup blew up.
+        console.warn('approval.inbox timesheet fanout failed: ' + e.message);
+      }
     }
 
     // Oldest-first so the top of the inbox is the most urgent.

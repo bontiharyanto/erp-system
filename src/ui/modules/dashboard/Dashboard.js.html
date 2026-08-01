@@ -48,7 +48,9 @@
     function statusBadge(status) {
       var color = {
         Draft: 'secondary', Submitted: 'info',
-        PendingPM: 'info', PendingFinance: 'info', PendingDirector: 'info',
+        PendingSupervisor: 'info', PendingPM: 'info', PendingOM: 'info', PendingFinance: 'info', PendingDirector: 'info',
+        PendingSettlementSupervisor: 'warning', PendingSettlementOM: 'warning', PendingSettlement: 'info',
+        Disbursed: 'warning', Settled: 'primary',
         Approved: 'success', Rejected: 'danger', Paid: 'primary',
         Active: 'success', Completed: 'secondary', OnHold: 'warning',
         Pending: 'warning', InProgress: 'info', Overdue: 'danger',
@@ -58,8 +60,8 @@
 
     function roleLabel(role) {
       return {
-        DIRECTOR: 'Director', FINANCE: 'Finance', PM: 'Project Manager',
-        OM: 'Operation Manager', SUPERVISOR: 'Supervisor', ADMIN: 'Admin',
+        DIRECTOR: 'Head of Operations', FINANCE: 'Finance', PM: 'Manager On-site',
+        OM: 'Lead Operation Manager', SUPERVISOR: 'Supervisor', ADMIN: 'Admin',
         EMPLOYEE: 'Employee',
       }[role] || role;
     }
@@ -192,10 +194,14 @@
           '</div>';
       }).join('');
 
+      _applyChartDefaults();
+
       slots.forEach(function (s) {
         var ctx = document.getElementById('erp-dash-chart-' + s.id);
         if (!ctx || !window.Chart) return;
         var isCurrency = s.data.values && s.data.values.length && s.data.values.some(function (v) { return v > 1000; });
+        var lineColor = _themeVar('--erp-chart-line-1', '#0d6efd');
+        var lineFill = _themeVar('--erp-chart-line-1-fill', 'rgba(13,110,253,0.08)');
         STATE.charts[s.id] = new Chart(ctx, {
           type: s.type,
           data: {
@@ -204,9 +210,9 @@
               label: s.title,
               data: s.data.values,
               backgroundColor: chartPalette(s.type, s.data.values.length),
-              borderColor: s.type === 'line' ? '#0d6efd' : undefined,
+              borderColor: s.type === 'line' ? lineColor : undefined,
               borderWidth: s.type === 'line' ? 2 : 1,
-              fill: s.type === 'line' ? { target: 'origin', above: 'rgba(13,110,253,0.08)' } : false,
+              fill: s.type === 'line' ? { target: 'origin', above: lineFill } : false,
               tension: s.type === 'line' ? 0.25 : 0,
             }],
           },
@@ -237,13 +243,50 @@
       });
     }
 
+    /*
+     * Theme-aware chart palette (Phase 2j).
+     *
+     * The line-chart accent + fill are pulled from CSS custom
+     * properties (--erp-chart-line-1 / --erp-chart-line-1-fill) so
+     * they flip with the theme. The categorical palette for bar +
+     * doughnut is different between themes: the light theme keeps the
+     * historic Bootstrap-esque palette, the dark theme swaps in slightly
+     * desaturated / brighter variants that stay readable against the
+     * dark card surface.
+     */
+    var CHART_PALETTE_LIGHT = [
+      '#0d6efd', '#20c997', '#ffc107', '#fd7e14', '#dc3545',
+      '#6f42c1', '#0dcaf0', '#198754', '#e83e8c', '#6c757d',
+    ];
+    var CHART_PALETTE_DARK = [
+      '#4c8bff', '#3ddc97', '#ffcd39', '#ff9a52', '#ef6b7d',
+      '#a880ff', '#4dd0e1', '#34c26f', '#ff7ab6', '#a5adc0',
+    ];
+
+    function _themeVar(name, fallback) {
+      var root = document.documentElement;
+      try {
+        var v = getComputedStyle(root).getPropertyValue(name).trim();
+        return v || fallback;
+      } catch (_e) { return fallback; }
+    }
+
+    function _isDark() {
+      return document.documentElement.getAttribute('data-bs-theme') === 'dark';
+    }
+
     function chartPalette(type, n) {
-      if (type === 'line') return '#0d6efd';
-      var colors = ['#0d6efd', '#20c997', '#ffc107', '#fd7e14', '#dc3545',
-                    '#6f42c1', '#0dcaf0', '#198754', '#e83e8c', '#6c757d'];
+      if (type === 'line') return _themeVar('--erp-chart-line-1', '#0d6efd');
+      var colors = _isDark() ? CHART_PALETTE_DARK : CHART_PALETTE_LIGHT;
       var out = [];
       for (var i = 0; i < n; i++) out.push(colors[i % colors.length]);
       return out;
+    }
+
+    function _applyChartDefaults() {
+      if (!window.Chart || !Chart.defaults) return;
+      Chart.defaults.color = _themeVar('--erp-chart-tick', '#6c757d');
+      Chart.defaults.borderColor = _themeVar('--erp-chart-grid', '#e9ecef');
     }
 
     function renderTables(tables, role) {
@@ -412,6 +455,19 @@
       var refresh = document.getElementById('erp-dash-refresh');
       if (refresh) refresh.addEventListener('click', loadView);
       loadView();
+    });
+
+    /*
+     * Phase 2j — rebuild charts when the theme changes so palette,
+     * ticks and grid all track the new surface. We only redraw if
+     * we're currently on the dashboard route (STATE.view populated)
+     * and the DOM still holds our host elements.
+     */
+    document.addEventListener('themechange', function () {
+      if (!STATE.view) return;
+      var host = document.getElementById('erp-dash-charts');
+      if (!host) return;
+      render();
     });
   })();
 </script>

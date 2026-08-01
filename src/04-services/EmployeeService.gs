@@ -25,17 +25,39 @@ const EmployeeService = (function () {
       departmentCode: dept ? dept.code : null,
       positionName: pos ? pos.name : null,
       positionLevel: pos ? pos.level : null,
+      // Derived helper for the UI list/detail views. Only produced when
+      // this row is a fixed-term contract with an endDate — otherwise
+      // the field is null and the client renders "—".
+      daysUntilContractEnd: _computeDaysUntilContractEnd(record),
       driveFolderUrl: options && options.includeDriveUrl && record.driveFolderId
         ? DriveHelper.fileUrl(record.driveFolderId) : null,
     });
+  }
+
+  /**
+   * Returns the number of whole days between today and record.endDate,
+   * anchored to midnight in the script's timezone so DST transitions
+   * don't shift the answer by a day. null when the row is not a
+   * contract, has no endDate, or the endDate is unparseable.
+   */
+  function _computeDaysUntilContractEnd(record) {
+    if (!record || record.employmentStatus !== EMPLOYMENT_STATUS.CONTRACT) return null;
+    if (!record.endDate) return null;
+    const t = Date.parse(String(record.endDate));
+    if (isNaN(t)) return null;
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const end = new Date(t);
+    const endMidnight = new Date(end.getFullYear(), end.getMonth(), end.getDate());
+    return Math.round((endMidnight.getTime() - today.getTime()) / 86400000);
   }
 
   function list(payload, ctx) {
     PermissionService.require(ctx, 'employee', 'read', 'own');
     const q = (payload && payload.query) || '';
     const rows = q ? EmployeeRepository.search(q) : EmployeeRepository.findAll();
-    // Optional filters
-    let filtered = rows;
+    // Defense-in-depth: apply scope filter first.
+    let filtered = ScopeService.scopeRows(rows, ctx, 'employee');
     if (payload && payload.departmentId) {
       filtered = filtered.filter(function (e) { return e.departmentId === payload.departmentId; });
     }
@@ -47,6 +69,10 @@ const EmployeeService = (function () {
     }
     if (payload && payload.employmentStatus) {
       filtered = filtered.filter(function (e) { return e.employmentStatus === payload.employmentStatus; });
+    }
+    // Phase 2g — Advanced Filter builder (AND with the simple filters).
+    if (payload && payload.advancedFilter) {
+      filtered = FilterEngine.apply(filtered, payload.advancedFilter, 'employee');
     }
     // Sort by joinDate descending (newest first) then last name.
     filtered.sort(function (a, b) {
@@ -63,14 +89,9 @@ const EmployeeService = (function () {
     if (!payload || !payload.id) throw ValidationError('id is required.');
     const rec = EmployeeRepository.findById(payload.id);
     if (!rec) throw NotFoundError('Employee', payload.id);
-    // Scope check for 'own' — an employee can only read their own record
-    // unless they have wider read permission.
-    if (!PermissionService.can(ctx, 'employee', 'read', 'all') &&
-        !PermissionService.can(ctx, 'employee', 'read', 'team')) {
-      if (ctx.employeeId !== rec.id) {
-        throw PermissionError('employee', 'read');
-      }
-    }
+    // Scope check — team users see employees on their visible projects,
+    // 'own' users see only themselves. Handled uniformly via ScopeService.
+    ScopeService.requireRowVisible(rec, ctx, 'employee');
     return Response.ok(_expand(rec, { includeDriveUrl: true }));
   }
 
@@ -87,6 +108,13 @@ const EmployeeService = (function () {
     PermissionService.require(ctx, 'employee', 'create', 'all');
     EmployeeValidator.validateCreate(payload);
     _assertRelationsExist(payload);
+    // Belt-and-braces normalisation. endDate is only meaningful on a
+    // fixed-term Contract row; if the caller sent one anyway (e.g. an
+    // Import job with stale data), scrub it so the reminder sweep
+    // doesn't accidentally target a Permanent employee.
+    if (payload.employmentStatus !== EMPLOYMENT_STATUS.CONTRACT) {
+      payload = Object.assign({}, payload, { endDate: '', contractReminderState: '' });
+    }
     return LockHelper.withLock(function () {
       const rec = EmployeeRepository.insert(payload, ctx);
 
@@ -118,7 +146,15 @@ const EmployeeService = (function () {
     if (!payload || !payload.id) throw ValidationError('id is required.');
     EmployeeValidator.validateUpdate(payload);
     _assertRelationsExist(payload);
-    const { id, ...patch } = payload;
+    let { id, ...patch } = payload;
+    // If the caller flips this row out of Contract (Permanent / Intern /
+    // Probation), the endDate + reminder-state fields are no longer
+    // meaningful — clear them explicitly so the sweep never targets a
+    // Permanent employee just because they used to be on a contract.
+    if ('employmentStatus' in patch
+        && patch.employmentStatus !== EMPLOYMENT_STATUS.CONTRACT) {
+      patch = Object.assign({}, patch, { endDate: '', contractReminderState: '' });
+    }
     return LockHelper.withLock(function () {
       const result = EmployeeRepository.update(id, patch, ctx);
       AuditService.log(
@@ -202,6 +238,52 @@ const EmployeeService = (function () {
     });
   }
 
+  /**
+   * Phase 3i — PM handover support.
+   *
+   * List active employees whose linked user account has roleCode='PM'
+   * (Manager On-site). Used to populate the "incoming PM" dropdown in
+   * the Handover modal so admins can only pick people who actually have
+   * a PM login. Optionally excludes an employeeId (the outgoing PM) so
+   * they don't appear as a handover target.
+   *
+   * Access: `project.handover:all` — the same permission that gates the
+   * handover itself, so we don't leak a directory of PMs to callers who
+   * couldn't act on it anyway.
+   */
+  function listPmCandidates(payload, ctx) {
+    PermissionService.require(ctx, 'project', 'handover', 'all');
+    const excludeId = (payload && payload.excludeEmployeeId) || '';
+    const pmRole = RoleRepository.findByCode('PM');
+    if (!pmRole) return Response.ok([]);
+    const pmUsers = UserRepository.findAll().filter(function (u) {
+      return u.roleId === pmRole.id
+        && u.status === USER_STATUS.ACTIVE
+        && !u.isDeleted
+        && u.employeeId;
+    });
+    const employees = pmUsers
+      .map(function (u) { return EmployeeRepository.findById(u.employeeId); })
+      .filter(function (e) {
+        return e && !e.isDeleted && e.id !== excludeId;
+      })
+      .map(function (e) {
+        return {
+          id: e.id,
+          firstName: e.firstName || '',
+          lastName: e.lastName || '',
+          email: e.email || '',
+          employeeNumber: e.employeeNumber || '',
+        };
+      })
+      .sort(function (a, b) {
+        const na = (a.firstName + ' ' + a.lastName).trim().toLowerCase();
+        const nb = (b.firstName + ' ' + b.lastName).trim().toLowerCase();
+        return na < nb ? -1 : na > nb ? 1 : 0;
+      });
+    return Response.ok(employees);
+  }
+
   return {
     list: list,
     get: get,
@@ -210,5 +292,6 @@ const EmployeeService = (function () {
     setAvailability: setAvailability,
     remove: remove,
     restore: restore,
+    listPmCandidates: listPmCandidates,
   };
 })();

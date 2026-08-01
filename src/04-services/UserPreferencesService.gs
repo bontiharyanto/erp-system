@@ -20,12 +20,18 @@ const UserPreferencesService = (function () {
    * source of truth.
    */
   const DEFAULTS = Object.freeze({
-    [NOTIFICATION_CATEGORY.APPROVAL]:  { inAppEnabled: true, emailEnabled: true  },
-    [NOTIFICATION_CATEGORY.BUDGET]:    { inAppEnabled: true, emailEnabled: true  },
-    [NOTIFICATION_CATEGORY.MILESTONE]: { inAppEnabled: true, emailEnabled: false },
-    [NOTIFICATION_CATEGORY.ASSIGNMENT]:{ inAppEnabled: true, emailEnabled: false },
-    [NOTIFICATION_CATEGORY.ISSUE]:     { inAppEnabled: true, emailEnabled: false },
-    [NOTIFICATION_CATEGORY.SYSTEM]:    { inAppEnabled: true, emailEnabled: true  },
+    [NOTIFICATION_CATEGORY.APPROVAL]:  { inAppEnabled: true, emailEnabled: true,  telegramEnabled: true,  chatEnabled: false },
+    [NOTIFICATION_CATEGORY.BUDGET]:    { inAppEnabled: true, emailEnabled: true,  telegramEnabled: true,  chatEnabled: false },
+    [NOTIFICATION_CATEGORY.MILESTONE]: { inAppEnabled: true, emailEnabled: false, telegramEnabled: false, chatEnabled: false },
+    [NOTIFICATION_CATEGORY.ASSIGNMENT]:{ inAppEnabled: true, emailEnabled: false, telegramEnabled: false, chatEnabled: false },
+    [NOTIFICATION_CATEGORY.ISSUE]:     { inAppEnabled: true, emailEnabled: false, telegramEnabled: true,  chatEnabled: false },
+    [NOTIFICATION_CATEGORY.TIMESHEET]: { inAppEnabled: true, emailEnabled: true,  telegramEnabled: false, chatEnabled: false },
+    // Employee category ships default-on for email + telegram — contract
+    // reminders are low-frequency (fires only in the last 30 days of a
+    // fixed-term contract) but high-stakes for HR, so we prefer to reach
+    // recipients even when they don't have the ERP open.
+    [NOTIFICATION_CATEGORY.EMPLOYEE]:  { inAppEnabled: true, emailEnabled: true,  telegramEnabled: true,  chatEnabled: false },
+    [NOTIFICATION_CATEGORY.SYSTEM]:    { inAppEnabled: true, emailEnabled: true,  telegramEnabled: true,  chatEnabled: false },
   });
 
   /**
@@ -36,6 +42,8 @@ const UserPreferencesService = (function () {
     NOTIFICATION_CATEGORY.BUDGET,
     NOTIFICATION_CATEGORY.MILESTONE,
     NOTIFICATION_CATEGORY.ASSIGNMENT,
+    NOTIFICATION_CATEGORY.TIMESHEET,
+    NOTIFICATION_CATEGORY.EMPLOYEE,
     NOTIFICATION_CATEGORY.SYSTEM,
   ];
 
@@ -44,6 +52,8 @@ const UserPreferencesService = (function () {
     [NOTIFICATION_CATEGORY.BUDGET]:    { title: 'Budgets',      subtitle: 'Budget submissions and chain progress.' },
     [NOTIFICATION_CATEGORY.MILESTONE]: { title: 'Milestones',   subtitle: 'Upcoming and overdue milestone reminders.' },
     [NOTIFICATION_CATEGORY.ASSIGNMENT]:{ title: 'Assignments',  subtitle: 'Assignment ending or already ended.' },
+    [NOTIFICATION_CATEGORY.TIMESHEET]: { title: 'Timesheets',   subtitle: 'Submit / approve / reject events + weekly reminder.' },
+    [NOTIFICATION_CATEGORY.EMPLOYEE]:  { title: 'Employees',    subtitle: 'Contract expiry reminders for fixed-term staff (30 / 14 / 7 / 1 days out).' },
     [NOTIFICATION_CATEGORY.SYSTEM]:    { title: 'System',       subtitle: 'Account and infrastructure notices.' },
   });
 
@@ -74,11 +84,18 @@ const UserPreferencesService = (function () {
     const clean = rows.filter(function (r) {
       return r && validCategories[r.category];
     }).map(function (r) {
-      return {
+      const out = {
         category: r.category,
         inAppEnabled: !!r.inAppEnabled,
         emailEnabled: !!r.emailEnabled,
       };
+      if (Object.prototype.hasOwnProperty.call(r, 'telegramEnabled')) {
+        out.telegramEnabled = !!r.telegramEnabled;
+      }
+      if (Object.prototype.hasOwnProperty.call(r, 'chatEnabled')) {
+        out.chatEnabled = !!r.chatEnabled;
+      }
+      return out;
     });
     UserPreferencesRepository.upsertMany(ctx.userId, clean, ctx);
     return Response.ok({ rows: _rowsForUser(ctx.userId) });
@@ -102,7 +119,10 @@ const UserPreferencesService = (function () {
    * returns the default row so the emitter can still decide.
    */
   function effectiveFor(userId, category) {
-    const def = DEFAULTS[category] || { inAppEnabled: true, emailEnabled: false };
+    const def = DEFAULTS[category] || {
+      inAppEnabled: true, emailEnabled: false,
+      telegramEnabled: false, chatEnabled: false,
+    };
     if (!userId) return def;
     try {
       const pref = UserPreferencesRepository.findByUserAndCategory(userId, category);
@@ -110,6 +130,8 @@ const UserPreferencesService = (function () {
       return {
         inAppEnabled: pref.inAppEnabled !== false,
         emailEnabled: pref.emailEnabled === true,
+        telegramEnabled: pref.telegramEnabled === true,
+        chatEnabled: pref.chatEnabled === true,
       };
     } catch (e) {
       console.warn('UserPreferencesService.effectiveFor failed: ' + e.message);
@@ -139,6 +161,12 @@ const UserPreferencesService = (function () {
         subtitle: (LABELS[cat] && LABELS[cat].subtitle) || '',
         inAppEnabled: p ? p.inAppEnabled !== false : def.inAppEnabled,
         emailEnabled: p ? p.emailEnabled === true : def.emailEnabled,
+        telegramEnabled: p
+          ? p.telegramEnabled === true
+          : (def.telegramEnabled === true),
+        chatEnabled: p
+          ? p.chatEnabled === true
+          : (def.chatEnabled === true),
         isDefault: !p,
       };
     });

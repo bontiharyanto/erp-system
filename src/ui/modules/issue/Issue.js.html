@@ -1,0 +1,735 @@
+<script>
+  /**
+   * Project Issues module client controller (Phase 2c).
+   *
+   * Routes (both under 'issues'):
+   *   #/issues         → list view
+   *   #/issues/<id>    → detail view
+   *
+   * Loads reference data (projects + milestones + users-for-assignment)
+   * eagerly on first mount, then caches through `STATE` so filter
+   * changes and modal opens don't re-hit the RPC.
+   */
+  (function () {
+    'use strict';
+    if (!window.ERP) return;
+
+    var STATE = {
+      rows: [],
+      projects: [],
+      milestonesByProject: {},   // projectId → [milestone]
+      users: [],                 // [{id, label}] for assignee dropdown
+      current: null,
+      filters: {
+        projectId: '', status: '', priority: '', category: '',
+        mine: false, escalated: false,
+      },
+      formModal: null,
+      assignModal: null,
+      resolveModal: null,
+      reopenModal: null,
+      escalateModal: null,
+    };
+
+    var STATUS_BADGES = {
+      Open: 'secondary',
+      InProgress: 'info',
+      Resolved: 'primary',
+      Closed: 'success',
+    };
+    var STATUS_LABELS = {
+      Open: 'Open',
+      InProgress: 'In progress',
+      Resolved: 'Resolved',
+      Closed: 'Closed',
+    };
+    var PRIORITY_BADGES = {
+      Critical: 'danger',
+      High: 'warning',
+      Medium: 'info',
+      Low: 'secondary',
+    };
+    var CATEGORY_LABELS = {
+      Bug: 'Bug',
+      Blocker: 'Blocker',
+      ChangeRequest: 'Change req.',
+      Question: 'Question',
+      Risk: 'Risk',
+    };
+
+    // ---------------- helpers ----------------
+    function fmt(v, fb) { return v == null || v === '' ? (fb || '—') : ERP.escapeHtml(v); }
+    function num(v) { var n = Number(v); return isNaN(n) ? 0 : n; }
+    function fmtBytes(bytes) {
+      var n = Number(bytes) || 0;
+      if (n < 1024) return n + ' B';
+      if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+      return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    }
+    function fmtDate(iso) {
+      if (!iso) return '—';
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return ERP.escapeHtml(String(iso));
+      return d.toISOString().slice(0, 10);
+    }
+    function fmtDateTime(iso) {
+      if (!iso) return '—';
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return ERP.escapeHtml(String(iso));
+      return d.toISOString().slice(0, 16).replace('T', ' ');
+    }
+    function readAsBase64(file) {
+      return new Promise(function (resolve, reject) {
+        var r = new FileReader();
+        r.onload = function () {
+          var s = String(r.result || '');
+          var idx = s.indexOf(',');
+          resolve(idx >= 0 ? s.slice(idx + 1) : s);
+        };
+        r.onerror = reject;
+        r.readAsDataURL(file);
+      });
+    }
+    // ERP.api resolves to envelope.data already, but action verbs return
+    // the raw record. We wrap it here so callers can treat every response
+    // as `{ data: ... }` and stay consistent with the CashAdvance module.
+    function rpc(action, payload) {
+      return ERP.api(action, payload || {}).then(function (data) {
+        return { data: data };
+      });
+    }
+
+    function currentUserId() {
+      var u = ERP.session && ERP.session.getUser && ERP.session.getUser();
+      return u ? u.id : null;
+    }
+
+    // ---------------- reference data ----------------
+    function loadRefData() {
+      // Assignee dropdown is scoped per project (Phase 3h escalation
+      // ladder — EMPLOYEE can only assign to Supervisor+PM of THIS
+      // project, etc.) so we fetch it lazily via loadAssignees().
+      return rpc('project.list', {}).catch(function () { return { data: [] }; })
+        .then(function (res) {
+          STATE.projects = (res && res.data) || [];
+          STATE.users = [];                 // populated per-project on demand
+          STATE.usersByProject = {};        // cache
+        });
+    }
+
+    var LADDER_DISPLAY = {
+      Supervisor: 'Supervisor',
+      PM: 'Manager On-site',
+      OM: 'Lead Operation Manager',
+      Director: 'Head of Operations',
+    };
+    function _mapAssigneeRows(rows) {
+      return rows.map(function (u) {
+        var rung = u.ladderLevel ? (LADDER_DISPLAY[u.ladderLevel] || u.ladderLevel) : null;
+        var suffix = [u.roleCode, u.positionTitle, rung && ('rung: ' + rung)]
+          .filter(Boolean).join(' · ');
+        return {
+          id: u.userId,
+          employeeId: u.employeeId,
+          label: u.name + (suffix ? ' — ' + suffix : ''),
+          ladderLevel: u.ladderLevel || null,
+        };
+      }).filter(function (u) { return !!u.id; });
+    }
+
+    /**
+     * Fetch (and cache) the assignee directory for a project. Called
+     * whenever a modal that needs an assignee dropdown opens; makes
+     * the ladder-scoped filter honour the modal's project context.
+     */
+    function loadAssignees(projectId) {
+      if (!projectId) {
+        // Wide-scope roles (Admin/Director/Finance) still get the full
+        // directory when projectId is absent; narrow-scope roles get [].
+        return rpc('issue.assignableUsers', {})
+          .then(function (env) { return _mapAssigneeRows((env && env.data) || []); })
+          .catch(function () { return []; });
+      }
+      if (STATE.usersByProject[projectId]) {
+        return Promise.resolve(STATE.usersByProject[projectId]);
+      }
+      return rpc('issue.assignableUsers', { projectId: projectId })
+        .then(function (env) {
+          var mapped = _mapAssigneeRows((env && env.data) || []);
+          STATE.usersByProject[projectId] = mapped;
+          return mapped;
+        })
+        .catch(function () {
+          STATE.usersByProject[projectId] = [];
+          return [];
+        });
+    }
+
+    function _renderAssigneeOptions(selectEl, users, currentValue, includeUnassigned) {
+      var opts = includeUnassigned ? '<option value="">— unassigned —</option>' : '';
+      if (users.length === 0) {
+        opts += '<option value="" disabled>Tidak ada assignee untuk role Anda di project ini</option>';
+      } else {
+        opts += users.map(function (u) {
+          return '<option value="' + ERP.escapeHtml(u.id) + '">' + ERP.escapeHtml(u.label) + '</option>';
+        }).join('');
+      }
+      selectEl.innerHTML = opts;
+      if (currentValue) selectEl.value = currentValue;
+    }
+
+    function ensureMilestones(projectId) {
+      if (!projectId) return Promise.resolve([]);
+      if (STATE.milestonesByProject[projectId]) return Promise.resolve(STATE.milestonesByProject[projectId]);
+      return rpc('milestone.list', { projectId: projectId })
+        .then(function (env) {
+          var rows = (env && env.data) || [];
+          STATE.milestonesByProject[projectId] = rows;
+          return rows;
+        })
+        .catch(function () {
+          STATE.milestonesByProject[projectId] = [];
+          return [];
+        });
+    }
+
+    // ---------------- list rendering ----------------
+    function renderRows() {
+      var tbody = document.getElementById('erp-issue-rows');
+      if (!tbody) return;
+      var f = STATE.filters;
+      var rows = STATE.rows.filter(function (i) {
+        if (f.projectId && i.projectId !== f.projectId) return false;
+        if (f.status && i.status !== f.status) return false;
+        if (f.priority && i.priority !== f.priority) return false;
+        if (f.category && i.category !== f.category) return false;
+        if (f.mine) {
+          var me = currentUserId();
+          if (!(me && (i.reportedBy === me || i.assignedTo === me))) return false;
+        }
+        if (f.escalated && !i.escalated) return false;
+        return true;
+      });
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="10" class="text-center text-muted py-4">No issues match these filters.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map(function (i, idx) {
+        var badgeColor = STATUS_BADGES[i.status] || 'secondary';
+        var badgeLabel = STATUS_LABELS[i.status] || i.status;
+        var prioColor = PRIORITY_BADGES[i.priority] || 'secondary';
+        var slaClass = i.isBreachingSla ? 'text-danger fw-semibold' : 'text-muted';
+        var escBadge = i.escalated ? '<span class="badge bg-danger ms-1" title="Escalated">esc</span>' : '';
+        var age = i.ageDays == null ? '—' : (i.ageDays + 'd');
+        return '<tr class="cursor-pointer" data-id="' + ERP.escapeHtml(i.id) + '">'
+          + '<td class="text-muted small">' + (idx + 1) + '</td>'
+          + '<td><a href="#/issues/' + ERP.escapeHtml(i.id) + '" class="text-decoration-none fw-semibold">' + fmt(i.issueNumber) + '</a></td>'
+          + '<td>'
+          + '<div class="d-flex align-items-center gap-2">'
+          + '<span>' + fmt(i.title) + '</span>' + escBadge
+          + '</div>'
+          + '<div class="small text-muted">' + fmt(CATEGORY_LABELS[i.category] || i.category) + (i.milestoneName ? ' · ' + ERP.escapeHtml(i.milestoneName) : '') + '</div>'
+          + '</td>'
+          + '<td class="small">' + fmt(i.projectName || i.projectId) + '</td>'
+          + '<td><span class="badge bg-' + prioColor + '">' + fmt(i.priority) + '</span></td>'
+          + '<td><span class="badge bg-' + badgeColor + '">' + fmt(badgeLabel) + '</span></td>'
+          + '<td class="small">' + fmt(i.assignedToName, '<span class="text-muted fst-italic">unassigned</span>') + '</td>'
+          + '<td class="small">' + fmtDate(i.reportedAt) + '</td>'
+          + '<td class="small ' + slaClass + '">' + age + (i.slaDays ? ' <span class="text-muted">/ ' + i.slaDays + 'd</span>' : '') + '</td>'
+          + '<td class="text-end">'
+          + '<a href="#/issues/' + ERP.escapeHtml(i.id) + '" class="btn btn-sm btn-outline-primary">Open</a>'
+          + '</td>'
+          + '</tr>';
+      }).join('');
+      // Row click → detail (except when the click is on the link/button).
+      tbody.querySelectorAll('tr[data-id]').forEach(function (tr) {
+        tr.addEventListener('click', function (ev) {
+          if (ev.target.closest('a, button')) return;
+          location.hash = '#/issues/' + tr.getAttribute('data-id');
+        });
+      });
+    }
+
+    function loadRows() {
+      var tbody = document.getElementById('erp-issue-rows');
+      if (tbody) tbody.innerHTML = '<tr><td colspan="10" class="text-center text-muted py-4">Loading…</td></tr>';
+      return rpc('issue.list', {})
+        .then(function (env) {
+          STATE.rows = (env && env.data) || [];
+          renderRows();
+        })
+        .catch(function (err) {
+          if (tbody) tbody.innerHTML = '<tr><td colspan="10" class="text-center text-danger py-4">'
+            + ERP.escapeHtml((err && err.message) || 'Failed to load issues.')
+            + '</td></tr>';
+        });
+    }
+
+    // ---------------- filters ----------------
+    function bindListFilters() {
+      // Populate project options.
+      var proj = document.getElementById('erp-issue-filter-project');
+      if (proj) {
+        proj.innerHTML = '<option value="">All projects</option>' +
+          STATE.projects.map(function (p) {
+            return '<option value="' + ERP.escapeHtml(p.id) + '">' +
+              ERP.escapeHtml((p.projectNumber || '') + ' — ' + (p.name || p.id)) +
+              '</option>';
+          }).join('');
+      }
+      function bind(id, key, coerce) {
+        var el = document.getElementById(id);
+        if (!el) return;
+        var ev = el.type === 'checkbox' ? 'change' : 'change';
+        el.addEventListener(ev, function () {
+          STATE.filters[key] = coerce ? coerce(el) : el.value;
+          renderRows();
+        });
+      }
+      bind('erp-issue-filter-project', 'projectId');
+      bind('erp-issue-filter-status', 'status');
+      bind('erp-issue-filter-priority', 'priority');
+      bind('erp-issue-filter-category', 'category');
+      bind('erp-issue-filter-mine', 'mine', function (el) { return el.checked; });
+      bind('erp-issue-filter-escalated', 'escalated', function (el) { return el.checked; });
+      var clear = document.getElementById('erp-issue-filter-clear');
+      if (clear) clear.addEventListener('click', function () {
+        STATE.filters = { projectId: '', status: '', priority: '', category: '', mine: false, escalated: false };
+        ['erp-issue-filter-project', 'erp-issue-filter-status', 'erp-issue-filter-priority', 'erp-issue-filter-category'].forEach(function (id) {
+          var el = document.getElementById(id); if (el) el.value = '';
+        });
+        ['erp-issue-filter-mine', 'erp-issue-filter-escalated'].forEach(function (id) {
+          var el = document.getElementById(id); if (el) el.checked = false;
+        });
+        renderRows();
+      });
+    }
+
+    // ---------------- upsert modal ----------------
+    function openFormModal(record) {
+      var modal = STATE.formModal || new bootstrap.Modal(document.getElementById('erp-issue-upsert-modal'));
+      STATE.formModal = modal;
+      document.getElementById('erp-issue-upsert-title').textContent = record ? 'Edit issue' : 'New issue';
+      document.getElementById('erp-issue-form-id').value = record ? record.id : '';
+      // Populate project select.
+      var proj = document.getElementById('erp-issue-form-project');
+      proj.innerHTML = STATE.projects.map(function (p) {
+        return '<option value="' + ERP.escapeHtml(p.id) + '">' +
+          ERP.escapeHtml((p.projectNumber || '') + ' — ' + (p.name || p.id)) + '</option>';
+      }).join('');
+      proj.value = record ? record.projectId : (STATE.projects[0] && STATE.projects[0].id) || '';
+      // Assignee — scoped to the ladder rung above the caller for the
+      // CURRENT project. Refreshed whenever the project selector changes.
+      var ass = document.getElementById('erp-issue-form-assignee');
+      ass.innerHTML = '<option value="">Loading…</option>';
+      loadAssignees(proj.value).then(function (users) {
+        _renderAssigneeOptions(ass, users, record ? (record.assignedTo || '') : '', true);
+      });
+      // Fields.
+      document.getElementById('erp-issue-form-title').value = record ? (record.title || '') : '';
+      document.getElementById('erp-issue-form-description').value = record ? (record.description || '') : '';
+      document.getElementById('erp-issue-form-category').value = record ? (record.category || 'Bug') : 'Bug';
+      document.getElementById('erp-issue-form-priority').value = record ? (record.priority || 'Medium') : 'Medium';
+      document.getElementById('erp-issue-form-risk').value = record ? (record.riskLevel || 'Medium') : 'Medium';
+      document.getElementById('erp-issue-form-due').value = record ? (record.dueDate || '') : '';
+      document.getElementById('erp-issue-form-tags').value = record ? (record.tags || '') : '';
+      document.getElementById('erp-issue-form-notes').value = record ? (record.notes || '') : '';
+      // Milestone cascade.
+      var msSelect = document.getElementById('erp-issue-form-milestone');
+      msSelect.innerHTML = '<option value="">— none —</option>';
+      ensureMilestones(proj.value).then(function (ms) {
+        msSelect.innerHTML = '<option value="">— none —</option>' +
+          ms.map(function (m) {
+            return '<option value="' + ERP.escapeHtml(m.id) + '">' + ERP.escapeHtml(m.name || m.id) + '</option>';
+          }).join('');
+        msSelect.value = record ? (record.milestoneId || '') : '';
+      });
+      proj.onchange = function () {
+        msSelect.innerHTML = '<option value="">Loading…</option>';
+        ensureMilestones(proj.value).then(function (ms) {
+          msSelect.innerHTML = '<option value="">— none —</option>' +
+            ms.map(function (m) {
+              return '<option value="' + ERP.escapeHtml(m.id) + '">' + ERP.escapeHtml(m.name || m.id) + '</option>';
+            }).join('');
+        });
+        // Refresh assignee dropdown for the new project's ladder.
+        var assEl = document.getElementById('erp-issue-form-assignee');
+        assEl.innerHTML = '<option value="">Loading…</option>';
+        loadAssignees(proj.value).then(function (users) {
+          _renderAssigneeOptions(assEl, users, '', true);
+        });
+      };
+      document.getElementById('erp-issue-upsert-error').style.display = 'none';
+      modal.show();
+    }
+
+    function bindFormOnce() {
+      var btn = document.getElementById('erp-issue-upsert-save');
+      if (!btn || btn.dataset.bound === '1') return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', function () {
+        var payload = {
+          id: document.getElementById('erp-issue-form-id').value || undefined,
+          projectId: document.getElementById('erp-issue-form-project').value,
+          milestoneId: document.getElementById('erp-issue-form-milestone').value || '',
+          title: document.getElementById('erp-issue-form-title').value.trim(),
+          description: document.getElementById('erp-issue-form-description').value,
+          category: document.getElementById('erp-issue-form-category').value,
+          priority: document.getElementById('erp-issue-form-priority').value,
+          riskLevel: document.getElementById('erp-issue-form-risk').value,
+          dueDate: document.getElementById('erp-issue-form-due').value || '',
+          tags: document.getElementById('erp-issue-form-tags').value,
+          notes: document.getElementById('erp-issue-form-notes').value,
+          assignedTo: document.getElementById('erp-issue-form-assignee').value || '',
+        };
+        btn.disabled = true;
+        rpc('issue.upsert', payload)
+          .then(function (env) {
+            STATE.formModal.hide();
+            ERP.toast('Issue saved.', 'success');
+            return loadRows().then(function () {
+              if (env && env.data && env.data.id) location.hash = '#/issues/' + env.data.id;
+            });
+          })
+          .catch(function (err) {
+            var box = document.getElementById('erp-issue-upsert-error');
+            box.className = 'alert alert-danger';
+            box.style.display = 'block';
+            box.textContent = (err && err.message) || 'Failed to save issue.';
+          })
+          .then(function () { btn.disabled = false; });
+      });
+    }
+
+    // ---------------- action modals ----------------
+    function openAssign(record) {
+      var modal = STATE.assignModal || new bootstrap.Modal(document.getElementById('erp-issue-assign-modal'));
+      STATE.assignModal = modal;
+      document.getElementById('erp-issue-assign-id').value = record.id;
+      var sel = document.getElementById('erp-issue-assign-user');
+      sel.innerHTML = '<option value="">Loading…</option>';
+      loadAssignees(record.projectId).then(function (users) {
+        _renderAssigneeOptions(sel, users, record.assignedTo || '', false);
+      });
+      document.getElementById('erp-issue-assign-comment').value = '';
+      modal.show();
+    }
+    function openResolve(record) {
+      var modal = STATE.resolveModal || new bootstrap.Modal(document.getElementById('erp-issue-resolve-modal'));
+      STATE.resolveModal = modal;
+      document.getElementById('erp-issue-resolve-id').value = record.id;
+      document.getElementById('erp-issue-resolve-resolution').value = '';
+      document.getElementById('erp-issue-resolve-rootcause').value = '';
+      document.getElementById('erp-issue-resolve-lessons').value = '';
+      modal.show();
+    }
+    function openReopen(record) {
+      var modal = STATE.reopenModal || new bootstrap.Modal(document.getElementById('erp-issue-reopen-modal'));
+      STATE.reopenModal = modal;
+      document.getElementById('erp-issue-reopen-id').value = record.id;
+      document.getElementById('erp-issue-reopen-reason').value = '';
+      modal.show();
+    }
+    function openEscalate(record) {
+      var modal = STATE.escalateModal || new bootstrap.Modal(document.getElementById('erp-issue-escalate-modal'));
+      STATE.escalateModal = modal;
+      document.getElementById('erp-issue-escalate-id').value = record.id;
+      var sel = document.getElementById('erp-issue-escalate-user');
+      sel.innerHTML = '<option value="">Loading…</option>';
+      loadAssignees(record.projectId).then(function (users) {
+        _renderAssigneeOptions(sel, users, '', true);
+        // Rewrite the placeholder so "unassigned" reads more naturally in
+        // the escalation context.
+        var first = sel.options[0];
+        if (first && first.value === '') first.textContent = '— none —';
+      });
+      document.getElementById('erp-issue-escalate-reason').value = '';
+      modal.show();
+    }
+
+    function bindActionModalsOnce() {
+      function bind(btnId, actionFn) {
+        var btn = document.getElementById(btnId);
+        if (!btn || btn.dataset.bound === '1') return;
+        btn.dataset.bound = '1';
+        btn.addEventListener('click', function () {
+          btn.disabled = true;
+          Promise.resolve(actionFn())
+            .then(function () {
+              ERP.toast('Done.', 'success');
+              if (STATE.current) return refreshDetail(STATE.current.id);
+              return loadRows();
+            })
+            .catch(function (err) { ERP.toast((err && err.message) || 'Action failed.', 'danger'); })
+            .then(function () { btn.disabled = false; });
+        });
+      }
+      bind('erp-issue-assign-save', function () {
+        return rpc('issue.assign', {
+          id: document.getElementById('erp-issue-assign-id').value,
+          assignedTo: document.getElementById('erp-issue-assign-user').value,
+          comment: document.getElementById('erp-issue-assign-comment').value,
+        }).then(function () { STATE.assignModal.hide(); });
+      });
+      bind('erp-issue-resolve-save', function () {
+        return rpc('issue.resolve', {
+          id: document.getElementById('erp-issue-resolve-id').value,
+          resolution: document.getElementById('erp-issue-resolve-resolution').value,
+          rootCause: document.getElementById('erp-issue-resolve-rootcause').value,
+          lessonsLearned: document.getElementById('erp-issue-resolve-lessons').value,
+        }).then(function () { STATE.resolveModal.hide(); });
+      });
+      bind('erp-issue-reopen-save', function () {
+        return rpc('issue.reopen', {
+          id: document.getElementById('erp-issue-reopen-id').value,
+          reopenReason: document.getElementById('erp-issue-reopen-reason').value,
+        }).then(function () { STATE.reopenModal.hide(); });
+      });
+      bind('erp-issue-escalate-save', function () {
+        return rpc('issue.escalate', {
+          id: document.getElementById('erp-issue-escalate-id').value,
+          escalatedTo: document.getElementById('erp-issue-escalate-user').value,
+          escalationReason: document.getElementById('erp-issue-escalate-reason').value,
+        }).then(function () { STATE.escalateModal.hide(); });
+      });
+    }
+
+    // ---------------- detail view ----------------
+    function loadAndShowDetail(id) {
+      var content = document.getElementById('erp-issue-list-view');
+      if (content) content.hidden = true;
+      var host = document.getElementById('erp-issue-detail-view');
+      if (!host) return;
+      host.hidden = false;
+      host.innerHTML = document.getElementById('erp-tpl-issue-detail').innerHTML;
+      refreshDetail(id);
+      bindDetailAttach();
+    }
+
+    function refreshDetail(id) {
+      return rpc('issue.get', { id: id }).then(function (env) {
+        var rec = env && env.data;
+        if (!rec) throw new Error('Issue not found.');
+        STATE.current = rec;
+        renderDetail(rec);
+      }).catch(function (err) {
+        var host = document.getElementById('erp-issue-detail-view');
+        if (host) host.innerHTML = '<div class="alert alert-danger">' +
+          ERP.escapeHtml((err && err.message) || 'Failed to load issue.') + '</div>';
+      });
+    }
+
+    function renderDetail(rec) {
+      var badgeColor = STATUS_BADGES[rec.status] || 'secondary';
+      var badgeLabel = STATUS_LABELS[rec.status] || rec.status;
+      var prioColor = PRIORITY_BADGES[rec.priority] || 'secondary';
+      var $ = document.getElementById.bind(document);
+
+      $('erp-issue-detail-title').textContent = rec.issueNumber ? (rec.issueNumber + ' — ' + rec.title) : rec.title;
+      $('erp-issue-detail-subtitle').textContent = (rec.projectName || rec.projectId || '') +
+        (rec.milestoneName ? ' · milestone: ' + rec.milestoneName : '');
+
+      $('erp-issue-detail-status-badge').innerHTML = '<span class="badge bg-' + badgeColor + '">' + fmt(badgeLabel) + '</span>';
+      $('erp-issue-detail-status-note').textContent = rec.status === 'Resolved'
+        ? 'Awaiting reporter verification'
+        : (rec.status === 'Closed' ? 'Terminal — reopen to revisit' : '');
+
+      $('erp-issue-detail-priority').innerHTML = '<span class="badge bg-' + prioColor + '">' + fmt(rec.priority) + '</span>';
+      $('erp-issue-detail-risk').textContent = 'Business risk: ' + (rec.riskLevel || '—');
+
+      $('erp-issue-detail-assignee').textContent = rec.assignedToName || 'Unassigned';
+      $('erp-issue-detail-assigned-at').textContent = rec.assignedAt ? 'Since ' + fmtDate(rec.assignedAt) : '';
+
+      $('erp-issue-detail-age').textContent = rec.ageDays == null ? '—' : (rec.ageDays + 'd');
+      $('erp-issue-detail-sla').textContent = rec.slaDays
+        ? (rec.isBreachingSla ? 'Breached SLA (' + rec.slaDays + 'd cap)' : 'SLA: ' + rec.slaDays + 'd')
+        : '';
+      if (rec.isBreachingSla) $('erp-issue-detail-sla').classList.add('text-danger', 'fw-semibold');
+
+      // Escalation banner.
+      var esc = $('erp-issue-detail-escalated-banner');
+      if (esc) {
+        if (rec.escalated) {
+          esc.style.display = '';
+          $('erp-issue-detail-escalated-body').textContent =
+            (rec.escalationReason ? rec.escalationReason + ' ' : '') +
+            (rec.escalatedByName ? '(by ' + rec.escalatedByName + ')' : '') +
+            (rec.escalatedAt ? ' at ' + fmtDateTime(rec.escalatedAt) : '') +
+            (rec.escalatedToName ? ' → ' + rec.escalatedToName : '');
+        } else {
+          esc.style.display = 'none';
+        }
+      }
+
+      // Detail block.
+      $('erp-issue-detail-number').textContent = rec.issueNumber || rec.id;
+      $('erp-issue-detail-project').textContent = rec.projectName || rec.projectId || '—';
+      $('erp-issue-detail-milestone').textContent = rec.milestoneName || '—';
+      $('erp-issue-detail-category').textContent = CATEGORY_LABELS[rec.category] || rec.category || '—';
+      $('erp-issue-detail-description').textContent = rec.description || '—';
+      $('erp-issue-detail-reporter').textContent =
+        (rec.reportedByName || rec.reportedBy || '—') +
+        (rec.reportedAt ? ' · ' + fmtDateTime(rec.reportedAt) : '');
+      $('erp-issue-detail-due').textContent = rec.dueDate || '—';
+      $('erp-issue-detail-tags').textContent = rec.tags || '—';
+      $('erp-issue-detail-notes').textContent = rec.notes || '—';
+
+      // Resolution card (only visible from Resolved onwards).
+      var showResCard = rec.status === 'Resolved' || rec.status === 'Closed' || rec.reopenedAt;
+      $('erp-issue-detail-resolution-card').style.display = showResCard ? '' : 'none';
+      if (showResCard) {
+        $('erp-issue-detail-resolver').textContent =
+          (rec.resolvedByName || '—') + (rec.resolvedAt ? ' · ' + fmtDateTime(rec.resolvedAt) : '');
+        $('erp-issue-detail-resolution').textContent = rec.resolution || '—';
+        $('erp-issue-detail-rootcause').textContent = rec.rootCause || '—';
+        $('erp-issue-detail-lessons').textContent = rec.lessonsLearned || '—';
+        $('erp-issue-detail-closer').textContent =
+          rec.closedAt ? (rec.closedByName || '—') + ' · ' + fmtDateTime(rec.closedAt) : '—';
+        $('erp-issue-detail-reopen').textContent =
+          rec.reopenedAt ? (rec.reopenedByName || '—') + ' · ' + fmtDateTime(rec.reopenedAt) +
+            (rec.reopenReason ? ' — ' + rec.reopenReason : '') : '—';
+      }
+
+      // Attachments.
+      renderAttachments(rec.attachments || []);
+
+      // Action buttons — role/status gated on the client for UX, enforced on the server.
+      var actions = [];
+      var canEdit = (rec.status === 'Open' || rec.status === 'InProgress' || rec.status === 'Resolved');
+      if (canEdit) {
+        actions.push('<button class="btn btn-sm btn-outline-secondary" id="erp-issue-detail-edit-btn">Edit</button>');
+      }
+      if (rec.status === 'Open' || rec.status === 'InProgress' || rec.status === 'Resolved') {
+        actions.push('<button class="btn btn-sm btn-outline-primary" id="erp-issue-detail-assign-btn">' +
+          (rec.assignedTo ? 'Reassign' : 'Assign') + '</button>');
+      }
+      if (rec.status === 'Open' && rec.assignedTo) {
+        actions.push('<button class="btn btn-sm btn-primary" id="erp-issue-detail-start-btn">Start work</button>');
+      }
+      if (rec.status === 'Open' || rec.status === 'InProgress') {
+        actions.push('<button class="btn btn-sm btn-success" id="erp-issue-detail-resolve-btn">Mark resolved</button>');
+        actions.push('<button class="btn btn-sm btn-outline-danger" id="erp-issue-detail-escalate-btn">Escalate</button>');
+      }
+      if (rec.status === 'Resolved') {
+        actions.push('<button class="btn btn-sm btn-success" id="erp-issue-detail-close-btn">Close</button>');
+      }
+      if (rec.status === 'Resolved' || rec.status === 'Closed') {
+        actions.push('<button class="btn btn-sm btn-warning" id="erp-issue-detail-reopen-btn">Reopen</button>');
+      }
+      $('erp-issue-detail-actions').innerHTML = actions.join('');
+
+      bindDetailActionButtons(rec);
+    }
+
+    function bindDetailActionButtons(rec) {
+      function bind(id, fn) {
+        var el = document.getElementById(id);
+        if (!el) return;
+        el.addEventListener('click', function () { fn(rec); });
+      }
+      bind('erp-issue-detail-edit-btn', function () { openFormModal(rec); });
+      bind('erp-issue-detail-assign-btn', function () { openAssign(rec); });
+      bind('erp-issue-detail-start-btn', function () {
+        rpc('issue.start', { id: rec.id })
+          .then(function () { ERP.toast('Work started.', 'success'); return refreshDetail(rec.id); })
+          .catch(function (err) { ERP.toast((err && err.message) || 'Action failed.', 'danger'); });
+      });
+      bind('erp-issue-detail-resolve-btn', function () { openResolve(rec); });
+      bind('erp-issue-detail-close-btn', function () {
+        rpc('issue.close', { id: rec.id })
+          .then(function () { ERP.toast('Issue closed.', 'success'); return refreshDetail(rec.id); })
+          .catch(function (err) { ERP.toast((err && err.message) || 'Action failed.', 'danger'); });
+      });
+      bind('erp-issue-detail-reopen-btn', function () { openReopen(rec); });
+      bind('erp-issue-detail-escalate-btn', function () { openEscalate(rec); });
+    }
+
+    function renderAttachments(files) {
+      var host = document.getElementById('erp-issue-detail-attachments');
+      if (!host) return;
+      if (!files.length) {
+        host.innerHTML = '<div class="col-12 text-muted small">No attachments yet.</div>';
+        return;
+      }
+      host.innerHTML = files.map(function (f) {
+        var isImage = (f.mimeType || '').indexOf('image/') === 0;
+        var thumb = isImage && f.url
+          ? '<img src="' + ERP.escapeHtml(f.url) + '" class="img-fluid rounded mb-1" style="max-height:120px;object-fit:cover;">'
+          : '<div class="bg-light rounded p-3 text-center mb-1"><span class="material-icons text-muted">description</span></div>';
+        return '<div class="col-md-3">'
+          + '<div class="border rounded p-2 h-100">'
+          + thumb
+          + '<div class="small fw-semibold text-truncate" title="' + ERP.escapeHtml(f.filename) + '">' +
+              ERP.escapeHtml(f.filename) + '</div>'
+          + '<div class="small text-muted">' + ERP.escapeHtml(fmtBytes(f.sizeBytes)) + '</div>'
+          + '<div class="d-flex justify-content-between mt-1">'
+          + (f.url ? '<a href="' + ERP.escapeHtml(f.url) + '" target="_blank" class="small">Open</a>' : '<span></span>')
+          + '<button class="btn btn-link btn-sm text-danger p-0 erp-issue-attach-remove" data-id="' + ERP.escapeHtml(f.id) + '">Remove</button>'
+          + '</div>'
+          + '</div></div>';
+      }).join('');
+      host.querySelectorAll('.erp-issue-attach-remove').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var attachId = btn.getAttribute('data-id');
+          if (!confirm('Remove this attachment?')) return;
+          rpc('issue.removeAttachment', { id: attachId })
+            .then(function () { ERP.toast('Attachment removed.', 'success'); if (STATE.current) refreshDetail(STATE.current.id); })
+            .catch(function (err) { ERP.toast((err && err.message) || 'Failed to remove.', 'danger'); });
+        });
+      });
+    }
+
+    function bindDetailAttach() {
+      var input = document.getElementById('erp-issue-detail-attach-input');
+      if (!input || input.dataset.bound === '1') return;
+      input.dataset.bound = '1';
+      input.addEventListener('change', function () {
+        var file = input.files && input.files[0];
+        if (!file || !STATE.current) return;
+        readAsBase64(file).then(function (b64) {
+          return rpc('issue.attach', {
+            issueId: STATE.current.id,
+            filename: file.name,
+            mimeType: file.type || 'application/octet-stream',
+            dataBase64: b64,
+          });
+        }).then(function () {
+          ERP.toast('Attachment uploaded.', 'success');
+          input.value = '';
+          if (STATE.current) refreshDetail(STATE.current.id);
+        }).catch(function (err) {
+          ERP.toast((err && err.message) || 'Upload failed.', 'danger');
+        });
+      });
+    }
+
+    // ---------------- route ----------------
+    ERP.registerRoute('issues', function (content, route) {
+      content.innerHTML = document.getElementById('erp-tpl-issues').innerHTML
+        + '<div id="erp-issue-detail-view" hidden></div>';
+      STATE.formModal = null;
+      STATE.assignModal = null;
+      STATE.resolveModal = null;
+      STATE.reopenModal = null;
+      STATE.escalateModal = null;
+      STATE.current = null;
+
+      document.getElementById('erp-issue-new-btn').addEventListener('click', function () { openFormModal(null); });
+
+      loadRefData().then(function () {
+        bindListFilters();
+        bindFormOnce();
+        bindActionModalsOnce();
+
+        var params = route && route.params ? route.params : [];
+        if (params.length && params[0]) {
+          loadAndShowDetail(params[0]);
+        } else {
+          document.getElementById('erp-issue-list-view').hidden = false;
+          document.getElementById('erp-issue-detail-view').hidden = true;
+          loadRows();
+        }
+      });
+    });
+  })();
+</script>

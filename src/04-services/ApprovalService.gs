@@ -59,7 +59,7 @@ const ApprovalService = (function () {
     let idx = 0;
 
     if (amount >= (Config.APPROVAL.EXPENSE_PM_THRESHOLD || 0)) {
-      steps.push(_makeStep(idx++, 'PM', 'expense', 'approve.pm', expense.projectId || null));
+      steps.push(_pmOrOmStep(idx++, 'expense', expense.projectId || null));
     }
     // Finance is always in the chain.
     steps.push(_makeStep(idx++, 'FINANCE', 'expense', 'approve.finance', null));
@@ -99,6 +99,199 @@ const ApprovalService = (function () {
     return _autoSkipSelfApprovals(chain, requesterUserId);
   }
 
+  /**
+   * Budget-request chain (Phase 2e). Mirrors the Expense ladder because a
+   * budget-line increase effectively pre-approves that much future spend.
+   * Finance is always in the chain; PM sits in for anything over
+   * BUDGET_REQUEST_PM_THRESHOLD; Director joins over
+   * BUDGET_REQUEST_DIRECTOR_THRESHOLD.
+   *
+   * For Transfer, the amount is what's moving in/out of each line — same
+   * ladder applies because a Transfer to a headline-critical MA can still
+   * shift meaningful spend authority.
+   */
+  function buildBudgetRequestChain(request, requesterUserId) {
+    const amount = Number(request.amount) || 0;
+    const steps = [];
+    let idx = 0;
+
+    if (amount >= (Config.APPROVAL.BUDGET_REQUEST_PM_THRESHOLD || 0)) {
+      steps.push(_pmOrOmStep(idx++, 'budgetRequest', request.projectId || null));
+    }
+    steps.push(_makeStep(idx++, 'FINANCE', 'budgetRequest', 'approve.finance', null));
+    if (amount >= (Config.APPROVAL.BUDGET_REQUEST_DIRECTOR_THRESHOLD || 0)) {
+      steps.push(_makeStep(idx++, 'DIRECTOR', 'budgetRequest', 'approve.director', null));
+    }
+
+    const chain = {
+      version: VERSION,
+      kind: 'budgetRequest',
+      createdAt: DateUtil.nowIso(),
+      steps: steps,
+      currentIndex: 0,
+      terminal: false,
+      terminalReason: null,
+    };
+    return _autoSkipSelfApprovals(chain, requesterUserId);
+  }
+
+  /**
+   * Cash advance chain (Phase 2b). Same shape as Expense — Finance is always
+   * in the chain; PM and Director are added based on amount. Thresholds are
+   * intentionally lower than Expense (advances are money paid out BEFORE a
+   * receipt is on hand).
+   */
+  function buildCashAdvanceChain(advance, requesterUserId) {
+    // Phase 3j — Field Ops has its own ladder (Supervisor at rung 0).
+    if (advance && advance.type === CASH_ADVANCE_TYPE.FIELD_OPS) {
+      return buildFieldOpsCashAdvanceChain(advance, requesterUserId);
+    }
+    const amount = Number(advance.amount) || 0;
+    const steps = [];
+    let idx = 0;
+
+    if (amount >= (Config.APPROVAL.CASH_ADVANCE_PM_THRESHOLD || 0)) {
+      steps.push(_pmOrOmStep(idx++, 'cashAdvance', advance.projectId || null));
+    }
+    steps.push(_makeStep(idx++, 'FINANCE', 'cashAdvance', 'approve.finance', null));
+    if (amount >= (Config.APPROVAL.CASH_ADVANCE_DIRECTOR_THRESHOLD || 0)) {
+      steps.push(_makeStep(idx++, 'DIRECTOR', 'cashAdvance', 'approve.director', null));
+    }
+
+    const chain = {
+      version: VERSION,
+      kind: 'cashAdvance',
+      createdAt: DateUtil.nowIso(),
+      steps: steps,
+      currentIndex: 0,
+      terminal: false,
+      terminalReason: null,
+    };
+    return _autoSkipSelfApprovals(chain, requesterUserId);
+  }
+
+  /**
+   * Phase 3j — Field Ops cash advance chain.
+   *
+   *   Supervisor (always)
+   *     → PM      (amount ≥ FIELD_OPS_PM_THRESHOLD)
+   *     → OM      (amount ≥ FIELD_OPS_OM_THRESHOLD)
+   *     → Finance (always)
+   *     → HoO     (amount ≥ FIELD_OPS_DIRECTOR_THRESHOLD)
+   *
+   * The Supervisor step is project-aware when the request is linked to
+   * a project (`projectId` set) — any active SiteSupervisor assignment
+   * on that project can approve. Without a project (pure ticket-based
+   * field visit), it falls back to the requester's Department manager,
+   * or any user with system role code 'SUPERVISOR'.
+   *
+   * PM step reuses the co-PM disambiguation from Phase 3i — auto-
+   * substitutes to OM when the project has ≥ 2 active PMs.
+   */
+  function buildFieldOpsCashAdvanceChain(advance, requesterUserId) {
+    const amount = Number(advance.amount) || 0;
+    const projectId = advance.projectId || null;
+    // Resolve requester's employeeId — enables the SUPERVISOR step to
+    // walk the Department.managerId hierarchy when the request has no
+    // project (pure ticket-based visit).
+    let requesterEmployeeId = advance.requesterEmployeeId || null;
+    if (!requesterEmployeeId && advance.requesterId) {
+      try {
+        const u = UserRepository.findById(advance.requesterId);
+        if (u && u.employeeId) requesterEmployeeId = u.employeeId;
+      } catch (_e) { /* noop */ }
+    }
+    const steps = [];
+    let idx = 0;
+
+    steps.push(_supervisorStep(idx++, 'cashAdvance', projectId, requesterEmployeeId));
+
+    if (amount >= (Config.APPROVAL.FIELD_OPS_PM_THRESHOLD || 0)) {
+      steps.push(_pmOrOmStep(idx++, 'cashAdvance', projectId));
+    }
+    if (amount >= (Config.APPROVAL.FIELD_OPS_OM_THRESHOLD || 0)) {
+      steps.push(_makeStep(idx++, 'OM', 'cashAdvance', 'approve.om', projectId));
+    }
+    steps.push(_makeStep(idx++, 'FINANCE', 'cashAdvance', 'approve.finance', null));
+    if (amount >= (Config.APPROVAL.FIELD_OPS_DIRECTOR_THRESHOLD || 0)) {
+      steps.push(_makeStep(idx++, 'DIRECTOR', 'cashAdvance', 'approve.director', null));
+    }
+
+    const chain = {
+      version: VERSION,
+      kind: 'cashAdvance',
+      subKind: 'fieldOps',
+      createdAt: DateUtil.nowIso(),
+      steps: steps,
+      currentIndex: 0,
+      terminal: false,
+      terminalReason: null,
+    };
+    return _autoSkipSelfApprovals(chain, requesterUserId);
+  }
+
+  /**
+   * Phase 3k — Field Ops settlement chain (Supervisor → OM).
+   *
+   * Fires when an engineer clicks "Submit Settlement" on a Disbursed
+   * FieldOps CA. The two reviewers look at the evidence packet (nota +
+   * photos + actualAmount vs original RAB) before the Finance step.
+   *
+   * Uses `approve.settlementSupervisor` / `approve.settlementOm`
+   * permission suffixes so an OM approving an expense chain and an OM
+   * approving a settlement remain independently grantable.
+   */
+  function buildFieldOpsSettlementChain(advance, requesterUserId) {
+    const projectId = advance.projectId || null;
+    let requesterEmployeeId = advance.requesterEmployeeId || null;
+    if (!requesterEmployeeId && advance.requesterId) {
+      try {
+        const u = UserRepository.findById(advance.requesterId);
+        if (u && u.employeeId) requesterEmployeeId = u.employeeId;
+      } catch (_e) { /* noop */ }
+    }
+    const steps = [];
+    let idx = 0;
+    const sup = _makeStep(idx++, 'SUPERVISOR', 'cashAdvance', 'approve.settlementSupervisor', projectId);
+    sup.requesterEmployeeId = requesterEmployeeId || null;
+    steps.push(sup);
+    steps.push(_makeStep(idx++, 'OM', 'cashAdvance', 'approve.settlementOm', projectId));
+
+    const chain = {
+      version: VERSION,
+      kind: 'cashAdvanceSettlement',
+      subKind: 'fieldOps',
+      createdAt: DateUtil.nowIso(),
+      steps: steps,
+      currentIndex: 0,
+      terminal: false,
+      terminalReason: null,
+    };
+    return _autoSkipSelfApprovals(chain, requesterUserId);
+  }
+
+  /**
+   * Given a settlement chain, return the CA status that should be
+   * persisted. Terminal chain → PENDING_SETTLEMENT (Finance takes over).
+   */
+  function fieldOpsSettlementStatusFor(chain) {
+    if (!chain || chain.terminal) return CASH_ADVANCE_STATUS.PENDING_SETTLEMENT;
+    const step = chain.steps[chain.currentIndex];
+    if (!step) return CASH_ADVANCE_STATUS.PENDING_SETTLEMENT;
+    if (step.role === 'SUPERVISOR') return CASH_ADVANCE_STATUS.PENDING_SETTLEMENT_SUPERVISOR;
+    if (step.role === 'OM')         return CASH_ADVANCE_STATUS.PENDING_SETTLEMENT_OM;
+    return CASH_ADVANCE_STATUS.PENDING_SETTLEMENT;
+  }
+
+  function _supervisorStep(index, resource, projectId, requesterEmployeeId) {
+    const step = _makeStep(index, 'SUPERVISOR', resource, 'approve.supervisor', projectId);
+    // Carry requesterEmployeeId as a hint on the step so approver
+    // resolution can walk the employee → department hierarchy when
+    // the request has no project.
+    step.requesterEmployeeId = requesterEmployeeId || null;
+    return step;
+  }
+
   function _makeStep(index, role, resource, actionSuffix, projectId) {
     return {
       index: index,
@@ -112,6 +305,116 @@ const ApprovalService = (function () {
       actedAt: null,
       note: null,
     };
+  }
+
+  /**
+   * Phase 3i — Co-PM disambiguation.
+   *
+   * When building the PM step of an approval chain, check how many
+   * active `ProjectManager` assignments the project has:
+   *
+   *   1 or 0 active PM  → normal 'PM' step (any of them can approve;
+   *                        or blocks if none, which is a data hygiene
+   *                        issue admins should catch immediately).
+   *   ≥ 2 active PMs    → substitute an 'OM' step. Any active OM on the
+   *                        project can approve; fallback to system OM
+   *                        users if the project has no OM assigned.
+   *
+   * This resolves the "which co-PM approves?" ambiguity by moving the
+   * decision one rung up the ladder. Also fires automatically during
+   * the brief overlap window of a PM handover — a submission caught
+   * mid-transition is safely routed to OM.
+   */
+  function _pmOrOmStep(index, resource, projectId) {
+    if (projectId && _countActivePMs(projectId) >= 2) {
+      return _makeStep(index, 'OM', resource, 'approve.om', projectId);
+    }
+    return _makeStep(index, 'PM', resource, 'approve.pm', projectId);
+  }
+
+  function _countActivePMs(projectId) {
+    if (!projectId) return 0;
+    const rows = AssignmentRepository.findByProject(projectId);
+    let n = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const a = rows[i];
+      if (a.isDeleted) continue;
+      if (a.assignmentStatus !== ASSIGNMENT_STATUS.ACTIVE) continue;
+      if (a.role !== ASSIGNMENT_ROLE.PROJECT_MANAGER) continue;
+      n++;
+      if (n >= 2) return n; // short-circuit — caller only needs the >= 2 fact
+    }
+    return n;
+  }
+
+  /**
+   * Phase 3j — SUPERVISOR step approver resolution.
+   *
+   *   1. If step has a projectId and the user has an active
+   *      SiteSupervisor assignment on that project → allow.
+   *   2. Else if the step carries requesterEmployeeId and the user is
+   *      the managerId of the requester's Department → allow.
+   *   3. Else if the user has system role code 'SUPERVISOR' → allow
+   *      (fallback for orgs that don't populate Department.managerId).
+   */
+  function _userIsSupervisorFor(userId, step) {
+    if (!userId || !step) return false;
+    const user = UserRepository.findById(userId);
+    if (!user) return false;
+
+    // Project-scoped path.
+    if (step.projectId && user.employeeId) {
+      const active = AssignmentRepository.findByProject(step.projectId).filter(function (a) {
+        return a.assignmentStatus === ASSIGNMENT_STATUS.ACTIVE
+          && a.role === ASSIGNMENT_ROLE.SITE_SUPERVISOR
+          && a.employeeId === user.employeeId
+          && !a.isDeleted;
+      });
+      if (active.length > 0) return true;
+    }
+
+    // Employee-hierarchy path — Department.managerId of the requester.
+    if (step.requesterEmployeeId && user.employeeId) {
+      try {
+        const requester = EmployeeRepository.findById(step.requesterEmployeeId);
+        if (requester && requester.departmentId) {
+          const dept = DepartmentRepository.findById(requester.departmentId);
+          if (dept && dept.managerId === user.employeeId) return true;
+        }
+      } catch (_e) { /* fallthrough */ }
+    }
+
+    // Org-wide fallback — any active SUPERVISOR user (role code
+    // SITE_SUPERVISOR maps to the string 'SUPERVISOR' on the Roles
+    // sheet, see ROLE_CODES.SITE_SUPERVISOR).
+    const role = user.roleId ? RoleRepository.findById(user.roleId) : null;
+    return !!(role && role.code === ROLE_CODES.SITE_SUPERVISOR);
+  }
+
+  /**
+   * Check whether `userId` can act on an OM approval step for
+   * `projectId`. Two paths:
+   *   1. User has an active OM assignment on this project (dedicated
+   *      project OM), OR
+   *   2. User has system role code 'OM' (any OM in the org can pick
+   *      up an unassigned co-PM approval — matches user's decision
+   *      "fallback to system OM users").
+   */
+  function _userIsOmOfProject(userId, projectId) {
+    if (!userId || !projectId) return false;
+    const user = UserRepository.findById(userId);
+    if (!user) return false;
+    if (user.employeeId) {
+      const active = AssignmentRepository.findByProject(projectId).filter(function (a) {
+        return a.assignmentStatus === ASSIGNMENT_STATUS.ACTIVE
+          && a.role === ASSIGNMENT_ROLE.OPERATION_MANAGER
+          && a.employeeId === user.employeeId
+          && !a.isDeleted;
+      });
+      if (active.length > 0) return true;
+    }
+    const role = user.roleId ? RoleRepository.findById(user.roleId) : null;
+    return role && role.code === 'OM';
   }
 
   // -----------------------------------------------------------------
@@ -132,6 +435,7 @@ const ApprovalService = (function () {
     if (!step) return EXPENSE_STATUS.APPROVED; // empty chain = auto-approved
     switch (step.role) {
       case 'PM': return EXPENSE_STATUS.PENDING_PM;
+      case 'OM': return EXPENSE_STATUS.PENDING_OM;
       case 'FINANCE': return EXPENSE_STATUS.PENDING_FINANCE;
       case 'DIRECTOR': return EXPENSE_STATUS.PENDING_DIRECTOR;
       default: return EXPENSE_STATUS.SUBMITTED;
@@ -153,6 +457,53 @@ const ApprovalService = (function () {
     const step = currentStep(chain);
     if (!step) return BUDGET_STATUS.APPROVED;
     return BUDGET_STATUS.SUBMITTED;
+  }
+
+  /**
+   * Budget-request mapping — Draft/PendingPM/PendingFinance/PendingDirector/
+   * Approved/Rejected. The service is responsible for the follow-on
+   * Approved → Applied transition (which mutates BudgetDetails).
+   */
+  function budgetRequestStatusFor(chain) {
+    if (!chain) return null;
+    if (chain.terminal) {
+      return chain.terminalReason === 'approved'
+        ? BUDGET_REQUEST_STATUS.APPROVED
+        : BUDGET_REQUEST_STATUS.REJECTED;
+    }
+    const step = currentStep(chain);
+    if (!step) return BUDGET_REQUEST_STATUS.APPROVED;
+    switch (step.role) {
+      case 'PM': return BUDGET_REQUEST_STATUS.PENDING_PM;
+      case 'OM': return BUDGET_REQUEST_STATUS.PENDING_OM;
+      case 'FINANCE': return BUDGET_REQUEST_STATUS.PENDING_FINANCE;
+      case 'DIRECTOR': return BUDGET_REQUEST_STATUS.PENDING_DIRECTOR;
+      default: return BUDGET_REQUEST_STATUS.PENDING_FINANCE;
+    }
+  }
+
+  /**
+   * Cash advance mapping — mirrors statusFor() but uses CASH_ADVANCE_STATUS
+   * values so the caller can write the result directly into the header
+   * without needing to translate.
+   */
+  function cashAdvanceStatusFor(chain) {
+    if (!chain) return null;
+    if (chain.terminal) {
+      return chain.terminalReason === 'approved'
+        ? CASH_ADVANCE_STATUS.APPROVED
+        : CASH_ADVANCE_STATUS.REJECTED;
+    }
+    const step = currentStep(chain);
+    if (!step) return CASH_ADVANCE_STATUS.APPROVED;
+    switch (step.role) {
+      case 'SUPERVISOR': return CASH_ADVANCE_STATUS.PENDING_SUPERVISOR;
+      case 'PM': return CASH_ADVANCE_STATUS.PENDING_PM;
+      case 'OM': return CASH_ADVANCE_STATUS.PENDING_OM;
+      case 'FINANCE': return CASH_ADVANCE_STATUS.PENDING_FINANCE;
+      case 'DIRECTOR': return CASH_ADVANCE_STATUS.PENDING_DIRECTOR;
+      default: return CASH_ADVANCE_STATUS.PENDING_FINANCE;
+    }
   }
 
   function isComplete(chain) {
@@ -189,6 +540,22 @@ const ApprovalService = (function () {
     if (step.role === 'PM' && step.projectId) {
       if (PermissionService.can(ctx, step.permResource, step.permAction, 'own')
         && _userIsPmOfProject(ctx.userId, step.projectId)) {
+        return true;
+      }
+    }
+    // OM step (co-PM disambiguation). Any user with the OM permission at
+    // scope 'own' who is an active OM on this project, or a system OM
+    // user (fallback for unassigned OMs), can approve.
+    if (step.role === 'OM' && step.projectId) {
+      if (PermissionService.can(ctx, step.permResource, step.permAction, 'own')
+        && _userIsOmOfProject(ctx.userId, step.projectId)) {
+        return true;
+      }
+    }
+    // SUPERVISOR step (Phase 3j — Field Ops).
+    if (step.role === 'SUPERVISOR') {
+      if (PermissionService.can(ctx, step.permResource, step.permAction, 'own')
+        && _userIsSupervisorFor(ctx.userId, step)) {
         return true;
       }
     }
@@ -389,9 +756,15 @@ const ApprovalService = (function () {
   return {
     buildExpenseChain: buildExpenseChain,
     buildBudgetChain: buildBudgetChain,
+    buildCashAdvanceChain: buildCashAdvanceChain,
+    buildBudgetRequestChain: buildBudgetRequestChain,
+    buildFieldOpsSettlementChain: buildFieldOpsSettlementChain,
+    fieldOpsSettlementStatusFor: fieldOpsSettlementStatusFor,
     currentStep: currentStep,
     statusFor: statusFor,
     budgetStatusFor: budgetStatusFor,
+    cashAdvanceStatusFor: cashAdvanceStatusFor,
+    budgetRequestStatusFor: budgetRequestStatusFor,
     isComplete: isComplete,
     canActOnCurrent: canActOnCurrent,
     advanceOnApprove: advanceOnApprove,

@@ -247,6 +247,11 @@ const ExpenseService = (function () {
     PermissionService.require(ctx, 'expense', 'read', 'own');
     let rows = ExpenseRepository.findAll();
 
+    // Defense-in-depth: filter rows to the caller's effective scope
+    // BEFORE the optional payload filters. See ScopeService for the
+    // per-resource rule (expense uses requesterId + projectId).
+    rows = ScopeService.scopeRows(rows, ctx, 'expense');
+
     if (payload) {
       if (payload.projectId) {
         rows = rows.filter(function (e) { return e.projectId === payload.projectId; });
@@ -295,6 +300,13 @@ const ExpenseService = (function () {
           });
         }
       }
+
+      // Phase 2g — Advanced Filter builder. Applied AFTER the built-in
+      // simple filters (project / status / requester / date range) so
+      // the two compose with AND semantics.
+      if (payload.advancedFilter) {
+        rows = FilterEngine.apply(rows, payload.advancedFilter, 'expense');
+      }
     }
 
     // Sort: chain-active states first (in the order they walk the chain),
@@ -319,6 +331,7 @@ const ExpenseService = (function () {
     if (!payload || !payload.id) throw ValidationError('id is required.');
     const rec = ExpenseRepository.findById(payload.id);
     if (!rec) throw NotFoundError('Expense', payload.id);
+    ScopeService.requireRowVisible(rec, ctx, 'expense');
     return Response.ok(_expand(rec, { includeAttachments: true }));
   }
 

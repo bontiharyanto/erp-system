@@ -1,0 +1,331 @@
+<!--
+  Cash Advance module — list + detail (Phase 2b).
+
+  Actions available depend on both status and permissions:
+    Draft            → owner: edit, delete, submit
+    Pending*         → approver: approve, reject; owner: view
+    Approved         → finance: disburse; owner: view
+    Disbursed        → owner: attach receipts, submit settlement
+    PendingSettlement→ finance: finalize settlement; owner: view
+    Rejected         → owner: revise (reopens as Draft)
+    Settled          → view only
+
+  Settlement math shown at finalization: excess (return to cash box) or
+  short (auto-drafts a reimbursement Expense).
+-->
+<div id="erp-ca-list-view">
+  <div class="d-flex align-items-center justify-content-between mb-3">
+    <div>
+      <h4 class="mb-1">Cash advances</h4>
+      <p class="text-muted small mb-0">
+        Request money before spending. Draft &rarr; Manager On-site &rarr; Finance &rarr; Head of Operations (gated by amount) &rarr; Disbursed &rarr; Settled with receipts.
+      </p>
+    </div>
+    <div class="d-flex gap-2">
+      <a class="btn btn-outline-secondary" id="erp-ca-export-link" href="#/reports/CashAdvanceRegister" hidden>
+        <span class="material-icons align-middle me-1" style="font-size:18px;">insights</span>
+        Export register
+      </a>
+      <a class="btn btn-outline-primary" id="erp-ca-new-fieldops-btn" href="#/cash-advance-fieldops/new"
+         data-perm="cashAdvance:create:own">
+        <span class="material-icons align-middle me-1" style="font-size:18px;">construction</span>
+        Pengajuan Operasional
+      </a>
+      <button class="btn btn-primary" id="erp-ca-new-btn">
+        <span class="material-icons align-middle me-1" style="font-size:18px;">account_balance_wallet</span>
+        New cash advance
+      </button>
+    </div>
+  </div>
+
+  <div class="card mb-3">
+    <div class="card-body py-3">
+      <div class="row g-2">
+        <div class="col-md-3">
+          <label class="form-label small text-muted mb-1">Project</label>
+          <select class="form-select form-select-sm" id="erp-ca-filter-project">
+            <option value="">All projects</option>
+          </select>
+        </div>
+        <div class="col-md-2">
+          <label class="form-label small text-muted mb-1">Status</label>
+          <select class="form-select form-select-sm" id="erp-ca-filter-status">
+            <option value="">All statuses</option>
+            <option value="Draft">Draft</option>
+            <option value="PendingSupervisor">Pending Supervisor</option>
+            <option value="PendingPM">Pending Manager On-site</option>
+            <option value="PendingOM">Pending Lead Operation Manager</option>
+            <option value="PendingFinance">Pending Finance</option>
+            <option value="PendingDirector">Pending Head of Operations</option>
+            <option value="Approved">Approved</option>
+            <option value="Disbursed">Disbursed</option>
+            <option value="PendingSettlementSupervisor">Settlement — Supervisor Review</option>
+            <option value="PendingSettlementOM">Settlement — OM Review</option>
+            <option value="PendingSettlement">Pending Settlement (Finance)</option>
+            <option value="Settled">Settled</option>
+            <option value="Rejected">Rejected</option>
+          </select>
+        </div>
+        <div class="col-md-2 d-flex align-items-end">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="erp-ca-filter-mine" />
+            <label class="form-check-label small" for="erp-ca-filter-mine">Only mine</label>
+          </div>
+        </div>
+        <div class="col-md-2 d-flex align-items-end">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="erp-ca-filter-overdue" />
+            <label class="form-check-label small" for="erp-ca-filter-overdue">Overdue only</label>
+          </div>
+        </div>
+        <div class="col-md-1 d-flex align-items-end">
+          <button class="btn btn-outline-secondary btn-sm w-100" id="erp-ca-filter-clear">Clear</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Phase 2g — Advanced Filter builder mount point. -->
+  <div id="erp-ca-af-mount"></div>
+
+  <div class="card">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th style="width:60px;">No.</th>
+            <th style="width:140px;">Number</th>
+            <th>Project · MA</th>
+            <th>Purpose</th>
+            <th class="text-end" style="width:150px;">Amount</th>
+            <th style="width:120px;">Expected</th>
+            <th style="width:140px;">Status</th>
+            <th style="width:150px;">Requester</th>
+            <th style="width:70px;" class="text-end">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="erp-ca-tbody">
+          <tr><td colspan="9" class="text-center text-muted py-5">Loading&hellip;</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="card-footer bg-white text-muted small" id="erp-ca-footer">&mdash;</div>
+  </div>
+</div>
+
+<div id="erp-ca-detail-view" hidden></div>
+
+<!-- ============================================================
+     Create / edit modal — Draft-only.
+============================================================= -->
+<div class="modal fade" tabindex="-1" id="erp-ca-form-modal" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+    <form class="modal-content" id="erp-ca-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title" id="erp-ca-form-title">New cash advance</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" name="id" />
+        <div class="alert alert-danger d-none" id="erp-ca-form-alert" role="alert"></div>
+        <div class="alert alert-warning d-none" id="erp-ca-form-warnings" role="alert"></div>
+
+        <div class="row g-3">
+          <div class="col-md-7">
+            <label class="form-label">Project <span class="text-danger">*</span></label>
+            <select class="form-select" name="projectId" required id="erp-ca-form-project">
+              <option value="">Select project&hellip;</option>
+            </select>
+            <div class="invalid-feedback d-block" data-field-error="projectId"></div>
+          </div>
+          <div class="col-md-5">
+            <label class="form-label">MA (budget line) <span class="text-danger">*</span></label>
+            <select class="form-select" name="budgetDetailId" required id="erp-ca-form-ma" disabled>
+              <option value="">Pick a project first&hellip;</option>
+            </select>
+            <div class="form-text small">The advance amount is reserved against this MA until settled.</div>
+            <div class="invalid-feedback d-block" data-field-error="budgetDetailId"></div>
+          </div>
+
+          <div class="col-md-4">
+            <label class="form-label">Amount <span class="text-danger">*</span></label>
+            <div class="input-group">
+              <span class="input-group-text">IDR</span>
+              <input type="number" min="0" step="0.01" class="form-control" name="amount" required />
+            </div>
+            <div class="invalid-feedback d-block" data-field-error="amount"></div>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label">Expected settlement date <span class="text-danger">*</span></label>
+            <input type="date" class="form-control" name="expectedSettlementDate" required />
+            <div class="form-text small">You must return with receipts by this date.</div>
+            <div class="invalid-feedback d-block" data-field-error="expectedSettlementDate"></div>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label">Currency</label>
+            <input type="text" class="form-control" name="currency" value="IDR" maxlength="8" />
+          </div>
+
+          <div class="col-12">
+            <label class="form-label">Purpose <span class="text-danger">*</span></label>
+            <textarea class="form-control" name="purpose" rows="2" required maxlength="2000" placeholder="Business justification &mdash; travel, purchase, on-site materials, etc."></textarea>
+            <div class="invalid-feedback d-block" data-field-error="purpose"></div>
+          </div>
+
+          <div class="col-12">
+            <label class="form-label small text-muted">Notes</label>
+            <textarea class="form-control" name="notes" rows="2" maxlength="2000" placeholder="Extra context for reviewers&hellip;"></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <div class="me-auto text-muted small" id="erp-ca-form-meta"></div>
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="erp-ca-form-save">Save draft</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Reject prompt -->
+<div class="modal fade" tabindex="-1" id="erp-ca-reject-modal" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="erp-ca-reject-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title">Reject cash advance</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" name="id" />
+        <div class="alert alert-danger d-none" data-alert></div>
+        <label class="form-label">Reason for rejection <span class="text-danger">*</span></label>
+        <textarea class="form-control" name="reason" rows="3" required maxlength="1000" placeholder="Tell the requester what to fix."></textarea>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-danger">Reject &amp; return to author</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Disburse prompt -->
+<div class="modal fade" tabindex="-1" id="erp-ca-disburse-modal" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="erp-ca-disburse-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title">Disburse cash advance</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" name="id" />
+        <div class="alert alert-danger d-none" data-alert></div>
+        <p class="text-muted small mb-3">
+          Records that the money has been paid out to the requester and reserves
+          the amount against the MA line as an outstanding advance until settled.
+        </p>
+        <div class="row g-3">
+          <div class="col-md-6">
+            <label class="form-label">Payment method <span class="text-danger">*</span></label>
+            <select class="form-select" name="paymentMethod" required>
+              <option value="Transfer">Bank transfer</option>
+              <option value="Cash">Cash</option>
+              <option value="CorporateCard">Corporate card</option>
+            </select>
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">Payment reference</label>
+            <input type="text" class="form-control" name="paymentReference" maxlength="200" placeholder="Bank ref, cash voucher no., &hellip;" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-success">
+          <span class="material-icons align-middle me-1" style="font-size:16px;">payments</span>
+          Confirm disbursement
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Submit settlement (requester) -->
+<div class="modal fade" tabindex="-1" id="erp-ca-settle-modal" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+    <form class="modal-content" id="erp-ca-settle-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title">Submit settlement</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" name="cashAdvanceId" />
+        <div class="alert alert-danger d-none" data-alert></div>
+        <div class="alert alert-info small mb-3">
+          <strong>How settlement works.</strong> If your actual spend is <em>less</em>
+          than the advance, you'll be asked to return the excess. If it's <em>more</em>,
+          Finance will draft a reimbursement expense for the overage &mdash; you'll
+          submit that separately.
+        </div>
+        <div class="row g-3">
+          <div class="col-md-6">
+            <label class="form-label">Advance amount</label>
+            <input type="text" class="form-control" id="erp-ca-settle-advance" readonly />
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">Actual amount spent <span class="text-danger">*</span></label>
+            <div class="input-group">
+              <span class="input-group-text">IDR</span>
+              <input type="number" min="0" step="0.01" class="form-control" name="actualAmount" required />
+            </div>
+          </div>
+          <div class="col-12">
+            <div class="alert alert-secondary mb-0 py-2 small" id="erp-ca-settle-preview">
+              Enter an actual amount to see the settlement outcome.
+            </div>
+          </div>
+          <div class="col-12">
+            <label class="form-label small text-muted">Notes for Finance</label>
+            <textarea class="form-control" name="notes" rows="2" maxlength="2000" placeholder="Explain any variance, missing receipts, etc."></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-primary">
+          <span class="material-icons align-middle me-1" style="font-size:16px;">fact_check</span>
+          Submit settlement
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Finalize settlement (Finance) -->
+<div class="modal fade" tabindex="-1" id="erp-ca-finalize-modal" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <form class="modal-content" id="erp-ca-finalize-form" novalidate>
+      <div class="modal-header">
+        <h5 class="modal-title">Finalize settlement</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" name="id" />
+        <div class="alert alert-danger d-none" data-alert></div>
+        <div class="alert alert-info small mb-3" id="erp-ca-finalize-summary">&mdash;</div>
+        <p class="text-muted small mb-0">
+          Confirming this will release the outstanding-advance reservation on the MA
+          and apply realization equal to the actual spend (capped at the advance amount).
+          If the employee overspent, a reimbursement Expense will be drafted for the delta.
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-success">
+          <span class="material-icons align-middle me-1" style="font-size:16px;">verified</span>
+          Confirm settlement
+        </button>
+      </div>
+    </form>
+  </div>
+</div>

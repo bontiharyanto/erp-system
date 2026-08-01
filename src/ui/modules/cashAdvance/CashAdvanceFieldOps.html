@@ -1,0 +1,236 @@
+<!--
+  Field Ops Cash Advance form (Phase 3j).
+
+  Route:
+    #/cash-advance-fieldops/new       → create new draft
+    #/cash-advance-fieldops/<id>      → edit draft (owner + status=Draft only)
+
+  Sections mirror the "Form Pengajuan Dana Operasional Lapangan":
+    1. Informasi Pekerjaan & Site
+    2. Transportasi & Lokasi
+    3. Informasi Rekening Pencairan
+    4. Rincian Anggaran (RAB) — multi-row editor with auto-total
+
+  On submit, the form calls cashAdvance.upsertFieldOps (Draft) and
+  then optionally cashAdvance.submit to send it up the approval chain
+  (Supervisor → PM → OM → Finance → HoO by threshold).
+-->
+<div id="erp-fo-view">
+  <div class="d-flex align-items-center justify-content-between mb-3">
+    <div>
+      <h4 class="mb-1">Form Pengajuan Dana Operasional Lapangan</h4>
+      <p class="text-muted small mb-0">
+        Ajukan biaya kunjungan lapangan (site / BTS / customer) — <strong>wajib ticket-based</strong>
+        dan di-charge ke Budget Line (MA) project supaya masuk realisasi anggaran.
+        Alur persetujuan otomatis: Supervisor &rarr; Manager On-site (&ge; IDR 5 jt)
+        &rarr; Lead Operation Manager (&ge; IDR 20 jt) &rarr; Finance
+        &rarr; Head of Operations (&ge; IDR 50 jt).
+      </p>
+    </div>
+    <a class="btn btn-outline-secondary" href="#/cash-advances">
+      <span class="material-icons align-middle me-1" style="font-size:18px;">arrow_back</span>
+      Kembali
+    </a>
+  </div>
+
+  <form id="erp-fo-form" novalidate>
+    <!-- ─────────── Section 1 ─────────── -->
+    <div class="card mb-3">
+      <div class="card-header bg-light">
+        <strong>1. Informasi Pekerjaan &amp; Site</strong>
+      </div>
+      <div class="card-body">
+        <div class="row g-3">
+          <div class="col-md-4">
+            <label class="form-label small text-muted">Project <span class="text-danger">*</span></label>
+            <select class="form-select form-select-sm" name="projectId" required>
+              <option value="">Pilih Project...</option>
+            </select>
+            <div class="form-text small">
+              Supervisor &amp; Manager On-site diambil dari assignment aktif project tsb.
+            </div>
+          </div>
+          <div class="col-md-5">
+            <label class="form-label small text-muted">Budget Line / Cost Center (MA) <span class="text-danger">*</span></label>
+            <select class="form-select form-select-sm" name="budgetDetailId" required disabled>
+              <option value="">Pilih project dulu...</option>
+            </select>
+            <div class="form-text small" id="erp-fo-ma-hint">
+              Pengajuan akan di-charge ke MA ini &mdash; masuk ke realisasi anggaran project.
+            </div>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label small text-muted">Unit Pengaju <span class="text-danger">*</span></label>
+            <select class="form-select form-select-sm" name="unitPengajuId" required>
+              <option value="">Pilih Unit</option>
+            </select>
+          </div>
+
+          <div class="col-md-3">
+            <label class="form-label small text-muted">No Tiket / SR <span class="text-danger">*</span></label>
+            <input type="text" class="form-control form-control-sm" name="ticketRef" maxlength="100" required
+                   placeholder="Msl: INC-2026-01234">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label small text-muted">Justifikasi Pekerjaan <span class="text-danger">*</span></label>
+            <select class="form-select form-select-sm" name="justification" required>
+              <option value="">Pilih...</option>
+              <option value="Maintenance">Maintenance</option>
+              <option value="IncidentResponse">Incident Response</option>
+              <option value="PreventiveMaintenance">Preventive Maintenance</option>
+              <option value="NewInstallation">New Installation</option>
+              <option value="Investigation">Investigation</option>
+              <option value="SiteSurvey">Site Survey</option>
+              <option value="Other">Lainnya</option>
+            </select>
+          </div>
+          <div class="col-md-6">
+            <label class="form-label small text-muted">CID &amp; Nama Perusahaan <span class="text-danger">*</span></label>
+            <input type="text" class="form-control form-control-sm" name="clientCid" maxlength="200" required>
+          </div>
+
+          <div class="col-md-4">
+            <label class="form-label small text-muted">Area / Regional <span class="text-danger">*</span></label>
+            <input type="text" class="form-control form-control-sm" name="areaRegional" maxlength="100" required>
+          </div>
+          <div class="col-md-8">
+            <label class="form-label small text-muted">Tujuan (Site / BTS / Customer) <span class="text-danger">*</span></label>
+            <input type="text" class="form-control form-control-sm" name="destination" maxlength="300" required>
+          </div>
+
+          <div class="col-md-4">
+            <label class="form-label small text-muted">PIC Pekerjaan <span class="text-danger">*</span></label>
+            <input type="text" class="form-control form-control-sm" name="picName" maxlength="100" required>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label small text-muted">HP PIC</label>
+            <input type="text" class="form-control form-control-sm" name="picPhone" maxlength="30" placeholder="08xx-xxxx-xxxx">
+          </div>
+          <div class="col-md-4">
+            <label class="form-label small text-muted">Pickup Kunci BTS? <span class="text-danger">*</span></label>
+            <select class="form-select form-select-sm" name="btsKeyPickup" required>
+              <option value="false" selected>Tidak</option>
+              <option value="true">Ya</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ─────────── Section 2 ─────────── -->
+    <div class="card mb-3">
+      <div class="card-header bg-light">
+        <strong>2. Transportasi &amp; Lokasi</strong>
+      </div>
+      <div class="card-body">
+        <div class="row g-3">
+          <div class="col-md-3">
+            <label class="form-label small text-muted">Kebutuhan Kendaraan <span class="text-danger">*</span></label>
+            <select class="form-select form-select-sm" name="vehicleType" required>
+              <option value="">Pilih...</option>
+              <option value="MobilRentcar">Mobil Rentcar</option>
+              <option value="MobilKantor">Mobil Kantor</option>
+              <option value="Motor">Motor</option>
+              <option value="Ojek">Ojek Online</option>
+              <option value="Taksi">Taksi</option>
+              <option value="PublicTransport">Transportasi Umum</option>
+              <option value="Kapal">Kapal</option>
+              <option value="Pesawat">Pesawat</option>
+              <option value="Other">Lainnya</option>
+            </select>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label small text-muted">Jarak PP (KM)</label>
+            <input type="number" min="0" step="0.1" class="form-control form-control-sm" name="distanceKm">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label small text-muted">Durasi Gmap</label>
+            <input type="text" class="form-control form-control-sm" name="gmapDuration" placeholder="Msl: 2 Jam 30 Menit" maxlength="30">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label small text-muted">HP Driver / Rental</label>
+            <input type="text" class="form-control form-control-sm" name="driverPhone" maxlength="30" placeholder="08xx-xxxx-xxxx">
+          </div>
+          <div class="col-12">
+            <label class="form-label small text-muted">Screenshot Simulasi Gmap</label>
+            <input type="file" class="form-control form-control-sm" name="gmapScreenshot" accept="image/*,application/pdf">
+            <div class="form-text small" id="erp-fo-gmap-existing"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ─────────── Section 3 ─────────── -->
+    <div class="card mb-3">
+      <div class="card-header bg-light">
+        <strong>3. Informasi Rekening Pencairan</strong>
+      </div>
+      <div class="card-body">
+        <div class="row g-3">
+          <div class="col-md-4">
+            <label class="form-label small text-muted">Nama Pemilik Rekening <span class="text-danger">*</span></label>
+            <input type="text" class="form-control form-control-sm" name="bankAccountName" maxlength="100" required>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label small text-muted">Nama Bank <span class="text-danger">*</span></label>
+            <input type="text" class="form-control form-control-sm" name="bankName" maxlength="50" placeholder="Msl: BCA / Mandiri" required>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label small text-muted">Nomor Rekening <span class="text-danger">*</span></label>
+            <input type="text" class="form-control form-control-sm" name="bankAccountNumber" maxlength="50" required>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ─────────── Section 4 ─────────── -->
+    <div class="card mb-3">
+      <div class="card-header bg-light d-flex align-items-center justify-content-between">
+        <strong>4. Rincian Anggaran (RAB)</strong>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="erp-fo-rab-add">
+          <span class="material-icons align-middle" style="font-size:16px;">add</span>
+          Tambah Rincian
+        </button>
+      </div>
+      <div class="card-body p-0">
+        <table class="table table-sm align-middle mb-0" id="erp-fo-rab-table">
+          <thead class="table-light">
+            <tr>
+              <th style="width:28%;">Kategori</th>
+              <th>Detail Tambahan</th>
+              <th style="width:22%;" class="text-end">Nominal (Rp)</th>
+              <th style="width:6%;" class="text-center">Aksi</th>
+            </tr>
+          </thead>
+          <tbody id="erp-fo-rab-body">
+            <!-- RAB rows injected by CashAdvanceFieldOps.js -->
+          </tbody>
+          <tfoot>
+            <tr>
+              <td colspan="2" class="text-end fw-semibold">TOTAL PENGAJUAN (IDR)</td>
+              <td class="text-end fw-bold" id="erp-fo-total">0</td>
+              <td></td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      <div class="card-body">
+        <label class="form-label small text-muted">Lampiran Pendukung Awal (Memo / Proposal) <span class="text-danger">*</span></label>
+        <input type="file" class="form-control form-control-sm" name="supportingDoc" accept="image/*,application/pdf" required>
+        <div class="form-text small" id="erp-fo-supporting-existing"></div>
+      </div>
+    </div>
+
+    <div id="erp-fo-alert" class="alert d-none" role="alert"></div>
+
+    <div class="d-flex justify-content-end gap-2 mb-4">
+      <button type="button" class="btn btn-outline-secondary" id="erp-fo-save-draft">
+        Simpan Draft
+      </button>
+      <button type="submit" class="btn btn-primary btn-lg" id="erp-fo-submit">
+        <span class="material-icons align-middle me-1" style="font-size:18px;">send</span>
+        Kirim Pengajuan Operasional
+      </button>
+    </div>
+  </form>
+</div>

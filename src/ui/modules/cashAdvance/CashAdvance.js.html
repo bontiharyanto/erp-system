@@ -1,0 +1,798 @@
+<script>
+  /**
+   * Cash Advance module client controller (Phase 2b).
+   *
+   * Route surface (both handled by the 'cash-advances' route):
+   *   #/cash-advances         → list view
+   *   #/cash-advances/<id>    → detail view
+   *
+   * Reuses the same rpcWithMeta pattern as Expense so `meta.warnings`
+   * bubble up into inline banners.
+   */
+  (function () {
+    'use strict';
+    if (!window.ERP) return;
+
+    var STATE = {
+      rows: [],
+      projects: [],
+      budgets: [],            // all budget headers (project → budget cascade)
+      budgetDetailsByBudget: {}, // budgetId → detail[] (lazy-loaded)
+      maByProject: {},        // projectId → detail[] (memoised aggregate)
+      current: null,
+      filters: { projectId: '', status: '', mine: false, overdue: false },
+      advancedFilter: null,  // Phase 2g
+      afHandle: null,        // Phase 2g
+      formModal: null,
+      rejectModal: null,
+      disburseModal: null,
+      settleModal: null,
+      finalizeModal: null,
+    };
+
+    var STATUS_BADGES = {
+      Draft: 'secondary',
+      PendingSupervisor: 'info',
+      PendingPM: 'info',
+      PendingOM: 'info',
+      PendingFinance: 'info',
+      PendingDirector: 'info',
+      Approved: 'success',
+      Disbursed: 'warning',
+      PendingSettlementSupervisor: 'warning',
+      PendingSettlementOM: 'warning',
+      PendingSettlement: 'info',
+      Settled: 'primary',
+      Rejected: 'danger',
+    };
+
+    var STATUS_LABELS = {
+      Draft: 'Draft',
+      PendingSupervisor: 'Pending Supervisor',
+      PendingPM: 'Pending Manager On-site',
+      PendingOM: 'Pending Lead Operation Manager',
+      PendingFinance: 'Pending Finance',
+      PendingDirector: 'Pending Head of Operations',
+      Approved: 'Approved',
+      Disbursed: 'Disbursed',
+      PendingSettlementSupervisor: 'Settlement — Supervisor Review',
+      PendingSettlementOM: 'Settlement — OM Review',
+      PendingSettlement: 'Pending Settlement (Finance)',
+      Settled: 'Settled',
+      Rejected: 'Rejected',
+    };
+
+    var STEP_LABEL = { SUPERVISOR: 'Supervisor', PM: 'Manager On-site', FINANCE: 'Finance', DIRECTOR: 'Head of Operations', OM: 'Lead Operation Manager' };
+    var STEP_ICON = {
+      approved: { icon: 'check_circle', cls: 'text-success' },
+      rejected: { icon: 'cancel', cls: 'text-danger' },
+      skipped:  { icon: 'skip_next', cls: 'text-muted' },
+      pending:  { icon: 'schedule', cls: 'text-primary' },
+    };
+
+    var CURRENCY = 'IDR';
+
+    // ---- helpers ----
+    function fmt(v, fb) { return v == null || v === '' ? (fb || '—') : ERP.escapeHtml(v); }
+    function fmtCurrency(v) {
+      if (v == null || v === '') return '—';
+      var n = Number(v);
+      if (isNaN(n)) return ERP.escapeHtml(String(v));
+      return ERP.escapeHtml(CURRENCY + ' ' + n.toLocaleString());
+    }
+    function num(v) { var n = Number(v); return isNaN(n) ? 0 : n; }
+    function fmtBytes(bytes) {
+      var n = Number(bytes) || 0;
+      if (n < 1024) return n + ' B';
+      if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+      return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    }
+    function readAsBase64(file) {
+      return new Promise(function (resolve, reject) {
+        var r = new FileReader();
+        r.onload = function () {
+          var s = String(r.result || '');
+          var idx = s.indexOf(',');
+          resolve(idx >= 0 ? s.slice(idx + 1) : s);
+        };
+        r.onerror = reject;
+        r.readAsDataURL(file);
+      });
+    }
+    function todayIso() {
+      var d = new Date();
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+    function rpcWithMeta(action, payload) {
+      var token = ERP.session.get();
+      return new Promise(function (resolve, reject) {
+        google.script.run
+          .withSuccessHandler(function (env) {
+            if (!env || env.ok !== true) reject((env && env.error) || { message: 'Request failed.' });
+            else resolve(env);
+          })
+          .withFailureHandler(function (err) { reject({ message: (err && err.message) || String(err) }); })
+          .api(action, payload || {}, token);
+      });
+    }
+    function showWarnings(env, target) {
+      var el = document.getElementById(target);
+      if (!el) return;
+      var ws = env && env.meta && env.meta.warnings;
+      if (!ws || !ws.length) { el.classList.add('d-none'); el.innerHTML = ''; return; }
+      el.classList.remove('d-none');
+      el.innerHTML = '<div class="fw-semibold mb-2">Heads up:</div><ul class="mb-0 ps-3">' +
+        ws.map(function (w) { return '<li>' + ERP.escapeHtml(w.message || w.code || '') + '</li>'; }).join('') +
+        '</ul>';
+    }
+
+    function maSeq(code) {
+      if (!code) return Number.MAX_SAFE_INTEGER;
+      var m = /^MA-(\d+)$/i.exec(String(code).trim());
+      return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
+    }
+
+    // ---- reference data ----
+    function loadRefData() {
+      return Promise.all([
+        ERP.api('project.list', {}),
+        ERP.api('budget.list', {}),
+      ]).then(function (arr) {
+        STATE.projects = (arr[0] || []).slice().sort(function (a, b) {
+          return String(a.name || '').localeCompare(String(b.name || ''));
+        });
+        STATE.budgets = arr[1] || [];
+      });
+    }
+
+    /**
+     * Resolve every MA line for a project by fetching each of its budgets'
+     * details (`budget.get` returns { header, details[] }). Cache both the
+     * per-budget and the aggregate-by-project results.
+     */
+    function ensureBudgetDetails(projectId) {
+      if (!projectId) return Promise.resolve([]);
+      if (STATE.maByProject[projectId]) return Promise.resolve(STATE.maByProject[projectId]);
+      var projectBudgets = STATE.budgets.filter(function (b) { return b.projectId === projectId; });
+      var fetches = projectBudgets.map(function (b) {
+        if (STATE.budgetDetailsByBudget[b.id]) return Promise.resolve();
+        return ERP.api('budget.get', { id: b.id })
+          .then(function (data) { STATE.budgetDetailsByBudget[b.id] = (data && data.details) || []; })
+          .catch(function () { STATE.budgetDetailsByBudget[b.id] = []; });
+      });
+      return Promise.all(fetches).then(function () {
+        var out = [];
+        projectBudgets.forEach(function (b) {
+          (STATE.budgetDetailsByBudget[b.id] || []).forEach(function (d) {
+            out.push(Object.assign({}, d, {
+              _budgetStatus: b.status,
+              _fiscalYear: b.fiscalYear,
+            }));
+          });
+        });
+        out.sort(function (a, b) { return maSeq(a.maCode) - maSeq(b.maCode); });
+        STATE.maByProject[projectId] = out;
+        return out;
+      });
+    }
+
+    function fillProjectSelect(select, includeAll) {
+      select.innerHTML = (includeAll ? '<option value="">All projects</option>' : '<option value="">Select project…</option>') +
+        STATE.projects.map(function (p) {
+          return '<option value="' + ERP.escapeHtml(p.id) + '">' + ERP.escapeHtml(p.projectNumber + ' · ' + p.name) + '</option>';
+        }).join('');
+    }
+
+    function fillMaSelect(select, details) {
+      if (!details || !details.length) {
+        select.innerHTML = '<option value="">No MA lines on this project</option>';
+        select.disabled = true;
+        return;
+      }
+      select.innerHTML = '<option value="">Select MA…</option>' + details.map(function (d) {
+        var label = (d.maCode || '(no code)') + ' — ' + (d.categoryName || d.categoryCode || 'Uncategorised') +
+          ' · planned ' + fmtCurrency(d.plannedAmount) + ' · out ' + fmtCurrency(d.outstandingAdvanceAmount || 0);
+        return '<option value="' + ERP.escapeHtml(d.id) + '">' + ERP.escapeHtml(label) + '</option>';
+      }).join('');
+      select.disabled = false;
+    }
+
+    // ---- list ----
+    function loadRows() {
+      var f = STATE.filters;
+      var payload = {};
+      if (f.projectId) payload.projectId = f.projectId;
+      if (f.status) payload.status = f.status;
+      if (f.mine) payload.mine = true;
+      if (f.overdue) payload.overdue = true;
+      if (STATE.advancedFilter) payload.advancedFilter = STATE.advancedFilter;
+      var tbody = document.getElementById('erp-ca-tbody');
+      if (tbody) tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted py-5">Loading…</td></tr>';
+      return ERP.api('cashAdvance.list', payload).then(function (rows) {
+        STATE.rows = rows || [];
+        renderRows();
+      }).catch(function (err) {
+        if (tbody) tbody.innerHTML = '<tr><td colspan="9" class="text-center text-danger py-5">' + ERP.escapeHtml((err && err.message) || 'Failed to load.') + '</td></tr>';
+      });
+    }
+
+    function renderRows() {
+      var tbody = document.getElementById('erp-ca-tbody');
+      var footer = document.getElementById('erp-ca-footer');
+      if (!tbody) return;
+      if (!STATE.rows.length) {
+        tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted py-5">' +
+          '<div class="mb-2"><span class="material-icons" style="font-size:32px;color:#adb5bd;">account_balance_wallet</span></div>' +
+          'No cash advances found. Click <strong>New cash advance</strong> to create one.' +
+          '</td></tr>';
+        if (footer) footer.textContent = '0 rows';
+        return;
+      }
+      tbody.innerHTML = STATE.rows.map(function (r, idx) {
+        var badgeCls = STATUS_BADGES[r.status] || 'secondary';
+        var badge = '<span class="badge bg-' + badgeCls + '-subtle text-' + badgeCls + '-emphasis">' +
+          (STATUS_LABELS[r.status] || r.status) + '</span>';
+        if (r.isOverdue) badge += ' <span class="badge bg-danger-subtle text-danger-emphasis ms-1">Overdue</span>';
+        return '<tr>' +
+          '<td class="text-muted">' + (idx + 1) + '</td>' +
+          '<td><a href="#/cash-advances/' + ERP.escapeHtml(r.id) + '" class="text-decoration-none fw-semibold">' + fmt(r.advanceNumber) + '</a></td>' +
+          '<td>' + fmt(r.projectName) + '<div class="text-muted small">' + fmt(r.maCode) + ' · ' + fmt(r.categoryCode || r.categoryName) + '</div></td>' +
+          '<td>' + fmt(r.purpose) + '</td>' +
+          '<td class="text-end fw-semibold">' + fmtCurrency(r.amount) + '</td>' +
+          '<td>' + fmt(r.expectedSettlementDate) + '</td>' +
+          '<td>' + badge + '</td>' +
+          '<td>' + fmt(r.requesterName) + '</td>' +
+          '<td class="text-end"><a class="btn btn-sm btn-outline-secondary" href="#/cash-advances/' + ERP.escapeHtml(r.id) + '"><span class="material-icons" style="font-size:16px;">chevron_right</span></a></td>' +
+          '</tr>';
+      }).join('');
+      if (footer) footer.textContent = STATE.rows.length + ' row' + (STATE.rows.length === 1 ? '' : 's');
+    }
+
+    function bindListFilters() {
+      var proj = document.getElementById('erp-ca-filter-project');
+      var stat = document.getElementById('erp-ca-filter-status');
+      var mine = document.getElementById('erp-ca-filter-mine');
+      var over = document.getElementById('erp-ca-filter-overdue');
+      var clr = document.getElementById('erp-ca-filter-clear');
+      fillProjectSelect(proj, true);
+      proj.addEventListener('change', function () { STATE.filters.projectId = proj.value; loadRows(); });
+      stat.addEventListener('change', function () { STATE.filters.status = stat.value; loadRows(); });
+      mine.addEventListener('change', function () { STATE.filters.mine = mine.checked; loadRows(); });
+      over.addEventListener('change', function () { STATE.filters.overdue = over.checked; loadRows(); });
+      clr.addEventListener('click', function () {
+        proj.value = ''; stat.value = ''; mine.checked = false; over.checked = false;
+        STATE.filters = { projectId: '', status: '', mine: false, overdue: false };
+        loadRows();
+      });
+    }
+
+    // ---- form modal (create / edit) ----
+    function openFormModal(rec) {
+      var form = document.getElementById('erp-ca-form');
+      var title = document.getElementById('erp-ca-form-title');
+      form.reset();
+      form.querySelector('[name="id"]').value = '';
+      document.getElementById('erp-ca-form-alert').classList.add('d-none');
+      document.getElementById('erp-ca-form-warnings').classList.add('d-none');
+      var proj = document.getElementById('erp-ca-form-project');
+      fillProjectSelect(proj, false);
+      var ma = document.getElementById('erp-ca-form-ma');
+      ma.innerHTML = '<option value="">Pick a project first…</option>';
+      ma.disabled = true;
+      form.querySelector('[name="currency"]').value = 'IDR';
+
+      if (rec) {
+        title.textContent = 'Edit cash advance';
+        form.querySelector('[name="id"]').value = rec.id;
+        proj.value = rec.projectId || '';
+        ensureBudgetDetails(rec.projectId).then(function (details) {
+          fillMaSelect(ma, details);
+          ma.value = rec.budgetDetailId || '';
+        });
+        form.querySelector('[name="amount"]').value = num(rec.amount) || '';
+        form.querySelector('[name="expectedSettlementDate"]').value = (rec.expectedSettlementDate || '').substring(0, 10);
+        form.querySelector('[name="currency"]').value = rec.currency || 'IDR';
+        form.querySelector('[name="purpose"]').value = rec.purpose || '';
+        form.querySelector('[name="notes"]').value = rec.notes || '';
+      } else {
+        title.textContent = 'New cash advance';
+      }
+
+      if (!STATE.formModal) STATE.formModal = new bootstrap.Modal(document.getElementById('erp-ca-form-modal'));
+      STATE.formModal.show();
+    }
+
+    function bindFormOnce() {
+      var form = document.getElementById('erp-ca-form');
+      if (form._bound) return; form._bound = true;
+      var proj = document.getElementById('erp-ca-form-project');
+      var ma = document.getElementById('erp-ca-form-ma');
+      proj.addEventListener('change', function () {
+        ma.innerHTML = '<option value="">Loading MA lines…</option>';
+        ma.disabled = true;
+        ensureBudgetDetails(proj.value).then(function (details) { fillMaSelect(ma, details); });
+      });
+      form.addEventListener('submit', submitForm);
+    }
+
+    function submitForm(e) {
+      e.preventDefault();
+      var form = e.currentTarget;
+      var alertEl = document.getElementById('erp-ca-form-alert');
+      alertEl.classList.add('d-none');
+      var payload = {
+        id: form.id.value || undefined,
+        projectId: form.querySelector('[name="projectId"]').value,
+        budgetDetailId: form.querySelector('[name="budgetDetailId"]').value,
+        amount: Number(form.querySelector('[name="amount"]').value) || 0,
+        currency: form.querySelector('[name="currency"]').value || 'IDR',
+        expectedSettlementDate: form.querySelector('[name="expectedSettlementDate"]').value,
+        purpose: form.querySelector('[name="purpose"]').value,
+        notes: form.querySelector('[name="notes"]').value,
+      };
+      var btn = document.getElementById('erp-ca-form-save');
+      btn.disabled = true; btn.textContent = 'Saving…';
+      rpcWithMeta('cashAdvance.upsert', payload).then(function (env) {
+        showWarnings(env, 'erp-ca-form-warnings');
+        ERP.toast('Cash advance saved.', 'success');
+        STATE.formModal.hide();
+        loadRows();
+        if (env.data && env.data.id) window.location.hash = '#/cash-advances/' + env.data.id;
+      }).catch(function (err) {
+        alertEl.textContent = (err && err.message) || 'Save failed.';
+        alertEl.classList.remove('d-none');
+      }).finally(function () {
+        btn.disabled = false; btn.textContent = 'Save draft';
+      });
+    }
+
+    // ---- detail view ----
+    function loadAndShowDetail(id) {
+      ERP.api('cashAdvance.get', { id: id }).then(function (rec) {
+        renderDetail(rec);
+      }).catch(function (err) {
+        var host = document.getElementById('erp-ca-detail-view');
+        host.hidden = false;
+        document.getElementById('erp-ca-list-view').hidden = true;
+        host.innerHTML = '<div class="alert alert-danger">' + ERP.escapeHtml((err && err.message) || 'Failed to load.') + '</div>' +
+          '<a href="#/cash-advances" class="btn btn-outline-secondary btn-sm">← All cash advances</a>';
+      });
+    }
+
+    function renderDetail(rec) {
+      STATE.current = rec;
+      document.getElementById('erp-ca-list-view').hidden = true;
+      var host = document.getElementById('erp-ca-detail-view');
+      host.hidden = false;
+      host.innerHTML = document.getElementById('erp-tpl-cash-advance-detail').innerHTML;
+
+      document.getElementById('erp-ca-detail-title').textContent = 'Cash advance ' + (rec.advanceNumber || '');
+      document.getElementById('erp-ca-detail-subtitle').textContent = (rec.projectName || '—') +
+        (rec.maCode ? ' · ' + rec.maCode : '');
+      document.getElementById('erp-ca-detail-amount').textContent = CURRENCY + ' ' + num(rec.amount).toLocaleString();
+      document.getElementById('erp-ca-detail-payment').textContent =
+        rec.paymentMethod ? (rec.paymentMethod + (rec.paymentReference ? ' · ' + rec.paymentReference : '')) : 'Not disbursed yet';
+      document.getElementById('erp-ca-detail-ma').textContent =
+        (rec.maCode || '(no MA)') + (rec.categoryCode ? ' · ' + rec.categoryCode : '');
+      document.getElementById('erp-ca-detail-budget-status').textContent = 'Currency: ' + (rec.currency || CURRENCY);
+      document.getElementById('erp-ca-detail-expected').textContent = rec.expectedSettlementDate || '—';
+      var overdueEl = document.getElementById('erp-ca-detail-overdue');
+      if (rec.isOverdue) { overdueEl.innerHTML = '<span class="badge bg-danger-subtle text-danger-emphasis">Overdue — settle now</span>'; }
+      else if (rec.status === 'Settled') { overdueEl.textContent = 'Settled ' + (rec.settledAt || '').substring(0, 10); }
+      else { overdueEl.textContent = '—'; }
+
+      var badgeCls = STATUS_BADGES[rec.status] || 'secondary';
+      document.getElementById('erp-ca-detail-status-badge').innerHTML =
+        '<span class="badge bg-' + badgeCls + '-subtle text-' + badgeCls + '-emphasis fs-6">' +
+        (STATUS_LABELS[rec.status] || rec.status) + '</span>';
+      document.getElementById('erp-ca-detail-status-note').textContent =
+        rec.rejectReason ? ('Reason: ' + rec.rejectReason) : '';
+
+      document.getElementById('erp-ca-detail-number').textContent = rec.advanceNumber || '—';
+      document.getElementById('erp-ca-detail-project').textContent = (rec.projectNumber || '') + ' · ' + (rec.projectName || '');
+      document.getElementById('erp-ca-detail-category').textContent = (rec.categoryCode || '') + ' — ' + (rec.categoryName || '—');
+      document.getElementById('erp-ca-detail-purpose').textContent = rec.purpose || '—';
+      document.getElementById('erp-ca-detail-notes').textContent = rec.notes || '—';
+      document.getElementById('erp-ca-detail-requester').textContent = rec.requesterName || rec.requesterEmail || '—';
+      document.getElementById('erp-ca-detail-approver').textContent =
+        rec.approvedByName ? (rec.approvedByName + ' · ' + (rec.approvedAt || '')) : '—';
+      document.getElementById('erp-ca-detail-disbursement').textContent =
+        rec.disbursedByName ? (rec.disbursedByName + ' · ' + (rec.disbursedAt || '') +
+          (rec.paymentMethod ? ' · ' + rec.paymentMethod : '') +
+          (rec.paymentReference ? ' · ref ' + rec.paymentReference : '')) : '—';
+      var settleTxt = '—';
+      if (rec.settlementSubmittedAt || rec.settledAt) {
+        settleTxt = 'Actual: ' + fmtCurrency(rec.settlementActualAmount || 0);
+        if (num(rec.settlementExcessAmount) > 0) settleTxt += ' · Excess to return: ' + fmtCurrency(rec.settlementExcessAmount);
+        if (num(rec.settlementShortAmount) > 0) settleTxt += ' · Overspend: ' + fmtCurrency(rec.settlementShortAmount);
+        if (rec.excessRefundReference) settleTxt += ' · Refund ref: ' + rec.excessRefundReference +
+          (rec.excessRefundedAt ? ' (' + rec.excessRefundedAt.substring(0, 10) + ')' : '');
+        if (rec.settledByName) settleTxt += ' · Finalised by ' + rec.settledByName + ' on ' + (rec.settledAt || '').substring(0, 10);
+      } else if (rec.settlementDueDate && rec.status === 'Disbursed') {
+        var d = rec.settlementDaysToDue;
+        var dueTxt = d == null ? '' : (d < 0 ? (' — OVERDUE by ' + Math.abs(d) + ' day(s)') : (' — ' + d + ' day(s) remaining'));
+        settleTxt = 'Settlement due: ' + rec.settlementDueDate.substring(0, 10) + dueTxt;
+      }
+      document.getElementById('erp-ca-detail-settlement').textContent = settleTxt;
+      var linkedEl = document.getElementById('erp-ca-detail-linked');
+      if (rec.linkedExpense) {
+        linkedEl.innerHTML = '<a href="#/expenses/' + ERP.escapeHtml(rec.linkedExpense.id) + '">' +
+          ERP.escapeHtml(rec.linkedExpense.expenseNumber) + '</a> · ' +
+          fmtCurrency(rec.linkedExpense.amount) + ' · ' + ERP.escapeHtml(rec.linkedExpense.status);
+      } else {
+        linkedEl.textContent = '—';
+      }
+
+      renderChain(rec);
+      renderReceipts(rec);
+      renderActions(rec);
+      bindDetailReceiptInputOnce();
+    }
+
+    function renderChain(rec) {
+      var card = document.getElementById('erp-ca-detail-chain-card');
+      var chain = rec.chain;
+      if (!chain) { card.hidden = true; return; }
+      card.hidden = false;
+      document.getElementById('erp-ca-detail-chain-rule').textContent =
+        chain.steps.map(function (s) { return STEP_LABEL[s.role] || s.role; }).join(' → ');
+      var ol = document.getElementById('erp-ca-detail-chain-steps');
+      ol.innerHTML = chain.steps.map(function (s) {
+        var meta = STEP_ICON[s.status] || STEP_ICON.pending;
+        var isCurrent = !chain.terminal && s.index === chain.currentIndex;
+        var actor = s.actorName ? (s.actorName + (s.actorEmail ? ' · ' + s.actorEmail : '')) : '';
+        var note = s.note ? '<div class="small text-muted mt-1">' + ERP.escapeHtml(s.note) + '</div>' : '';
+        return '<li class="mb-2 d-flex align-items-start">' +
+          '<span class="material-icons me-2 ' + meta.cls + '" style="font-size:20px;">' + meta.icon + '</span>' +
+          '<div>' +
+          '<div class="fw-semibold' + (isCurrent ? ' text-primary' : '') + '">' + ERP.escapeHtml(STEP_LABEL[s.role] || s.role) +
+          (isCurrent ? ' <span class="badge bg-primary-subtle text-primary-emphasis ms-1">Current</span>' : '') +
+          '</div>' +
+          '<div class="text-muted small">' + s.status + (s.actedAt ? ' · ' + s.actedAt.substring(0, 16).replace('T', ' ') : '') +
+          (actor ? ' · ' + ERP.escapeHtml(actor) : '') + '</div>' +
+          note +
+          '</div></li>';
+      }).join('');
+    }
+
+    function renderReceipts(rec) {
+      var ul = document.getElementById('erp-ca-detail-receipts');
+      var empty = document.getElementById('erp-ca-detail-receipts-empty');
+      var wrap = document.getElementById('erp-ca-detail-add-receipt-wrap');
+      var canAttach = (rec.status === 'Disbursed' || rec.status === 'PendingSettlement');
+      if (wrap) wrap.hidden = !canAttach;
+      var files = rec.attachments || [];
+      if (!files.length) { ul.innerHTML = ''; empty.hidden = false; return; }
+      empty.hidden = true;
+      ul.innerHTML = files.map(function (f) {
+        return '<li class="d-flex align-items-center justify-content-between border-bottom py-2">' +
+          '<div><span class="material-icons align-middle me-2 text-muted" style="font-size:18px;">' +
+          (String(f.mimeType || '').indexOf('image/') === 0 ? 'image' : 'description') + '</span>' +
+          '<a href="' + ERP.escapeHtml(f.url || '#') + '" target="_blank" rel="noopener">' + ERP.escapeHtml(f.filename) + '</a>' +
+          ' <span class="text-muted small ms-2">' + fmtBytes(f.sizeBytes) + '</span></div>' +
+          (canAttach
+            ? '<button type="button" class="btn btn-sm btn-outline-danger" data-remove-attachment="' + ERP.escapeHtml(f.id) + '"><span class="material-icons" style="font-size:16px;">delete</span></button>'
+            : '') +
+          '</li>';
+      }).join('');
+      ul.querySelectorAll('[data-remove-attachment]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var id = btn.getAttribute('data-remove-attachment');
+          if (!confirm('Remove this receipt?')) return;
+          ERP.api('cashAdvance.removeAttachment', { id: id }).then(function () {
+            ERP.toast('Receipt removed.', 'success');
+            loadAndShowDetail(rec.id);
+          }).catch(function (err) { ERP.toast((err && err.message) || 'Remove failed.', 'danger'); });
+        });
+      });
+    }
+
+    function bindDetailReceiptInputOnce() {
+      var input = document.getElementById('erp-ca-detail-file-input');
+      if (!input || input._bound) return;
+      input._bound = true;
+      input.addEventListener('change', function () {
+        var files = Array.prototype.slice.call(input.files || []);
+        if (!files.length || !STATE.current) return;
+        Promise.all(files.map(function (f) {
+          return readAsBase64(f).then(function (b64) {
+            return ERP.api('cashAdvance.attachReceipt', {
+              cashAdvanceId: STATE.current.id,
+              filename: f.name,
+              mimeType: f.type,
+              dataBase64: b64,
+            });
+          });
+        })).then(function () {
+          ERP.toast('Receipt(s) uploaded.', 'success');
+          loadAndShowDetail(STATE.current.id);
+        }).catch(function (err) { ERP.toast((err && err.message) || 'Upload failed.', 'danger'); })
+          .finally(function () { input.value = ''; });
+      });
+    }
+
+    function renderActions(rec) {
+      var host = document.getElementById('erp-ca-detail-actions');
+      host.innerHTML = '';
+      var me = ERP.session.getUser();
+      var status = rec.status;
+      var isOwner = me && me.id === rec.requesterId;
+
+      function btn(cls, icon, text, cb) {
+        var b = document.createElement('button');
+        b.className = 'btn ' + cls;
+        b.innerHTML = '<span class="material-icons align-middle me-1" style="font-size:16px;">' + icon + '</span>' + text;
+        b.addEventListener('click', cb);
+        host.appendChild(b);
+      }
+
+      if (status === 'Draft' && isOwner) {
+        btn('btn-outline-secondary', 'edit', 'Edit', function () { openFormModal(rec); });
+        btn('btn-primary', 'send', 'Submit for approval', function () { doAction('cashAdvance.submit', { id: rec.id }, 'Submitted'); });
+        btn('btn-outline-danger', 'delete', 'Delete', function () {
+          if (confirm('Delete this draft advance?')) doAction('cashAdvance.delete', { id: rec.id }, 'Deleted', '#/cash-advances');
+        });
+      }
+      if ((status === 'PendingSupervisor' || status === 'PendingPM' || status === 'PendingOM' || status === 'PendingFinance' || status === 'PendingDirector')) {
+        btn('btn-success', 'check', 'Approve', function () { doAction('cashAdvance.approve', { id: rec.id }, 'Approved'); });
+        btn('btn-outline-danger', 'cancel', 'Reject', function () { openRejectModal(rec); });
+      }
+      if (status === 'Approved') {
+        btn('btn-success', 'payments', 'Disburse', function () { openDisburseModal(rec); });
+      }
+      if (status === 'Disbursed' && isOwner) {
+        btn('btn-primary', 'fact_check', 'Submit settlement', function () { openSettleModal(rec); });
+      }
+      // Phase 3k — Supervisor/OM review buttons for Field Ops settlement.
+      if (status === 'PendingSettlementSupervisor' || status === 'PendingSettlementOM') {
+        btn('btn-success', 'check', 'Approve settlement', function () {
+          doAction('cashAdvance.approveSettlement', { id: rec.id }, 'Settlement approved');
+        });
+        btn('btn-outline-danger', 'cancel', 'Reject settlement', function () {
+          var reason = prompt('Reason for rejection (dikirim ke employee):');
+          if (!reason || !reason.trim()) return;
+          doAction('cashAdvance.rejectSettlement', { id: rec.id, reason: reason.trim() }, 'Settlement rejected');
+        });
+      }
+      if (status === 'PendingSettlement') {
+        // Phase 3k — if excess > 0 and refund not yet recorded, offer
+        // "Record refund" first; otherwise show Finalize.
+        var excess = Number(rec.settlementExcessAmount) || 0;
+        if (excess > 0 && !rec.excessRefundReference) {
+          btn('btn-warning', 'account_balance', 'Record excess refund', function () {
+            var ref = prompt('Bank transfer reference / receipt id (bukti setor balik):');
+            if (!ref || !ref.trim()) return;
+            doAction('cashAdvance.recordExcessRefund', { id: rec.id, reference: ref.trim() }, 'Refund recorded');
+          });
+        } else {
+          btn('btn-success', 'verified', 'Finalize settlement', function () { openFinalizeModal(rec); });
+        }
+      }
+      if (status === 'Rejected' && isOwner) {
+        btn('btn-outline-primary', 'restart_alt', 'Revise & reopen', function () { doAction('cashAdvance.revise', { id: rec.id }, 'Reopened as draft'); });
+      }
+    }
+
+    function doAction(action, payload, toastLabel, redirect) {
+      rpcWithMeta(action, payload).then(function (env) {
+        ERP.toast(toastLabel + '.', 'success');
+        if (env && env.meta && env.meta.warnings && env.meta.warnings.length) {
+          env.meta.warnings.forEach(function (w) { ERP.toast(w.message, 'warning'); });
+        }
+        if (redirect) { window.location.hash = redirect; }
+        else if (STATE.current) { loadAndShowDetail(STATE.current.id); }
+        loadRows();
+      }).catch(function (err) { ERP.toast((err && err.message) || 'Action failed.', 'danger'); });
+    }
+
+    function openRejectModal(rec) {
+      var form = document.getElementById('erp-ca-reject-form');
+      form.reset(); form.id.value = rec.id;
+      form.querySelector('[data-alert]').classList.add('d-none');
+      if (!STATE.rejectModal) STATE.rejectModal = new bootstrap.Modal(document.getElementById('erp-ca-reject-modal'));
+      STATE.rejectModal.show();
+    }
+    function bindRejectFormOnce() {
+      var form = document.getElementById('erp-ca-reject-form');
+      if (!form || form._bound) return; form._bound = true;
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var id = form.id.value;
+        var reason = form.querySelector('[name="reason"]').value.trim();
+        if (!reason) { return; }
+        rpcWithMeta('cashAdvance.reject', { id: id, reason: reason }).then(function () {
+          STATE.rejectModal.hide();
+          ERP.toast('Rejected.', 'success');
+          if (STATE.current) loadAndShowDetail(STATE.current.id);
+          loadRows();
+        }).catch(function (err) {
+          var alert = form.querySelector('[data-alert]');
+          alert.textContent = (err && err.message) || 'Reject failed.';
+          alert.classList.remove('d-none');
+        });
+      });
+    }
+
+    function openDisburseModal(rec) {
+      var form = document.getElementById('erp-ca-disburse-form');
+      form.reset(); form.id.value = rec.id;
+      form.querySelector('[data-alert]').classList.add('d-none');
+      if (!STATE.disburseModal) STATE.disburseModal = new bootstrap.Modal(document.getElementById('erp-ca-disburse-modal'));
+      STATE.disburseModal.show();
+    }
+    function bindDisburseFormOnce() {
+      var form = document.getElementById('erp-ca-disburse-form');
+      if (!form || form._bound) return; form._bound = true;
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var id = form.id.value;
+        var payload = {
+          id: id,
+          paymentMethod: form.querySelector('[name="paymentMethod"]').value,
+          paymentReference: form.querySelector('[name="paymentReference"]').value,
+        };
+        rpcWithMeta('cashAdvance.disburse', payload).then(function () {
+          STATE.disburseModal.hide();
+          ERP.toast('Disbursed.', 'success');
+          if (STATE.current) loadAndShowDetail(STATE.current.id);
+          loadRows();
+        }).catch(function (err) {
+          var alert = form.querySelector('[data-alert]');
+          alert.textContent = (err && err.message) || 'Disbursement failed.';
+          alert.classList.remove('d-none');
+        });
+      });
+    }
+
+    function openSettleModal(rec) {
+      var form = document.getElementById('erp-ca-settle-form');
+      form.reset(); form.querySelector('[name="cashAdvanceId"]').value = rec.id;
+      form.querySelector('[data-alert]').classList.add('d-none');
+      document.getElementById('erp-ca-settle-advance').value = CURRENCY + ' ' + num(rec.amount).toLocaleString();
+      updateSettlePreview();
+      if (!STATE.settleModal) STATE.settleModal = new bootstrap.Modal(document.getElementById('erp-ca-settle-modal'));
+      STATE.settleModal.show();
+    }
+    function updateSettlePreview() {
+      var form = document.getElementById('erp-ca-settle-form');
+      var el = document.getElementById('erp-ca-settle-preview');
+      if (!form || !el || !STATE.current) return;
+      var actual = Number(form.querySelector('[name="actualAmount"]').value) || 0;
+      var advance = num(STATE.current.amount);
+      if (!actual) { el.className = 'alert alert-secondary mb-0 py-2 small'; el.textContent = 'Enter an actual amount to see the settlement outcome.'; return; }
+      if (actual < advance) {
+        el.className = 'alert alert-warning mb-0 py-2 small';
+        el.innerHTML = 'Actual is <strong>' + fmtCurrency(actual) + '</strong>. You must return the excess <strong>' + fmtCurrency(advance - actual) + '</strong> to the cash box.';
+      } else if (actual > advance) {
+        el.className = 'alert alert-info mb-0 py-2 small';
+        el.innerHTML = 'Actual is <strong>' + fmtCurrency(actual) + '</strong>. Finance will draft a reimbursement Expense for the <strong>' + fmtCurrency(actual - advance) + '</strong> overage.';
+      } else {
+        el.className = 'alert alert-success mb-0 py-2 small';
+        el.innerHTML = 'Exact match — clean settlement.';
+      }
+    }
+    function bindSettleFormOnce() {
+      var form = document.getElementById('erp-ca-settle-form');
+      if (!form || form._bound) return; form._bound = true;
+      form.querySelector('[name="actualAmount"]').addEventListener('input', updateSettlePreview);
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var payload = {
+          cashAdvanceId: form.querySelector('[name="cashAdvanceId"]').value,
+          actualAmount: Number(form.querySelector('[name="actualAmount"]').value) || 0,
+          notes: form.querySelector('[name="notes"]').value,
+        };
+        rpcWithMeta('cashAdvance.submitSettlement', payload).then(function (env) {
+          STATE.settleModal.hide();
+          ERP.toast('Settlement submitted.', 'success');
+          if (env && env.meta && env.meta.warnings) env.meta.warnings.forEach(function (w) { ERP.toast(w.message, 'warning'); });
+          if (STATE.current) loadAndShowDetail(STATE.current.id);
+          loadRows();
+        }).catch(function (err) {
+          var alert = form.querySelector('[data-alert]');
+          alert.textContent = (err && err.message) || 'Settlement failed.';
+          alert.classList.remove('d-none');
+        });
+      });
+    }
+
+    function openFinalizeModal(rec) {
+      var form = document.getElementById('erp-ca-finalize-form');
+      form.reset(); form.id.value = rec.id;
+      form.querySelector('[data-alert]').classList.add('d-none');
+      var advance = num(rec.amount);
+      var actual = num(rec.settlementActualAmount);
+      var excess = num(rec.settlementExcessAmount);
+      var shortAmt = num(rec.settlementShortAmount);
+      var html = '<strong>' + rec.advanceNumber + '</strong> — advance ' + fmtCurrency(advance) +
+        ', actual ' + fmtCurrency(actual) + '.';
+      if (excess > 0) html += ' Employee must return <strong>' + fmtCurrency(excess) + '</strong>.';
+      if (shortAmt > 0) html += ' A reimbursement expense for <strong>' + fmtCurrency(shortAmt) + '</strong> will be drafted.';
+      document.getElementById('erp-ca-finalize-summary').innerHTML = html;
+      if (!STATE.finalizeModal) STATE.finalizeModal = new bootstrap.Modal(document.getElementById('erp-ca-finalize-modal'));
+      STATE.finalizeModal.show();
+    }
+    function bindFinalizeFormOnce() {
+      var form = document.getElementById('erp-ca-finalize-form');
+      if (!form || form._bound) return; form._bound = true;
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var id = form.id.value;
+        rpcWithMeta('cashAdvance.finalizeSettlement', { id: id }).then(function (env) {
+          STATE.finalizeModal.hide();
+          ERP.toast('Settled.', 'success');
+          if (env && env.meta && env.meta.warnings) env.meta.warnings.forEach(function (w) { ERP.toast(w.message, 'info'); });
+          if (STATE.current) loadAndShowDetail(STATE.current.id);
+          loadRows();
+        }).catch(function (err) {
+          var alert = form.querySelector('[data-alert]');
+          alert.textContent = (err && err.message) || 'Finalize failed.';
+          alert.classList.remove('d-none');
+        });
+      });
+    }
+
+    // ---- routes ----
+    ERP.registerRoute('cash-advances', function (content, route) {
+      content.innerHTML = document.getElementById('erp-tpl-cash-advances').innerHTML;
+      STATE.formModal = null;
+      STATE.rejectModal = null;
+      STATE.disburseModal = null;
+      STATE.settleModal = null;
+      STATE.finalizeModal = null;
+      STATE.current = null;
+
+      document.getElementById('erp-ca-new-btn').addEventListener('click', function () { openFormModal(null); });
+
+      // Hide the General "New cash advance" button for Employees —
+      // field engineers should always use "Pengajuan Operasional"
+      // (Field Ops) so their requests get the Supervisor-first chain,
+      // ticket linkage, and RAB itemization. The Field Ops button
+      // stays visible via data-perm=cashAdvance:create:own (which
+      // Employee has). Route deep-link via #/cash-advances still
+      // opens the list (they can view their own CAs), but the modal
+      // is inaccessible without the button.
+      var me = ERP.session.getUser();
+      var newBtn = document.getElementById('erp-ca-new-btn');
+      if (me && newBtn && me.roleCode === 'EMPLOYEE') {
+        newBtn.style.display = 'none';
+      }
+
+      var caExport = document.getElementById('erp-ca-export-link');
+      if (caExport && ERP.can && ERP.can('report', 'read', 'own')) caExport.hidden = false;
+
+      // Phase 2g — mount Advanced Filter toolbar.
+      var afMount = document.getElementById('erp-ca-af-mount');
+      if (afMount && ERP.advancedFilter) {
+        afMount.innerHTML = '';
+        STATE.advancedFilter = null;
+        STATE.afHandle = ERP.advancedFilter.mount({
+          resource: 'cashAdvance',
+          container: afMount,
+          onChange: function (filter) {
+            STATE.advancedFilter = filter;
+            loadRows();
+          },
+        });
+      }
+
+      loadRefData().then(function () {
+        bindListFilters();
+        bindFormOnce();
+        bindRejectFormOnce();
+        bindDisburseFormOnce();
+        bindSettleFormOnce();
+        bindFinalizeFormOnce();
+
+        var params = route && route.params ? route.params : [];
+        if (params.length && params[0]) {
+          loadAndShowDetail(params[0]);
+        } else {
+          document.getElementById('erp-ca-list-view').hidden = false;
+          document.getElementById('erp-ca-detail-view').hidden = true;
+          loadRows();
+        }
+      });
+    });
+  })();
+</script>

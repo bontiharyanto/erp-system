@@ -53,6 +53,10 @@ const ClientService = (function () {
         return String(c.industry || '').toLowerCase() === String(payload.industry).toLowerCase();
       });
     }
+    // Phase 2g — Advanced Filter builder (AND with the simple filters).
+    if (payload && payload.advancedFilter) {
+      rows = FilterEngine.apply(rows, payload.advancedFilter, 'client');
+    }
     rows.sort(function (a, b) {
       return String(a.companyName || '').localeCompare(String(b.companyName || ''));
     });

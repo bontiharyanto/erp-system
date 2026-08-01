@@ -18,6 +18,9 @@ const UserPreferencesRepository = (function () {
     columns: [
       'id', 'userId', 'category',
       'inAppEnabled', 'emailEnabled',
+      // Phase 3g — per-category opt-in for Telegram + Google Chat
+      // side-channels. Missing (blank) cells are read as "false".
+      'telegramEnabled', 'chatEnabled',
     ],
   });
 
@@ -67,6 +70,8 @@ const UserPreferencesRepository = (function () {
       category: category,
       inAppEnabled: true,
       emailEnabled: false,
+      telegramEnabled: false,
+      chatEnabled: false,
     }, patch), ctx);
     invalidate(userId);
     return record;
@@ -81,10 +86,20 @@ const UserPreferencesRepository = (function () {
     if (!rows || !rows.length) return [];
     const out = [];
     rows.forEach(function (r) {
-      out.push(upsert(userId, r.category, {
+      const patch = {
         inAppEnabled: !!r.inAppEnabled,
         emailEnabled: !!r.emailEnabled,
-      }, ctx));
+      };
+      // Only overwrite the channel flags when the payload actually
+      // includes them — older clients that don't know about Telegram
+      // / Chat shouldn't accidentally zero them out.
+      if (Object.prototype.hasOwnProperty.call(r, 'telegramEnabled')) {
+        patch.telegramEnabled = !!r.telegramEnabled;
+      }
+      if (Object.prototype.hasOwnProperty.call(r, 'chatEnabled')) {
+        patch.chatEnabled = !!r.chatEnabled;
+      }
+      out.push(upsert(userId, r.category, patch, ctx));
     });
     invalidate(userId);
     return out;

@@ -7,6 +7,13 @@
     <div class="erp-app">
       <?!= include('layouts/Sidebar') ?>
       <?!= include('layouts/Navbar') ?>
+      <!--
+        Mobile-only backdrop for the sidebar. It only becomes visible
+        (via `.show` class) when the sidebar is toggled open on
+        viewports ≤767.98px — see `.erp-sidebar-backdrop.show` rule in
+        app.css. Tapping the backdrop closes the sidebar.
+      -->
+      <div class="erp-sidebar-backdrop" id="erp-sidebar-backdrop"></div>
       <main class="erp-content">
         <div class="container-fluid" id="erp-content-root">
           <div class="erp-empty-state">
@@ -28,6 +35,14 @@
     <?!= include('modules/assignment/AssignmentModal') ?>
 
     <!--
+      Advanced Filter builder (Phase 2g). The modal + offcanvas + chip
+      templates live in AdvancedFilter.html and are always mounted so
+      any list view can invoke them via `ERP.advancedFilter.mount()`
+      without cloning nested templates on every route change.
+    -->
+    <?!= include('modules/advancedFilter/AdvancedFilter') ?>
+
+    <!--
       Server-rendered partials stashed as hidden templates. app.js pulls them
       out and injects them into the DOM as routes are entered. This avoids
       embedding partials as JS-string literals (which would break on
@@ -47,18 +62,42 @@
     <template id="erp-tpl-budget-detail"><?!= include('modules/budget/BudgetDetail') ?></template>
     <template id="erp-tpl-expenses"><?!= include('modules/expense/Expense') ?></template>
     <template id="erp-tpl-expense-detail"><?!= include('modules/expense/ExpenseDetail') ?></template>
+    <template id="erp-tpl-cash-advances"><?!= include('modules/cashAdvance/CashAdvance') ?></template>
+    <template id="erp-tpl-cash-advance-detail"><?!= include('modules/cashAdvance/CashAdvanceDetail') ?></template>
+    <template id="erp-tpl-cash-advance-fieldops"><?!= include('modules/cashAdvance/CashAdvanceFieldOps') ?></template>
+    <template id="erp-tpl-issues"><?!= include('modules/issue/Issue') ?></template>
+    <template id="erp-tpl-issue-detail"><?!= include('modules/issue/IssueDetail') ?></template>
+    <template id="erp-tpl-petty-cash"><?!= include('modules/pettyCash/PettyCash') ?></template>
+    <template id="erp-tpl-petty-cash-fund"><?!= include('modules/pettyCash/PettyCashFundDetail') ?></template>
+    <template id="erp-tpl-budget-requests"><?!= include('modules/budgetRequest/BudgetRequest') ?></template>
+    <template id="erp-tpl-budget-request-detail"><?!= include('modules/budgetRequest/BudgetRequestDetail') ?></template>
+    <template id="erp-tpl-timesheets"><?!= include('modules/timesheet/Timesheet') ?></template>
+    <template id="erp-tpl-timesheet-detail"><?!= include('modules/timesheet/TimesheetDetail') ?></template>
+    <template id="erp-tpl-reports"><?!= include('modules/report/Report') ?></template>
+    <template id="erp-tpl-import"><?!= include('modules/import/Import') ?></template>
+    <template id="erp-tpl-calendar"><?!= include('modules/calendarSync/CalendarSync') ?></template>
     <template id="erp-tpl-approvals"><?!= include('modules/approval/Approval') ?></template>
     <template id="erp-tpl-dashboard"><?!= include('modules/dashboard/Dashboard') ?></template>
     <template id="erp-tpl-preferences"><?!= include('modules/preferences/Preferences') ?></template>
     <template id="erp-tpl-settings"><?!= include('modules/settings/Settings') ?></template>
 
     <?!= include('assets/app.js') ?>
+    <?!= include('modules/advancedFilter/AdvancedFilter.js') ?>
     <?!= include('modules/employee/Employee.js') ?>
     <?!= include('modules/client/Client.js') ?>
     <?!= include('modules/project/Project.js') ?>
     <?!= include('modules/assignment/Assignment.js') ?>
     <?!= include('modules/budget/Budget.js') ?>
     <?!= include('modules/expense/Expense.js') ?>
+    <?!= include('modules/cashAdvance/CashAdvance.js') ?>
+    <?!= include('modules/cashAdvance/CashAdvanceFieldOps.js') ?>
+    <?!= include('modules/issue/Issue.js') ?>
+    <?!= include('modules/pettyCash/PettyCash.js') ?>
+    <?!= include('modules/budgetRequest/BudgetRequest.js') ?>
+    <?!= include('modules/timesheet/Timesheet.js') ?>
+    <?!= include('modules/report/Report.js') ?>
+    <?!= include('modules/import/Import.js') ?>
+    <?!= include('modules/calendarSync/CalendarSync.js') ?>
     <?!= include('modules/approval/Approval.js') ?>
     <?!= include('modules/dashboard/Dashboard.js') ?>
     <?!= include('modules/notification/Notification.js') ?>

@@ -20,6 +20,8 @@
       clients: [],
       employees: [],
       filters: { query: '', clientId: '', status: '', priority: '', projectType: '' },
+      advancedFilter: null,  // Phase 2g
+      afHandle: null,        // Phase 2g
       formModal: null,
       formStep: 1,
       formMilestones: [],
@@ -175,6 +177,7 @@
         priority: STATE.filters.priority || undefined,
         projectType: STATE.filters.projectType || undefined,
       };
+      if (STATE.advancedFilter) payload.advancedFilter = STATE.advancedFilter;
       return ERP.api('project.list', payload)
         .then(function (rows) {
           STATE.rows = Array.isArray(rows) ? rows : [];
@@ -340,6 +343,10 @@
         form.currency.value = record.currency || 'IDR';
         form.description.value = record.description || '';
         form.notes.value = record.notes || '';
+        if (form.syncCalendar) {
+          form.syncCalendar.checked = record.syncCalendar !== false
+            && String(record.syncCalendar).toLowerCase() !== 'false';
+        }
         meta.textContent = record.projectNumber ? '#' + record.projectNumber : '';
       } else {
         title.textContent = 'New project';
@@ -347,6 +354,7 @@
         form.currency.value = 'IDR';
         form.priority.value = 'Medium';
         form.status.value = 'Draft';
+        if (form.syncCalendar) form.syncCalendar.checked = true;
         meta.textContent = 'Number auto-assigned on save';
       }
 
@@ -380,6 +388,7 @@
         currency: form.currency.value.trim() || 'IDR',
         description: form.description.value.trim(),
         notes: form.notes.value.trim(),
+        syncCalendar: form.syncCalendar ? !!form.syncCalendar.checked : true,
       };
 
       var id = form.id.value;
@@ -619,6 +628,14 @@
         openFormModal(project);
       });
 
+      // Phase 3i — Handover PM (Admin + OM only, gated by data-role-any).
+      var handoverBtn = document.getElementById('erp-prj-detail-handover');
+      if (handoverBtn) {
+        handoverBtn.addEventListener('click', function () {
+          openHandoverModal(project);
+        });
+      }
+
       // Preload team so the tab badge shows the real count on first render.
       loadTeamTab(project);
 
@@ -811,6 +828,105 @@
     }
 
     // ---------------------------------------------------------------
+    // Phase 3i — PM Handover modal
+    // ---------------------------------------------------------------
+
+    function openHandoverModal(project) {
+      var modalEl = document.getElementById('erp-prj-handover-modal');
+      var form = document.getElementById('erp-prj-handover-form');
+      if (!modalEl || !form) return;
+
+      form.reset();
+      document.getElementById('erp-prj-handover-project').textContent =
+        (project.projectCode || project.projectNumber || '—') +
+        ' · ' + (project.name || '');
+      document.getElementById('erp-prj-handover-from').value =
+        (project.managerName || '—') +
+        (project.managerEmployeeNumber ? ' (' + project.managerEmployeeNumber + ')' : '');
+      document.getElementById('erp-prj-handover-from-id').value = project.managerId || '';
+
+      var effEl = document.getElementById('erp-prj-handover-effective');
+      var today = new Date();
+      effEl.value = today.getFullYear() + '-' +
+        String(today.getMonth() + 1).padStart(2, '0') + '-' +
+        String(today.getDate()).padStart(2, '0');
+
+      // Populate incoming PM candidates — employees whose linked user
+      // account has roleCode='PM'. Exclude the current outgoing PM.
+      var toSel = document.getElementById('erp-prj-handover-to');
+      toSel.innerHTML = '<option value="">Loading candidates…</option>';
+      ERP.api('employee.listPmCandidates', { excludeEmployeeId: project.managerId || '' })
+        .then(function (rows) {
+          if (!Array.isArray(rows) || rows.length === 0) {
+            toSel.innerHTML = '<option value="">No available PM candidates found</option>';
+            return;
+          }
+          var opts = ['<option value="">— Select PM candidate —</option>'];
+          rows.forEach(function (e) {
+            var label = ((e.firstName || '') + ' ' + (e.lastName || '')).trim()
+              || e.email || e.id;
+            if (e.employeeNumber) label += ' · ' + e.employeeNumber;
+            opts.push('<option value="' + ERP.escapeHtml(e.id) + '">' + ERP.escapeHtml(label) + '</option>');
+          });
+          toSel.innerHTML = opts.join('');
+        })
+        .catch(function (err) {
+          toSel.innerHTML = '<option value="">' +
+            ERP.escapeHtml((err && err.message) || 'Failed to load candidates') + '</option>';
+        });
+
+      if (!STATE.handoverModal) {
+        STATE.handoverModal = new bootstrap.Modal(modalEl);
+        form.addEventListener('submit', function (e) {
+          e.preventDefault();
+          submitHandover(project);
+        });
+      }
+      STATE.handoverModal.show();
+    }
+
+    function submitHandover(project) {
+      var toId = document.getElementById('erp-prj-handover-to').value;
+      var fromId = document.getElementById('erp-prj-handover-from-id').value;
+      var effective = document.getElementById('erp-prj-handover-effective').value;
+      var reason = document.getElementById('erp-prj-handover-reason').value.trim();
+      var btn = document.getElementById('erp-prj-handover-submit');
+
+      if (!toId) {
+        ERP.toast('Please select the incoming PM.', 'warning');
+        return;
+      }
+
+      btn.disabled = true;
+      var origHtml = btn.innerHTML;
+      btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Processing…';
+
+      ERP.api('project.handover', {
+        projectId: project.id,
+        fromEmployeeId: fromId,
+        toEmployeeId: toId,
+        effectiveDate: effective,
+        reason: reason,
+      })
+        .then(function (result) {
+          STATE.handoverModal.hide();
+          ERP.toast('Handover complete — ' + (result.fromLabel || 'previous PM') +
+            ' → ' + (result.toLabel || 'new PM') + ' (' + result.effectiveDate + ')', 'success');
+          if (result.project) {
+            renderDetail(result.project);
+            loadTeamTab(result.project);
+          }
+        })
+        .catch(function (err) {
+          ERP.toast((err && err.message) || 'Handover failed.', 'danger');
+        })
+        .then(function () {
+          btn.disabled = false;
+          btn.innerHTML = origHtml;
+        });
+    }
+
+    // ---------------------------------------------------------------
     // Route registration
     // ---------------------------------------------------------------
 
@@ -832,6 +948,21 @@
       STATE.formModal = null;
       STATE.msModal = null;
       wireListOnce();
+
+      // Phase 2g — mount Advanced Filter toolbar.
+      var afMount = document.getElementById('erp-prj-af-mount');
+      if (afMount && ERP.advancedFilter) {
+        afMount.innerHTML = '';
+        STATE.advancedFilter = null;
+        STATE.afHandle = ERP.advancedFilter.mount({
+          resource: 'project',
+          container: afMount,
+          onChange: function (filter) {
+            STATE.advancedFilter = filter;
+            loadRows();
+          },
+        });
+      }
 
       var params = route && route.params ? route.params : [];
       if (params.length && params[0]) {

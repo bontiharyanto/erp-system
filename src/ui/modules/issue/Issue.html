@@ -1,0 +1,314 @@
+<!--
+  Project Issues module — list + action modals (Phase 2c).
+
+  Actions available depend on both status and permissions:
+    Open       → any authorised: edit, assign, start, escalate, delete (if unassigned)
+    InProgress → assignee/PM: resolve, reassign, escalate
+    Resolved   → reporter/PM: close, reopen
+    Closed     → reporter/PM: reopen
+
+  SLA badge is derived on the server (`isBreachingSla`) using
+  `Config.ISSUE.SLA_DAYS_BY_PRIORITY` — Critical 1d, High 3d, Medium 7d,
+  Low 14d from `reportedAt`.
+-->
+<div id="erp-issue-list-view">
+  <div class="d-flex align-items-center justify-content-between mb-3">
+    <div>
+      <h4 class="mb-1">Project issues</h4>
+      <p class="text-muted small mb-0">
+        Report bugs, blockers, risks, and change requests against a project.
+        Track through Open &rarr; InProgress &rarr; Resolved &rarr; Closed.
+      </p>
+    </div>
+    <button class="btn btn-primary" id="erp-issue-new-btn">
+      <span class="material-icons align-middle me-1" style="font-size:18px;">bug_report</span>
+      New issue
+    </button>
+  </div>
+
+  <div class="card mb-3">
+    <div class="card-body py-3">
+      <div class="row g-2">
+        <div class="col-md-3">
+          <label class="form-label small text-muted mb-1">Project</label>
+          <select class="form-select form-select-sm" id="erp-issue-filter-project">
+            <option value="">All projects</option>
+          </select>
+        </div>
+        <div class="col-md-2">
+          <label class="form-label small text-muted mb-1">Status</label>
+          <select class="form-select form-select-sm" id="erp-issue-filter-status">
+            <option value="">All statuses</option>
+            <option value="Open">Open</option>
+            <option value="InProgress">In progress</option>
+            <option value="Resolved">Resolved</option>
+            <option value="Closed">Closed</option>
+          </select>
+        </div>
+        <div class="col-md-2">
+          <label class="form-label small text-muted mb-1">Priority</label>
+          <select class="form-select form-select-sm" id="erp-issue-filter-priority">
+            <option value="">All priorities</option>
+            <option value="Critical">Critical</option>
+            <option value="High">High</option>
+            <option value="Medium">Medium</option>
+            <option value="Low">Low</option>
+          </select>
+        </div>
+        <div class="col-md-2">
+          <label class="form-label small text-muted mb-1">Category</label>
+          <select class="form-select form-select-sm" id="erp-issue-filter-category">
+            <option value="">All categories</option>
+            <option value="Bug">Bug</option>
+            <option value="Blocker">Blocker</option>
+            <option value="ChangeRequest">Change request</option>
+            <option value="Question">Question</option>
+            <option value="Risk">Risk</option>
+          </select>
+        </div>
+        <div class="col-md-1 d-flex align-items-end">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="erp-issue-filter-mine" />
+            <label class="form-check-label small" for="erp-issue-filter-mine">Mine</label>
+          </div>
+        </div>
+        <div class="col-md-1 d-flex align-items-end">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="erp-issue-filter-escalated" />
+            <label class="form-check-label small" for="erp-issue-filter-escalated">Escalated</label>
+          </div>
+        </div>
+        <div class="col-md-1 d-flex align-items-end">
+          <button class="btn btn-outline-secondary btn-sm w-100" id="erp-issue-filter-clear">Clear</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th style="width:60px;">No.</th>
+            <th style="width:140px;">Number</th>
+            <th>Title</th>
+            <th style="width:130px;">Project</th>
+            <th style="width:110px;">Priority</th>
+            <th style="width:110px;">Status</th>
+            <th style="width:150px;">Assignee</th>
+            <th style="width:110px;">Reported</th>
+            <th style="width:90px;">Age</th>
+            <th style="width:110px;" class="text-end">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="erp-issue-rows">
+          <tr><td colspan="10" class="text-center text-muted py-4">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- Upsert modal (create + edit) -->
+<div class="modal fade" id="erp-issue-upsert-modal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="erp-issue-upsert-title">New issue</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <form id="erp-issue-upsert-form">
+          <input type="hidden" id="erp-issue-form-id" />
+          <div class="row g-3">
+            <div class="col-md-6">
+              <label class="form-label small">Project <span class="text-danger">*</span></label>
+              <select class="form-select" id="erp-issue-form-project" required></select>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label small">Milestone (optional)</label>
+              <select class="form-select" id="erp-issue-form-milestone">
+                <option value="">— none —</option>
+              </select>
+              <small class="text-muted">Link the issue to a milestone to flag delivery risk.</small>
+            </div>
+            <div class="col-12">
+              <label class="form-label small">Title <span class="text-danger">*</span></label>
+              <input type="text" class="form-control" id="erp-issue-form-title" maxlength="200" required />
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small">Category <span class="text-danger">*</span></label>
+              <select class="form-select" id="erp-issue-form-category" required>
+                <option value="Bug">Bug</option>
+                <option value="Blocker">Blocker</option>
+                <option value="ChangeRequest">Change request</option>
+                <option value="Question">Question</option>
+                <option value="Risk">Risk</option>
+              </select>
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small">Priority <span class="text-danger">*</span></label>
+              <select class="form-select" id="erp-issue-form-priority" required>
+                <option value="Low">Low</option>
+                <option value="Medium" selected>Medium</option>
+                <option value="High">High</option>
+                <option value="Critical">Critical</option>
+              </select>
+            </div>
+            <div class="col-md-4">
+              <label class="form-label small">Risk level</label>
+              <select class="form-select" id="erp-issue-form-risk">
+                <option value="Low">Low</option>
+                <option value="Medium" selected>Medium</option>
+                <option value="High">High</option>
+              </select>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label small">Due date (optional)</label>
+              <input type="date" class="form-control" id="erp-issue-form-due" />
+            </div>
+            <div class="col-md-6">
+              <label class="form-label small">Assign to (optional)</label>
+              <select class="form-select" id="erp-issue-form-assignee">
+                <option value="">— unassigned —</option>
+              </select>
+            </div>
+            <div class="col-12">
+              <label class="form-label small">Description</label>
+              <textarea class="form-control" id="erp-issue-form-description" rows="4" maxlength="4000"
+                placeholder="Steps to reproduce, business impact, expected vs. actual, links to related tickets, etc."></textarea>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label small">Tags (comma-separated)</label>
+              <input type="text" class="form-control" id="erp-issue-form-tags" maxlength="500" />
+            </div>
+            <div class="col-md-6">
+              <label class="form-label small">Notes</label>
+              <input type="text" class="form-control" id="erp-issue-form-notes" maxlength="2000" />
+            </div>
+          </div>
+        </form>
+        <div class="mt-3" id="erp-issue-upsert-error" style="display:none;"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-primary" id="erp-issue-upsert-save">Save</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Assign modal -->
+<div class="modal fade" id="erp-issue-assign-modal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">Assign issue</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="erp-issue-assign-id" />
+        <div class="mb-3">
+          <label class="form-label small">Assign to <span class="text-danger">*</span></label>
+          <select class="form-select" id="erp-issue-assign-user"></select>
+        </div>
+        <div class="mb-3">
+          <label class="form-label small">Comment (optional)</label>
+          <textarea class="form-control" id="erp-issue-assign-comment" rows="2" maxlength="2000"></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-primary" id="erp-issue-assign-save">Assign</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Resolve modal -->
+<div class="modal fade" id="erp-issue-resolve-modal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">Mark as resolved</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="erp-issue-resolve-id" />
+        <div class="mb-3">
+          <label class="form-label small">Resolution notes <span class="text-danger">*</span></label>
+          <textarea class="form-control" id="erp-issue-resolve-resolution" rows="4" minlength="10" maxlength="2000" required
+            placeholder="What was changed / done to fix the issue? Include a git commit ref or PR link if applicable."></textarea>
+          <small class="text-muted">Reporter will verify and either close or reopen.</small>
+        </div>
+        <div class="mb-3">
+          <label class="form-label small">Root cause (optional)</label>
+          <textarea class="form-control" id="erp-issue-resolve-rootcause" rows="2" maxlength="2000"></textarea>
+        </div>
+        <div class="mb-3">
+          <label class="form-label small">Lessons learned (optional)</label>
+          <textarea class="form-control" id="erp-issue-resolve-lessons" rows="2" maxlength="2000"></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-success" id="erp-issue-resolve-save">Mark resolved</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Reopen modal -->
+<div class="modal fade" id="erp-issue-reopen-modal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">Reopen issue</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="erp-issue-reopen-id" />
+        <div class="mb-3">
+          <label class="form-label small">Reason <span class="text-danger">*</span></label>
+          <textarea class="form-control" id="erp-issue-reopen-reason" rows="3" minlength="5" maxlength="500" required></textarea>
+          <small class="text-muted">The escalation flag will be cleared so an SLA re-breach can re-fire.</small>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-warning" id="erp-issue-reopen-save">Reopen</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Escalate modal -->
+<div class="modal fade" id="erp-issue-escalate-modal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">Escalate issue</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="erp-issue-escalate-id" />
+        <div class="mb-3">
+          <label class="form-label small">Escalate to (optional)</label>
+          <select class="form-select" id="erp-issue-escalate-user">
+            <option value="">— none —</option>
+          </select>
+          <small class="text-muted">If left blank, the project PMs get notified.</small>
+        </div>
+        <div class="mb-3">
+          <label class="form-label small">Reason <span class="text-danger">*</span></label>
+          <textarea class="form-control" id="erp-issue-escalate-reason" rows="3" minlength="5" maxlength="500" required></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-danger" id="erp-issue-escalate-save">Escalate</button>
+      </div>
+    </div>
+  </div>
+</div>

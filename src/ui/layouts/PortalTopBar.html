@@ -1,0 +1,92 @@
+<!--
+  PortalTopBar — Phase 3c-α.
+
+  Minimal portal navigation. Left: brand + tenant name. Right: nav
+  links (Dashboard, Projects, Documents) + user menu (Profile, Change
+  password, Sign out) + theme toggle.
+-->
+<header class="erp-portal-topbar">
+  <div class="container d-flex align-items-center gap-3">
+    <a class="erp-portal-brand text-decoration-none" href="#/dashboard">
+      <span class="material-icons align-middle">business_center</span>
+      <span class="fw-semibold ms-2" data-erp-brand><?= appName ?></span>
+      <span class="badge bg-primary-subtle text-primary-emphasis ms-2 small">Portal</span>
+    </a>
+
+    <nav class="d-none d-md-flex align-items-center gap-1 flex-grow-1" id="erp-portal-nav">
+      <a class="nav-link px-3" href="#/dashboard" data-route="dashboard">
+        <span class="material-icons align-middle me-1" style="font-size:18px;">dashboard</span>
+        Dashboard
+      </a>
+      <a class="nav-link px-3" href="#/projects" data-route="projects">
+        <span class="material-icons align-middle me-1" style="font-size:18px;">folder_open</span>
+        Projects
+      </a>
+      <a class="nav-link px-3" href="#/documents" data-route="documents">
+        <span class="material-icons align-middle me-1" style="font-size:18px;">description</span>
+        Documents
+      </a>
+    </nav>
+
+    <div class="d-md-none flex-grow-1"></div>
+
+    <!--
+      Reuse Phase 2j theme toggle so the portal picks up light/dark/auto
+      automatically. The theme boot script in Head.html already applied
+      the effective theme before we got here.
+    -->
+    <button
+      type="button"
+      class="erp-theme-toggle me-2"
+      id="erp-portal-theme-toggle"
+      aria-label="Theme"
+      title="Theme"
+    >
+      <span class="material-icons">light_mode</span>
+    </button>
+
+    <div class="dropdown" id="erp-portal-user-menu" hidden>
+      <button
+        class="btn btn-link dropdown-toggle d-flex align-items-center gap-2 p-0"
+        data-bs-toggle="dropdown"
+        aria-expanded="false"
+      >
+        <span class="material-icons">account_circle</span>
+        <span class="d-none d-sm-flex flex-column text-start">
+          <span class="small fw-semibold" id="erp-portal-user-name">…</span>
+          <span class="small text-muted" id="erp-portal-user-client">…</span>
+        </span>
+      </button>
+      <ul class="dropdown-menu dropdown-menu-end">
+        <li>
+          <a class="dropdown-item" href="#/profile">
+            <span class="material-icons align-middle me-2">person</span>Profile
+          </a>
+        </li>
+        <li>
+          <a class="dropdown-item" href="#/change-password">
+            <span class="material-icons align-middle me-2">lock</span>Change password
+          </a>
+        </li>
+        <li><hr class="dropdown-divider" /></li>
+        <li>
+          <a class="dropdown-item text-danger" href="#" id="erp-portal-logout-btn">
+            <span class="material-icons align-middle me-2">logout</span>Sign out
+          </a>
+        </li>
+      </ul>
+    </div>
+  </div>
+
+  <!--
+    Mobile nav — collapses into a horizontal scroll strip under the top
+    bar on small screens. Same links as desktop.
+  -->
+  <nav class="erp-portal-mobile-nav d-md-none">
+    <div class="container d-flex align-items-center gap-1 py-2 overflow-auto">
+      <a class="nav-link px-3" href="#/dashboard" data-route="dashboard">Dashboard</a>
+      <a class="nav-link px-3" href="#/projects" data-route="projects">Projects</a>
+      <a class="nav-link px-3" href="#/documents" data-route="documents">Documents</a>
+    </div>
+  </nav>
+</header>

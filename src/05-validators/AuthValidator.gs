@@ -51,10 +51,23 @@ const AuthValidator = (function () {
     }
   }
 
+  function validateSetTheme(payload) {
+    ValidatorUtil.assert(
+      {
+        theme: [
+          R.required('Theme is required.'),
+          R.enum(['light', 'dark', 'auto'], 'Theme must be one of light, dark, auto.'),
+        ],
+      },
+      payload
+    );
+  }
+
   return {
     validateLogin: validateLogin,
     validateForgot: validateForgot,
     validateReset: validateReset,
     validateChangePassword: validateChangePassword,
+    validateSetTheme: validateSetTheme,
   };
 })();
