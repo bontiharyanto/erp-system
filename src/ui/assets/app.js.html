@@ -559,7 +559,17 @@
         window.location.hash = '#/login';
         return;
       }
-      if (isAuthed && PUBLIC_ROUTES[route.name] && route.name !== 'reset') {
+      // Auto-redirect authed users away from public routes — EXCEPT
+      // `login`, which we intentionally allow so a user can switch to
+      // a different account from a shared browser. The login view
+      // itself renders a banner explaining who is currently signed in
+      // and offers a "Continue as this user" button; submitting the
+      // form destroys the old session before creating the new one.
+      // `reset` is likewise allowed so a signed-in user who receives
+      // a fresh password-reset email can complete the flow.
+      if (isAuthed && PUBLIC_ROUTES[route.name]
+          && route.name !== 'reset'
+          && route.name !== 'login') {
         window.location.hash = '#/dashboard';
         return;
       }
@@ -708,8 +718,14 @@
       // Topbar user chip: friendly name + role badge, so a signed-in
       // user can see at a glance who they are and what role they're
       // acting under (helpful when admins temporarily switch accounts).
+      // The dropdown menu also gets a compact "Signed in as …" block
+      // that repeats name + email so users can double-check identity
+      // before clicking Profile / Preferences / Change password —
+      // catches the "wrong account cached from earlier session" case.
       var nameEl = document.getElementById('erp-user-name');
       var badgeEl = document.getElementById('erp-user-role-badge');
+      var menuNameEl = document.getElementById('erp-user-menu-name');
+      var menuEmailEl = document.getElementById('erp-user-menu-email');
       if (user) {
         var displayName = user.displayName || user.name
           || (user.email ? String(user.email).split('@')[0] : 'User');
@@ -719,9 +735,13 @@
           badgeEl.textContent = label;
           badgeEl.title = user.email || '';
         }
+        if (menuNameEl) menuNameEl.textContent = displayName;
+        if (menuEmailEl) menuEmailEl.textContent = user.email || '';
       } else {
         if (nameEl) nameEl.textContent = '';
         if (badgeEl) badgeEl.textContent = '';
+        if (menuNameEl) menuNameEl.textContent = '';
+        if (menuEmailEl) menuEmailEl.textContent = '';
       }
     }
 
@@ -735,6 +755,26 @@
       var alertEl = document.getElementById('erp-login-alert');
       var btn = document.getElementById('erp-login-submit');
 
+      // "You're currently signed in as X" banner — only shown when a
+      // stale session exists in localStorage. Populated from the same
+      // user object rendered in the topbar so the two never drift.
+      var existingUser = ERP.session.getUser();
+      var existingToken = ERP.session.get();
+      var isSwitching = !!(existingUser && existingToken);
+      if (isSwitching) {
+        var banner = document.getElementById('erp-login-current-session');
+        var nameEl = document.getElementById('erp-login-current-name');
+        var emailEl = document.getElementById('erp-login-current-email');
+        if (banner) banner.classList.remove('d-none');
+        if (nameEl) {
+          nameEl.textContent = existingUser.displayName || existingUser.name
+            || (existingUser.email ? String(existingUser.email).split('@')[0] : 'User');
+        }
+        if (emailEl && existingUser.email) {
+          emailEl.textContent = ' · ' + existingUser.email;
+        }
+      }
+
       form.addEventListener('submit', function (e) {
         e.preventDefault();
         clearAlerts(form.parentElement);
@@ -746,7 +786,25 @@
         };
         btn.disabled = true;
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Signing in…';
-        ERP.api('auth.login', payload)
+
+        // If we're switching accounts (a stale session is still in
+        // localStorage), destroy the old server-side session first so
+        // it can't be resurrected by an old tab that still has the
+        // token. Fire-and-forget: failures here don't block the new
+        // login — the new session is the source of truth anyway.
+        var preflight = isSwitching
+          ? ERP.api('auth.logout').catch(function () { /* best-effort */ })
+          : Promise.resolve();
+
+        preflight
+          .then(function () {
+            // Clear stale client state right before setting the new
+            // one so `applyRoleAffordances` (which triggers as a side
+            // effect of render()) never observes a mix of old-user +
+            // new-token during the swap.
+            if (isSwitching) ERP.session.clear();
+            return ERP.api('auth.login', payload);
+          })
           .then(function (data) {
             ERP.session.set(data.session.token);
             ERP.session.setUser(data.user);
@@ -756,7 +814,8 @@
             var who = (data.user && (data.user.displayName || data.user.name))
               || (data.user && data.user.email) || 'you';
             var roleLabel = (data.user && (data.user.roleName || data.user.roleCode)) || null;
-            var greeting = 'Welcome, ' + who + (roleLabel ? ' · ' + roleLabel : '');
+            var greeting = (isSwitching ? 'Switched to ' : 'Welcome, ') + who
+              + (roleLabel ? ' · ' + roleLabel : '');
             ERP.toast(greeting, 'success');
           })
           .catch(function (err) {
@@ -912,17 +971,38 @@
 
     function bindLogout() {
       var logoutBtn = document.getElementById('erp-logout-btn');
-      if (!logoutBtn || logoutBtn.dataset.bound) return;
-      logoutBtn.dataset.bound = '1';
-      logoutBtn.addEventListener('click', function (e) {
-        e.preventDefault();
-        ERP.api('auth.logout').catch(function () {}).then(function () {
-          ERP.session.clear();
-          window.location.hash = '#/login';
-          render();
-          ERP.toast('You have been signed out.', 'secondary');
+      if (logoutBtn && !logoutBtn.dataset.bound) {
+        logoutBtn.dataset.bound = '1';
+        logoutBtn.addEventListener('click', function (e) {
+          e.preventDefault();
+          ERP.api('auth.logout').catch(function () {}).then(function () {
+            ERP.session.clear();
+            window.location.hash = '#/login';
+            render();
+            ERP.toast('You have been signed out.', 'secondary');
+          });
         });
-      });
+      }
+
+      // "Sign in as different user" — server-side destroys the current
+      // session (so it can't be resurrected from another tab), client
+      // clears localStorage, then we drop the user on #/login. The
+      // login route detects a lingering session and shows a "you were
+      // signed in as X" banner so shared-browser users always know
+      // whose account they're leaving.
+      var switchBtn = document.getElementById('erp-switch-account-btn');
+      if (switchBtn && !switchBtn.dataset.bound) {
+        switchBtn.dataset.bound = '1';
+        switchBtn.addEventListener('click', function (e) {
+          e.preventDefault();
+          ERP.api('auth.logout').catch(function () {}).then(function () {
+            ERP.session.clear();
+            window.location.hash = '#/login';
+            render();
+            ERP.toast('Signed out. Please sign in with the new account.', 'info');
+          });
+        });
+      }
     }
 
     /*

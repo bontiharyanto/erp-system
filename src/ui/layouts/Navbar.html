@@ -81,6 +81,16 @@
       <span id="erp-user-email" class="d-none"></span>
     </button>
     <ul class="dropdown-menu dropdown-menu-end">
+      <!--
+        Small "signed in as …" chip in the dropdown so a user can
+        quickly confirm which account is currently active. Populated
+        by applyRoleAffordances() alongside the topbar chip.
+      -->
+      <li class="px-3 py-2 border-bottom">
+        <div class="small text-muted text-uppercase" style="font-size:0.65rem; letter-spacing:0.04em;">Signed in as</div>
+        <div class="fw-semibold small" id="erp-user-menu-name">—</div>
+        <div class="text-muted" id="erp-user-menu-email" style="font-size:0.75rem; word-break:break-all;">—</div>
+      </li>
       <li>
         <a class="dropdown-item" href="#/profile">
           <span class="material-icons align-middle me-2">person</span>Profile
@@ -97,6 +107,18 @@
         </a>
       </li>
       <li><hr class="dropdown-divider" /></li>
+      <li>
+        <!--
+          Switch-account entry point. Signs the current user out
+          (server- and client-side) before showing the login form so a
+          shared browser can never accidentally end up logged in as the
+          previous user. Kept separate from Sign out so the intent is
+          clear in audit logs and toast copy.
+        -->
+        <a class="dropdown-item" href="#" id="erp-switch-account-btn">
+          <span class="material-icons align-middle me-2">switch_account</span>Sign in as different user
+        </a>
+      </li>
       <li>
         <a class="dropdown-item text-danger" href="#" id="erp-logout-btn">
           <span class="material-icons align-middle me-2">logout</span>Sign out

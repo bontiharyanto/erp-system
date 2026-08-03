@@ -6,6 +6,36 @@
   <div class="erp-auth-title">Welcome back</div>
   <div class="erp-auth-subtitle">Sign in to continue.</div>
 
+  <!--
+    Populated by app.js/registerRoute('login', …) when the user hits
+    /login while already holding a valid session (e.g. after clicking
+    "Sign in as different user" from the topbar, or landing here via
+    a bookmark). Keeps the current session visible so shared-browser
+    scenarios don't silently switch identities. `Continue as …` keeps
+    the existing session; submitting the form invalidates it and
+    creates a new one under the new credentials.
+  -->
+  <div class="alert alert-warning d-none mb-3" id="erp-login-current-session" role="status">
+    <div class="d-flex align-items-start">
+      <span class="material-icons me-2" style="font-size:20px;">info</span>
+      <div class="flex-grow-1">
+        <div class="small">
+          Currently signed in as
+          <strong id="erp-login-current-name">—</strong>
+          <span class="text-muted" id="erp-login-current-email"></span>.
+        </div>
+        <div class="mt-2 d-flex gap-2 flex-wrap">
+          <a href="#/dashboard" class="btn btn-sm btn-outline-secondary" id="erp-login-continue-btn">
+            Continue as this user
+          </a>
+          <span class="small text-muted align-self-center">
+            or sign in below to switch accounts.
+          </span>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <form id="erp-login-form" novalidate>
     <div class="mb-3">
       <label for="erp-login-email" class="form-label">Email</label>
