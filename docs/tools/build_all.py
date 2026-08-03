@@ -18,6 +18,7 @@ MODULES = [
     "gen_troubleshooting",
     "gen_qa",
     "gen_uat",
+    "gen_simulasi",
 ]
 
 for mod_name in MODULES:
