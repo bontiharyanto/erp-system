@@ -40,17 +40,50 @@ const AuthService = (function () {
     // the topbar user chip and the "Welcome …" toast — the UI already
     // codes `user.displayName || user.name || user.email` so this is
     // a pure enhancement (no client changes required to consume it).
+    //
+    // Cross-check: if the linked Employee's email doesn't match the
+    // User's email, the link is corrupt (mis-typed employeeId, cloned
+    // user row, historical data-entry mistake, …). We must NOT render
+    // the mismatched employee's name — it will show the wrong person
+    // to the wrong operator, which is the exact bug reported by field
+    // ops ("logged in as Fijri, topbar says Riki"). Instead we ignore
+    // the bad link, fall back to email-based naming, and surface the
+    // discrepancy via `employeeLinkOk: false` + a server-side warning
+    // so admins can heal the row (see `healUserEmployeeLinks`).
     let displayName = null;
     let departmentId = null;
+    let effectiveEmployeeId = user.employeeId || null;
+    let employeeLinkOk = true;
     if (user.employeeId) {
       const emp = EmployeeRepository.findById(user.employeeId);
-      if (emp) {
-        const full = [emp.firstName, emp.lastName].filter(Boolean).join(' ').trim();
-        if (full) displayName = full;
-        // Expose the linked employee's department to the client so the
-        // Field Ops CA form can auto-select "Unit Pengaju" without an
-        // extra RPC round-trip. Backend still validates independently.
-        departmentId = emp.departmentId || null;
+      if (!emp) {
+        employeeLinkOk = false;
+        effectiveEmployeeId = null;
+        Log.warn('auth.publicUserView.employee_missing', {
+          userId: user.id, employeeId: user.employeeId, email: user.email,
+        });
+      } else {
+        const userEmail = String(user.email || '').trim().toLowerCase();
+        const empEmail = String(emp.email || '').trim().toLowerCase();
+        // Only enforce the match when the Employee row actually has an
+        // email on file. Legacy rows without an email are trusted for
+        // backward compatibility — they were commonly created before
+        // the auto-link path existed.
+        if (userEmail && empEmail && userEmail !== empEmail) {
+          employeeLinkOk = false;
+          effectiveEmployeeId = null;
+          Log.warn('auth.publicUserView.employee_email_mismatch', {
+            userId: user.id, userEmail: userEmail,
+            employeeId: emp.id, employeeEmail: empEmail,
+          });
+        } else {
+          const full = [emp.firstName, emp.lastName].filter(Boolean).join(' ').trim();
+          if (full) displayName = full;
+          // Expose the linked employee's department to the client so the
+          // Field Ops CA form can auto-select "Unit Pengaju" without an
+          // extra RPC round-trip. Backend still validates independently.
+          departmentId = emp.departmentId || null;
+        }
       }
     }
     if (!displayName && user.email) {
@@ -63,8 +96,13 @@ const AuthService = (function () {
       roleId: user.roleId,
       roleCode: role ? role.code : null,
       roleName: role ? role.name : null,
-      employeeId: user.employeeId || null,
+      // `employeeId` is exposed as the *effective* link — null when the
+      // stored value is broken. Views that scope by employeeId (Field
+      // Ops CA form, Timesheet detail) get null instead of a stranger's
+      // record. See `employeeLinkOk` for the raw signal.
+      employeeId: effectiveEmployeeId,
       departmentId: departmentId,
+      employeeLinkOk: employeeLinkOk,
       status: user.status,
       lastLoginAt: user.lastLoginAt || null,
       // Phase 2j — UI theme preference. Blank / missing = 'auto' (follow OS).
@@ -217,8 +255,41 @@ const AuthService = (function () {
       // Phase 3a follow-up — if this User row has no Employee link but an
       // Employee record with the same email exists, wire them up now so
       // the new session carries the correct employeeId from the start.
+      //
+      // Data-integrity guard (added after "logged in as Fijri but topbar
+      // showed Riki" incident): also self-heal when `user.employeeId`
+      // points at an Employee whose email doesn't match the User's email
+      // — that link is corrupt (manual entry mistake or copy-pasted from
+      // a template row) and, left alone, would let the operator see the
+      // other person's timesheets/issues/etc. via employeeId-scoped
+      // queries. We drop the bad link and re-run the by-email lookup so
+      // this login mints a session with the *right* employeeId (or none
+      // at all if there's no match on file).
+      let effectiveEmployeeId = null;
+      if (user.employeeId) {
+        const linkedEmp = EmployeeRepository.findById(user.employeeId);
+        const linkedEmail = linkedEmp ? String(linkedEmp.email || '').trim().toLowerCase() : '';
+        const userEmailLc = String(user.email || '').trim().toLowerCase();
+        const linkLooksSound = linkedEmp && (!linkedEmail || !userEmailLc || linkedEmail === userEmailLc);
+        if (linkLooksSound) {
+          effectiveEmployeeId = user.employeeId;
+        } else {
+          Log.warn('auth.login.employee_link_corrupt', {
+            userId: user.id, userEmail: userEmailLc,
+            linkedEmployeeId: user.employeeId, linkedEmployeeEmail: linkedEmail || null,
+          });
+          UserRepository.update(user.id, { employeeId: '' }, { userId: 'system' });
+          AuditService.log({
+            action: AUDIT_ACTION.UPDATE, module: AUDIT_MODULE.USER, entityId: user.id,
+            oldValue: { employeeId: user.employeeId },
+            newValue: { employeeId: '', reason: 'login_heal_email_mismatch' },
+          }, { userId: 'system', userEmail: user.email });
+          // Refresh so `_autoLinkEmployeeByEmail` sees an empty employeeId.
+          user.employeeId = '';
+        }
+      }
       const linkedEmpId = _autoLinkEmployeeByEmail(user, { userId: 'system' });
-      const effectiveEmployeeId = linkedEmpId || user.employeeId || null;
+      if (linkedEmpId) effectiveEmployeeId = linkedEmpId;
 
       const created = SessionStore.create(
         user.id,
@@ -474,6 +545,83 @@ const AuthService = (function () {
     return Response.ok({ user: _publicUserView(updated) });
   }
 
+  // ---------- healUserEmployeeLinks (admin, one-shot) ----------
+  //
+  // Audits every User row against its linked Employee and, when the
+  // Employee's email doesn't match the User's email, either:
+  //   (a) re-links to the correct Employee (found via email match), or
+  //   (b) clears `employeeId` so the next login triggers auto-link.
+  //
+  // Callable from the Apps Script editor after a suspicious display-
+  // name report — the same code path (`_publicUserView`) already
+  // refuses to render a mismatched name at runtime, but healing keeps
+  // the underlying data clean and unlocks employee-scoped views.
+  //
+  // Returns a JSON-serializable report; also emits an audit entry for
+  // each fix so the change is traceable.
+  function healUserEmployeeLinks() {
+    const users = UserRepository.findAll() || [];
+    const report = { checked: users.length, ok: 0, relinked: 0, cleared: 0, missing: 0, skipped: 0, details: [] };
+    const actorCtx = { userId: 'system', userEmail: 'system' };
+
+    users.forEach(function (u) {
+      if (!u.employeeId) { report.skipped++; return; }
+      const emp = EmployeeRepository.findById(u.employeeId);
+      const userEmail = String(u.email || '').trim().toLowerCase();
+
+      if (!emp) {
+        // Broken foreign key — Employee row was deleted. Clear it so
+        // auto-link can try again on next login.
+        UserRepository.update(u.id, { employeeId: '' }, actorCtx);
+        report.missing++;
+        report.details.push({ userId: u.id, email: userEmail, action: 'cleared_missing', previousEmployeeId: u.employeeId });
+        AuditService.log({
+          action: AUDIT_ACTION.UPDATE, module: AUDIT_MODULE.USER, entityId: u.id,
+          oldValue: { employeeId: u.employeeId },
+          newValue: { employeeId: '', reason: 'heal_missing_employee' },
+        }, actorCtx);
+        return;
+      }
+
+      const empEmail = String(emp.email || '').trim().toLowerCase();
+      if (!userEmail || !empEmail || userEmail === empEmail) { report.ok++; return; }
+
+      // Mismatch — try to find the right Employee by email.
+      let correct = null;
+      try { correct = EmployeeRepository.findByEmail(userEmail); } catch (e) { correct = null; }
+
+      if (correct && correct.id) {
+        UserRepository.update(u.id, { employeeId: correct.id }, actorCtx);
+        report.relinked++;
+        report.details.push({
+          userId: u.id, email: userEmail, action: 'relinked',
+          previousEmployeeId: u.employeeId, previousEmployeeEmail: empEmail,
+          newEmployeeId: correct.id,
+        });
+        AuditService.log({
+          action: AUDIT_ACTION.UPDATE, module: AUDIT_MODULE.USER, entityId: u.id,
+          oldValue: { employeeId: u.employeeId },
+          newValue: { employeeId: correct.id, reason: 'heal_email_mismatch' },
+        }, actorCtx);
+      } else {
+        UserRepository.update(u.id, { employeeId: '' }, actorCtx);
+        report.cleared++;
+        report.details.push({
+          userId: u.id, email: userEmail, action: 'cleared_no_match',
+          previousEmployeeId: u.employeeId, previousEmployeeEmail: empEmail,
+        });
+        AuditService.log({
+          action: AUDIT_ACTION.UPDATE, module: AUDIT_MODULE.USER, entityId: u.id,
+          oldValue: { employeeId: u.employeeId },
+          newValue: { employeeId: '', reason: 'heal_no_matching_employee' },
+        }, actorCtx);
+      }
+    });
+
+    Log.info('auth.healUserEmployeeLinks.done', report);
+    return report;
+  }
+
   return {
     login: login,
     logout: logout,
@@ -482,8 +630,20 @@ const AuthService = (function () {
     changePassword: changePassword,
     me: me,
     setTheme: setTheme,
+    healUserEmployeeLinks: healUserEmployeeLinks,
   };
 })();
+
+/**
+ * Top-level wrapper so the heal utility is one-click runnable from the
+ * Apps Script editor's function picker. Not exposed via the API router
+ * — this is a break-glass admin tool.
+ */
+function healUserEmployeeLinks() {
+  const report = AuthService.healUserEmployeeLinks();
+  console.log('healUserEmployeeLinks:', JSON.stringify(report, null, 2));
+  return report;
+}
 
 /**
  * Private helper — constant-time string equality for reset tokens.

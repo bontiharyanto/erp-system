@@ -726,22 +726,32 @@
       var badgeEl = document.getElementById('erp-user-role-badge');
       var menuNameEl = document.getElementById('erp-user-menu-name');
       var menuEmailEl = document.getElementById('erp-user-menu-email');
+      var menuWarnEl = document.getElementById('erp-user-menu-link-warning');
       if (user) {
-        var displayName = user.displayName || user.name
+        // When the server flags the User↔Employee link as broken
+        // (`employeeLinkOk: false`), `displayName` from the server has
+        // already been forced to the email prefix. We keep the same
+        // fallback here defensively in case an older client is talking
+        // to a newer server, or vice versa, so the wrong-employee's
+        // name never leaks into the topbar.
+        var linkOk = user.employeeLinkOk !== false;
+        var safeName = (linkOk && (user.displayName || user.name))
           || (user.email ? String(user.email).split('@')[0] : 'User');
-        if (nameEl) nameEl.textContent = displayName;
+        if (nameEl) nameEl.textContent = safeName;
         if (badgeEl) {
           var label = user.roleName || user.roleCode || '—';
           badgeEl.textContent = label;
           badgeEl.title = user.email || '';
         }
-        if (menuNameEl) menuNameEl.textContent = displayName;
+        if (menuNameEl) menuNameEl.textContent = safeName;
         if (menuEmailEl) menuEmailEl.textContent = user.email || '';
+        if (menuWarnEl) menuWarnEl.classList.toggle('d-none', linkOk);
       } else {
         if (nameEl) nameEl.textContent = '';
         if (badgeEl) badgeEl.textContent = '';
         if (menuNameEl) menuNameEl.textContent = '';
         if (menuEmailEl) menuEmailEl.textContent = '';
+        if (menuWarnEl) menuWarnEl.classList.add('d-none');
       }
     }
 

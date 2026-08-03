@@ -90,6 +90,25 @@
         <div class="small text-muted text-uppercase" style="font-size:0.65rem; letter-spacing:0.04em;">Signed in as</div>
         <div class="fw-semibold small" id="erp-user-menu-name">—</div>
         <div class="text-muted" id="erp-user-menu-email" style="font-size:0.75rem; word-break:break-all;">—</div>
+        <!--
+          Broken User↔Employee link warning. Shown when the server
+          reports `employeeLinkOk === false` in _publicUserView — that
+          is, the User row is linked to an Employee whose email doesn't
+          match. Prevents the "signed in as X but topbar says Y"
+          confusion and points the operator at the fix. Hidden by
+          default, revealed by applyRoleAffordances().
+        -->
+        <div class="alert alert-warning py-1 px-2 mt-2 mb-0 d-none" id="erp-user-menu-link-warning"
+             style="font-size:0.7rem; line-height:1.25;">
+          <div class="d-flex align-items-start gap-1">
+            <span class="material-icons" style="font-size:14px; line-height:1.25;">warning</span>
+            <div>
+              Your user record is linked to the wrong employee row.
+              Names in other modules may be inaccurate — please contact
+              your admin to re-link this account.
+            </div>
+          </div>
+        </div>
       </li>
       <li>
         <a class="dropdown-item" href="#/profile">
